@@ -1,0 +1,226 @@
+package main
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	mygo "github.com/egoist/mygo/ui"
+	"github.com/imuxin/mygo-quietui/workspace"
+)
+
+type galleryWindow struct {
+	*mygo.Tester
+	app *gallery
+}
+
+func openGalleryWindow(width, height int) galleryWindow {
+	g := newGallery()
+	tt := mygo.NewTesterWith(g.view, width, height, mygo.TesterOptions{
+		Now:         time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC),
+		Preferences: mygo.Preferences{ReduceMotion: true},
+	})
+	// Input and accessibility bounds use window DIPs. A smaller backing
+	// bitmap keeps the software renderer inexpensive under the race detector.
+	tt.SetScale(0.5)
+	tt.SetTitleBar(mygo.TitleBar{Left: 86, Height: workspace.HeaderHeight})
+	return galleryWindow{tt, g}
+}
+
+func (w galleryWindow) click(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := w.Click(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (w galleryWindow) visible(t *testing.T, role mygo.Role, name string) mygo.AccessInfo {
+	t.Helper()
+	n, ok := w.AccessByRole(role, name)
+	if !ok || n.Offscreen || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
+		t.Fatalf("page %q: expected visible %q (role %v), found %t, bounds %+v", w.app.current(), name, role, ok, n.Bounds)
+	}
+	return n
+}
+
+func (w galleryWindow) absent(t *testing.T, role mygo.Role, name string) {
+	t.Helper()
+	if _, ok := w.AccessByRole(role, name); ok {
+		t.Fatalf("page %q still contains %q (role %v)", w.app.current(), name, role)
+	}
+}
+
+func (w galleryWindow) currentTitle(t *testing.T) string {
+	t.Helper()
+	for _, n := range w.AccessAll() {
+		if n.Current == mygo.CurrentPage && !n.Offscreen {
+			return n.Name
+		}
+	}
+	t.Fatal("missing current page in the breadcrumb")
+	return ""
+}
+
+func TestGalleryStaticRoutes(t *testing.T) {
+	// Keep just one section expanded so each story takes a single window click.
+	w := openGalleryWindow(860, 760)
+	if w.currentTitle(t) != "我的文档" {
+		t.Fatal("the window did not open the library")
+	}
+	card := w.visible(t, mygo.RoleButton, "写作手记").Bounds
+	toggle := w.visible(t, mygo.RoleButton, "收起侧栏").Bounds
+	if card.Y != 64 || toggle.H != 32 || toggle.Y+toggle.H/2 != 24 {
+		t.Fatalf("library card or title bar out of position: card=%+v toggle=%+v", card, toggle)
+	}
+	for _, group := range w.app.groups {
+		t.Run(group.id, func(t *testing.T) {
+			w.click(t, group.name)
+			w.visible(t, mygo.RoleHeading, group.name)
+			w.visible(t, mygo.RoleButton, group.pages[0].Title)
+			for _, page := range group.pages {
+				t.Run(page.ID, func(t *testing.T) {
+					w.click(t, page.Title)
+					if got := w.currentTitle(t); got != page.Title {
+						t.Fatalf("current breadcrumb = %q, want %q", got, page.Title)
+					}
+					if page.Group == "文档" {
+						w.visible(t, mygo.RoleArticle, "")
+					} else {
+						w.visible(t, mygo.RoleHeading, page.Title)
+					}
+				})
+			}
+			w.click(t, "折叠 "+group.name)
+		})
+	}
+}
+
+func TestGallerySearchAndSidebarSelection(t *testing.T) {
+	w := openGalleryWindow(900, 440)
+	w.click(t, "搜索")
+	const excerpt = "山脚的溪流"
+	w.Type(excerpt)
+	w.visible(t, mygo.RoleButton, "山峦全景")
+	w.Key(0, mygo.KeyEnter)
+	w.visible(t, mygo.RoleDialog, "编辑文档")
+	if got := w.visible(t, mygo.RoleTextField, "正文").Value; !strings.Contains(got, excerpt) {
+		t.Fatalf("opened document body %q does not contain the search text %q", got, excerpt)
+	}
+	w.Key(0, mygo.KeyEscape)
+
+	w.Key(mygo.Cmd, mygo.KeyK)
+	w.Type("基础控件")
+	w.Key(0, mygo.KeyDown)
+	w.Key(0, mygo.KeyDown)
+	w.Key(0, mygo.KeyUp)
+	w.Key(0, mygo.KeyEnter)
+	w.visible(t, mygo.RoleHeading, "输入框与选择框")
+
+	// The expanded controls put the icon browser below the sidebar viewport.
+	if err := visitStory(w.Tester, w.app, "icons.catalog"); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := w.AccessByRole(mygo.RoleTreeItem, "图标浏览器")
+	if !ok || !row.Selected || row.Offscreen || row.Bounds.W <= 0 || row.Bounds.H <= 0 {
+		t.Errorf("sidebar row for icons.catalog: found=%t selected=%t bounds=%+v, want a visible selection", ok, row.Selected, row.Bounds)
+	}
+	w.click(t, "更多", "后退")
+	w.visible(t, mygo.RoleHeading, "输入框与选择框")
+}
+
+func TestGalleryFolderPlaybackFinishes(t *testing.T) {
+	w := openGalleryWindow(960, 660)
+	if err := visitStory(w.Tester, w.app, "folder-motion"); err != nil {
+		t.Fatal(err)
+	}
+	w.click(t, "拖入", "重播")
+	w.Advance(2 * time.Second)
+	w.visible(t, mygo.RoleText, "120 / 120 帧")
+	w.visible(t, mygo.RoleButton, "重播")
+	if !w.visible(t, mygo.RoleButton, "下一帧").Disabled {
+		t.Fatal("advance is enabled after replay reached its last frame")
+	}
+	w.click(t, "上一帧")
+	w.visible(t, mygo.RoleText, "119 / 120 帧")
+}
+
+func TestGalleryHeaderAndAppearance(t *testing.T) {
+	w := openGalleryWindow(900, 560)
+	w.SetScale(1) // Sample the actual page colors at one pixel per window DIP.
+	bar := w.visible(t, mygo.RoleGroup, "工作区顶栏").Bounds
+	var actions []string
+	for _, n := range w.AccessAll() {
+		if (n.Role == mygo.RoleButton || n.Role == mygo.RoleMenuButton) && !n.Offscreen && bar.Contains(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2) {
+			actions = append(actions, n.Name)
+		}
+	}
+	if want := []string{"新建", "显示", "搜索", "更多"}; !slices.Equal(actions, want) {
+		t.Fatalf("toolbar buttons in reading order = %q, want %q", actions, want)
+	}
+
+	// Sample the empty padding inside each page viewport.
+	background := func(r mygo.Rect) uint8 {
+		return w.Image().RGBAAt(int(r.X+8), int(r.Y+4)).R
+	}
+	page, ok := w.Find("当前页面")
+	if !ok {
+		t.Fatal("missing page viewport")
+	}
+	light := background(page)
+	w.SetDark(true)
+	dark := background(page)
+	if dark >= light {
+		t.Fatalf("system appearance did not update the page: light %d, dark %d", light, dark)
+	}
+	w.click(t, "显示", "浅色")
+	w.SetDark(false)
+	w.SetDark(true)
+	if got := background(page); got != light {
+		t.Fatalf("explicit light appearance changed with the system to %d", got)
+	}
+	w.click(t, "显示", "跟随系统")
+	if got := background(page); got != dark {
+		t.Fatalf("following the system did not restore its dark background: %d", got)
+	}
+	w.SetDark(false)
+	w.click(t, "显示", "深色")
+	if got := background(page); got != dark {
+		t.Fatalf("manual dark background is %d, want %d", got, dark)
+	}
+	w.click(t, "显示", "浅深对照")
+	checkPair := func(stacked bool) {
+		t.Helper()
+		var panes []mygo.Rect
+		for _, n := range w.AccessAll() {
+			if n.Name == "当前页面" && !n.Offscreen {
+				panes = append(panes, n.Bounds)
+			}
+		}
+		if len(panes) != 2 {
+			t.Fatalf("expected two page viewports, got %v", panes)
+		}
+		a, b := panes[0], panes[1]
+		if stacked {
+			if a.X != b.X || a.Y+a.H > b.Y {
+				t.Fatalf("expected light above dark, got %+v and %+v", a, b)
+			}
+		} else if a.Y != b.Y || a.X+a.W > b.X {
+			t.Fatalf("expected light left of dark, got %+v and %+v", a, b)
+		}
+		if x, y := background(a), background(b); x != light || y != dark {
+			t.Fatalf("comparison backgrounds = (%d, %d), single-pane colors = (%d, %d)", x, y, light, dark)
+		}
+	}
+	checkPair(false)
+	w.SetSize(580, 620)
+	checkPair(true)
+	w.absent(t, mygo.RoleTree, "组件库目录")
+	w.click(t, "展开侧栏")
+	w.visible(t, mygo.RoleDialog, "浏览组件库")
+	w.click(t, "文档")
+	w.absent(t, mygo.RoleDialog, "浏览组件库")
+	w.visible(t, mygo.RoleHeading, "文档")
+}

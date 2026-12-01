@@ -1,0 +1,147 @@
+// Package document draws Quiet document pages and individual blocks with native MyGo elements.
+// Keep a Page or Blocks in the caller's state. Editing, folding and dragging update that model.
+package document
+
+import (
+	"time"
+
+	mygo "github.com/egoist/mygo/ui"
+)
+
+// Page includes the optional file-level decoration and services shared by its blocks.
+type Page struct {
+	Title  RichText
+	Icon   string
+	Cover  *Picture
+	Blocks Blocks
+	Embeds *EmbedViews
+	// OpenDocument receives the stable ID of a mention or child page.
+	OpenDocument func(string)
+}
+
+// Embed is the reference carried by a board or database block. The host owns the scene or records.
+type Embed struct {
+	Source, Name, View string
+	Width, Height      float32
+}
+
+// EmbedViews lets a host build its own native board and database components inside a page.
+type EmbedViews struct {
+	Board, Database func(*mygo.Context, Embed)
+}
+
+// Blocks is an ordered sequence. Each block pointer identifies one place in the document tree.
+type Blocks []*Block
+
+// Content selects how a block presents its text, children, or structured content.
+type Content interface{ draw(blockView) }
+
+type Block struct {
+	Content    Content
+	Text       RichText
+	Children   Blocks
+	Align      mygo.Align
+	Background mygo.Color
+	Folded     bool
+}
+
+// New makes a block with the supplied content and optional nested blocks.
+func New(content Content, children ...*Block) *Block {
+	return &Block{Content: content, Children: children}
+}
+
+// P is a plain paragraph. Rich and Line accept styled runs and inline objects.
+func P(text string) *Block             { return Line(Text{}, text) }
+func H(level int, title string) *Block { return Line(Heading{Level: level}, title) }
+func Line(content Content, text string, children ...*Block) *Block {
+	return &Block{Content: content, Text: Plain(text), Children: children}
+}
+func Rich(runs ...Run) *Block { return &Block{Content: Text{}, Text: runs} }
+
+type Text struct{}
+type Heading struct {
+	Level      int
+	AutoNumber bool
+}
+type Bullet struct{}
+type Ordered struct{ Start int }
+type Todo struct{ Done bool }
+type Quote struct{}
+type Callout struct {
+	Emoji             string
+	Fill, Border, Ink mygo.Color
+}
+type Divider struct{}
+
+// Grid arranges its Column children side by side at widths of 578 points or more.
+// ReadOnly hides the author's insertion and resize controls.
+type Grid struct{ ReadOnly bool }
+type Column struct{ Ratio float32 }
+type Board Embed
+type DataTable Embed
+type Raw struct{ Tag, XML string }
+
+type ChildPage struct{ ID, Title, Icon string }
+type SubPageList struct {
+	Title string
+	Pages []ChildPage
+}
+
+type Countdown struct {
+	// End may be an absolute deadline. Duration is the length used by Restart.
+	End      time.Time
+	Duration time.Duration
+	Color    mygo.Color
+}
+
+// RichText wraps and shapes its runs as one paragraph, including interactive objects.
+type RichText []Run
+
+type Run struct {
+	Text   string
+	Marks  Marks
+	Object InlineObject
+}
+
+type Marks struct {
+	Bold, Italic, Underline, Strike, Code bool
+	Link                                  string
+	Color, Background                     mygo.Color
+}
+
+func Plain(s string) RichText { return RichText{{Text: s}} }
+
+// InlineObject is an object embedded at a text position. Objects keep their source and actions.
+type InlineObject interface {
+	String() string
+	inline(*inlineView)
+}
+
+type Equation string
+
+type ButtonAction string
+
+const (
+	OpenLink      ButtonAction = "OpenLink"
+	DuplicatePage ButtonAction = "DuplicatePage"
+	FollowPage    ButtonAction = "FollowPage"
+)
+
+type Button struct {
+	Label, Source string
+	Action        ButtonAction
+	Fill, Ink     mygo.Color
+	// Activate handles document actions or overrides opening Source.
+	Activate func()
+}
+
+type Reminder struct {
+	At, NotifyAt time.Time
+	WholeDay     bool
+	Edit         func()
+}
+
+type DocLink struct{ ID, Title string }
+
+// OtherInline retains unrecognized inline markup. Label supplies its readable text when known.
+type OtherInline struct{ Tag, XML, Label string }

@@ -1,0 +1,110 @@
+package folder
+
+import (
+	"cmp"
+	"slices"
+	"time"
+)
+
+type SortField uint8
+
+const (
+	SortManual SortField = iota
+	SortVisited
+	SortModified
+	SortCreated
+	SortTitle
+)
+
+// Order applies to the displayed siblings. Its zero value uses the library's
+// manual order. Automatic fields use that same order to break ties.
+type Order struct {
+	Field         SortField
+	Descending    bool
+	FoldersFirst  bool
+	heldVisits    map[Item]time.Time
+	scrollRequest int
+}
+
+// SortBy picks a field. Picking the active automatic field reverses it.
+func (o *Order) SortBy(field SortField) {
+	if field != SortManual {
+		if o.Field == field {
+			o.Descending = !o.Descending
+		} else {
+			o.Descending = field != SortTitle
+		}
+	}
+	o.Field = field
+	o.scrollRequest++
+	o.RefreshVisits()
+}
+
+func (o *Order) setDirection(descending bool) {
+	o.Descending = descending
+	o.scrollRequest++
+}
+
+// HoldVisit keeps an opened item at its first visible visit time while this
+// page is on screen. Library.Visit supplies the value just before opening.
+func (o *Order) HoldVisit(item Item, previous time.Time) {
+	if o.Field != SortVisited {
+		return
+	}
+	if o.heldVisits == nil {
+		o.heldVisits = make(map[Item]time.Time)
+	}
+	if _, held := o.heldVisits[item]; !held {
+		o.heldVisits[item] = previous
+	}
+}
+
+// RefreshVisits shows the latest visits when a folder page is shown again.
+func (o *Order) RefreshVisits() { o.heldVisits = nil }
+
+type dates struct{ opened, modified, created time.Time }
+
+func (d dates) visited() time.Time {
+	if d.opened.IsZero() {
+		return d.modified
+	}
+	return d.opened
+}
+
+func (o Order) visited(e entry) time.Time {
+	if at, held := o.heldVisits[e.Item]; held {
+		return at
+	}
+	return e.dates.visited()
+}
+
+func (o Order) level(manual []entry) []entry {
+	if o.Field == SortManual || len(manual) < 2 {
+		return manual
+	}
+	level := slices.Clone(manual)
+	slices.SortStableFunc(level, func(a, b entry) int {
+		if o.FoldersFirst && a.IsFolder != b.IsFolder {
+			if a.IsFolder {
+				return -1
+			}
+			return 1
+		}
+		if o.Descending {
+			a, b = b, a
+		}
+		switch o.Field {
+		case SortTitle:
+			return cmp.Compare(a.title, b.title)
+		case SortVisited:
+			return o.visited(a).Compare(o.visited(b))
+		case SortModified:
+			return a.dates.modified.Compare(b.dates.modified)
+		case SortCreated:
+			return a.dates.created.Compare(b.dates.created)
+		default:
+			return 0
+		}
+	})
+	return level
+}

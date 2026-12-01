@@ -1,0 +1,263 @@
+package document
+
+import (
+	"slices"
+
+	mygo "github.com/egoist/mygo/ui"
+)
+
+// Cell owns its document blocks and its rectangular area. Every covered slot resolves to this cell.
+type Cell struct {
+	Blocks               Blocks
+	Background           mygo.Color
+	Vertical             mygo.Align
+	row, col, rows, cols int
+}
+
+// Bounds returns the inclusive rectangle occupied by this cell.
+func (c *Cell) Bounds() CellRange {
+	return CellRange{c.row, c.col, c.row + c.rows - 1, c.col + c.cols - 1}
+}
+
+type CellRange struct{ Top, Left, Bottom, Right int }
+
+func (r CellRange) contains(row, col int) bool {
+	return row >= r.Top && row <= r.Bottom && col >= r.Left && col <= r.Right
+}
+
+type cellPoint struct{ row, col int }
+
+// Table owns a rectangular grid. Headers and column widths are independent of cell contents.
+type Table struct {
+	HeaderRows                     int
+	HeaderColumn                   bool
+	grid                           [][]*Cell
+	widths                         []float32
+	anchor, cursor                 cellPoint
+	selected, editing, focusEditor bool
+}
+
+// NewTable creates a rectangular table, with at least one row and column. At returns its writable cells.
+func NewTable(rows, cols int) *Table {
+	cols = max(1, cols)
+	t := &Table{widths: make([]float32, cols)}
+	for i := range t.widths {
+		t.widths[i] = 100
+	}
+	t.buildGrid(max(1, rows), nil)
+	return t
+}
+func (t *Table) Rows() int    { return len(t.grid) }
+func (t *Table) Columns() int { return len(t.widths) }
+
+// At returns the visible cell covering a slot, or nil for an out-of-range coordinate.
+func (t *Table) At(row, col int) *Cell {
+	if row < 0 || col < 0 || row >= len(t.grid) || col >= len(t.widths) {
+		return nil
+	}
+	return t.grid[row][col]
+}
+func (t *Table) SetColumnWidth(col int, width float32) {
+	if col >= 0 && col < len(t.widths) && width > 0 {
+		t.widths[col] = max(50, width)
+	}
+}
+func (t *Table) buildGrid(rows int, cells []*Cell) {
+	t.grid = make([][]*Cell, rows)
+	for r := range t.grid {
+		t.grid[r] = make([]*Cell, len(t.widths))
+	}
+	for _, c := range cells {
+		for r := c.row; r < c.row+c.rows; r++ {
+			for col := c.col; col < c.col+c.cols; col++ {
+				t.grid[r][col] = c
+			}
+		}
+	}
+	for r, row := range t.grid {
+		for col, c := range row {
+			if c == nil {
+				row[col] = &Cell{row: r, col: col, rows: 1, cols: 1, Blocks: Blocks{P("")}}
+			}
+		}
+	}
+}
+func (t *Table) origins() []*Cell {
+	var cells []*Cell
+	for r, row := range t.grid {
+		for col, c := range row {
+			if c.row == r && c.col == col {
+				cells = append(cells, c)
+			}
+		}
+	}
+	return cells
+}
+func (t *Table) rectangle(a, b cellPoint) CellRange {
+	bounds := CellRange{min(a.row, b.row), min(a.col, b.col), max(a.row, b.row), max(a.col, b.col)}
+	for {
+		grown := bounds
+		for r := bounds.Top; r <= bounds.Bottom; r++ {
+			for col := bounds.Left; col <= bounds.Right; col++ {
+				cell := t.grid[r][col].Bounds()
+				grown.Top = min(grown.Top, cell.Top)
+				grown.Left = min(grown.Left, cell.Left)
+				grown.Bottom = max(grown.Bottom, cell.Bottom)
+				grown.Right = max(grown.Right, cell.Right)
+			}
+		}
+		if grown == bounds {
+			return bounds
+		}
+		bounds = grown
+	}
+}
+
+// Select includes all merged cells intersected by the two corners, in either order.
+func (t *Table) Select(top, left, bottom, right int) bool {
+	if t.At(top, left) == nil || t.At(bottom, right) == nil {
+		return false
+	}
+	t.anchor, t.cursor = cellPoint{top, left}, cellPoint{bottom, right}
+	t.selected, t.editing = true, false
+	return true
+}
+
+// ClearSelection leaves the table in reading mode.
+func (t *Table) ClearSelection() { t.selected, t.editing, t.focusEditor = false, false, false }
+
+func (t *Table) Selection() (CellRange, bool) {
+	if !t.selected {
+		return CellRange{}, false
+	}
+	return t.rectangle(t.anchor, t.cursor), true
+}
+
+// Merge transfers every nonempty cell's block sequence in reading order to the top-left cell.
+func (t *Table) Merge(top, left, bottom, right int) bool {
+	if t.At(top, left) == nil || t.At(bottom, right) == nil {
+		return false
+	}
+	bounds := t.rectangle(cellPoint{top, left}, cellPoint{bottom, right})
+	first := t.grid[bounds.Top][bounds.Left]
+	if first.Bounds() == bounds {
+		return false
+	}
+	var blocks Blocks
+	for r := bounds.Top; r <= bounds.Bottom; r++ {
+		for col := bounds.Left; col <= bounds.Right; col++ {
+			cell := t.grid[r][col]
+			if cell.row == r && cell.col == col && !emptyCell(cell.Blocks) {
+				blocks = append(blocks, cell.Blocks...)
+			}
+			t.grid[r][col] = first
+		}
+	}
+	if len(blocks) == 0 {
+		blocks = Blocks{P("")}
+	}
+	first.Blocks = blocks
+	first.rows, first.cols = bounds.Bottom-bounds.Top+1, bounds.Right-bounds.Left+1
+	t.Select(first.row, first.col, first.row, first.col)
+	return true
+}
+func emptyCell(bs Blocks) bool {
+	for _, b := range bs {
+		if b == nil {
+			continue
+		}
+		if _, ok := b.Content.(Text); !ok || b.Text.String() != "" || len(b.Children) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Split restores individual cells. The content of the merge stays at its origin.
+func (t *Table) Split(row, col int) bool {
+	first := t.At(row, col)
+	if first == nil || (first.rows == 1 && first.cols == 1) {
+		return false
+	}
+	bounds := first.Bounds()
+	first.rows, first.cols = 1, 1
+	for r := bounds.Top; r <= bounds.Bottom; r++ {
+		for c := bounds.Left; c <= bounds.Right; c++ {
+			if r != first.row || c != first.col {
+				t.grid[r][c] = &Cell{row: r, col: c, rows: 1, cols: 1, Blocks: Blocks{P("")}}
+			}
+		}
+	}
+	t.Select(first.row, first.col, first.row, first.col)
+	return true
+}
+
+// InsertRow and InsertColumn insert before at, extending any cells spanning that boundary.
+func (t *Table) InsertRow(at int) bool    { return t.resize(true, at, 1) }
+func (t *Table) InsertColumn(at int) bool { return t.resize(false, at, 1) }
+func (t *Table) DeleteRow(at int) bool    { return t.resize(true, at, -1) }
+func (t *Table) DeleteColumn(at int) bool { return t.resize(false, at, -1) }
+func (t *Table) resize(row bool, at, delta int) bool {
+	count := t.Columns()
+	if row {
+		count = t.Rows()
+	}
+	if at < 0 || at > count || (delta < 0 && (at == count || count <= 1)) {
+		return false
+	}
+	rows := t.Rows()
+	cells := t.origins()
+	if row {
+		rows += delta
+	} else if delta > 0 {
+		t.widths = slices.Insert(t.widths, at, float32(100))
+	} else {
+		t.widths = slices.Delete(t.widths, at, at+1)
+	}
+	keep := cells[:0]
+	for _, cell := range cells {
+		start, span := &cell.col, &cell.cols
+		if row {
+			start, span = &cell.row, &cell.rows
+		}
+		lo, hi := *start, *start+*span
+		if delta > 0 {
+			if lo >= at {
+				lo++
+			}
+			if hi > at {
+				hi++
+			}
+		} else {
+			if lo > at {
+				lo--
+			}
+			if hi > at {
+				hi--
+			}
+		}
+		if hi == lo {
+			continue
+		}
+		*start, *span = lo, hi-lo
+		keep = append(keep, cell)
+	}
+	t.HeaderRows = min(t.HeaderRows, rows)
+	t.buildGrid(rows, keep)
+	if t.selected {
+		adjust := func(point cellPoint) cellPoint {
+			value := &point.col
+			if row {
+				value = &point.row
+			}
+			if *value > at || (delta > 0 && *value == at) {
+				*value += delta
+			}
+			*value = min(*value, count+delta-1)
+			return point
+		}
+		t.anchor, t.cursor = adjust(t.anchor), adjust(t.cursor)
+		t.editing = false
+	}
+	return true
+}

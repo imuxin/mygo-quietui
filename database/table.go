@@ -1,0 +1,332 @@
+// Package database renders editable Quiet data tables as native MyGo elements.
+// Tables can be shared by document blocks and standalone views on the UI thread.
+package database
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Kind uses the type names stored in Quiet's _fields table.
+type Kind string
+
+const (
+	Text         Kind = "text"
+	Number       Kind = "number"
+	Currency     Kind = "currency"
+	Progress     Kind = "progress"
+	Rating       Kind = "rating"
+	Date         Kind = "date"
+	SingleSelect Kind = "single_select"
+	MultiSelect  Kind = "multi_select"
+	Person       Kind = "person"
+	Checkbox     Kind = "checkbox"
+	URL          Kind = "url"
+	Email        Kind = "email"
+	Phone        Kind = "phone"
+	Location     Kind = "location"
+	Barcode      Kind = "barcode"
+	Attachment   Kind = "attachment"
+	Note         Kind = "note"
+	Link         Kind = "link"
+	Formula      Kind = "formula"
+	Lookup       Kind = "lookup"
+	AutoNumber   Kind = "auto_number"
+	CreatedTime  Kind = "created_time"
+	ModifiedTime Kind = "modified_time"
+)
+
+// Option is one named choice in Quiet's 20-slot chip palette.
+type Option struct {
+	Name  string
+	Color int
+}
+
+// File is an attachment reference. The host owns its contents.
+type File struct{ Name, Path string }
+
+// Page is a note reference with an optional editable in-memory body.
+type Page struct{ Title, Path, Body string }
+
+// Field describes a column. ID defaults to Name. Number styles include percent
+// and thousands. Progress and percent values range from 0 to 1. A Formula may
+// compute a value from the record, or show the result supplied in Values.
+// Link targets a Table by record ID. Lookup follows Via (a Link field in this
+// table) and reads Target (a field ID in the linked table).
+type Field struct {
+	ID, Name         string
+	Kind             Kind
+	Options          []Option
+	Style, Currency  string
+	Precision, Stars int
+	Compute          func(Record) any
+	Relation         *Table
+	Via, Target      string
+}
+
+func (f Field) key() string {
+	if f.ID != "" {
+		return f.ID
+	}
+	return f.Name
+}
+func (f Field) label() string {
+	if f.Name != "" {
+		return f.Name
+	}
+	return f.ID
+}
+func (f Field) readOnly() bool {
+	switch f.Kind {
+	case Formula, Lookup, AutoNumber, CreatedTime, ModifiedTime:
+		return true
+	}
+	return false
+}
+func (f Field) numeric() bool {
+	switch f.Kind {
+	case Number, Currency, Progress, Rating, AutoNumber:
+		return true
+	}
+	return false
+}
+func (f Field) stars() int {
+	if f.Stars < 1 {
+		return 5
+	}
+	return min(f.Stars, 10)
+}
+
+// Record values are indexed by field ID. Use strings for text and ISO dates,
+// numbers for numeric fields, bool for checkboxes, []string for multiple
+// choices, people and linked IDs, []File for attachments, and Page for a note.
+// Missing entries are empty cells. An omitted record ID is assigned on display.
+type Record struct {
+	ID     string
+	Values map[string]any
+}
+
+// Number reads a numeric cell for a Go formula, treating an empty cell as zero.
+func (r Record) Number(field string) float64 { n, _ := number(r.Values[field]); return n }
+
+// Table owns the shared schema, records and saved grid configurations. Their
+// slice order is the initial field, manual record, and view order, respectively.
+// The first field is the primary field. OnChange runs after a data mutation.
+type Table struct {
+	Name     string
+	Fields   []Field
+	Records  []Record
+	Views    []View
+	OnChange func()
+	nextID   int
+}
+
+func (t *Table) field(key string) *Field {
+	if t != nil && key != "" {
+		for i := range t.Fields {
+			if t.Fields[i].key() == key {
+				return &t.Fields[i]
+			}
+		}
+	}
+	return nil
+}
+func (t *Table) record(id string) *Record {
+	if t != nil && id != "" {
+		for i := range t.Records {
+			if t.Records[i].ID == id {
+				return &t.Records[i]
+			}
+		}
+	}
+	return nil
+}
+func (t *Table) newID() string {
+	for {
+		t.nextID++
+		id := "record-" + strconv.Itoa(t.nextID)
+		if t.record(id) == nil {
+			return id
+		}
+	}
+}
+func (t *Table) prepare() {
+	seen := make(map[string]bool, len(t.Records))
+	for i := range t.Records {
+		id := t.Records[i].ID
+		if id == "" || seen[id] {
+			id = t.newID()
+			t.Records[i].ID = id
+		}
+		seen[id] = true
+	}
+	if len(t.Views) == 0 {
+		t.Views = []View{{Name: "全部"}}
+	}
+}
+func (t *Table) changed() {
+	if t.OnChange != nil {
+		t.OnChange()
+	}
+}
+func (t *Table) title(r *Record) string {
+	if r != nil && len(t.Fields) != 0 {
+		if title := rawText(r.Values[t.Fields[0].key()]); title != "" {
+			return title
+		}
+	}
+	return "未命名记录"
+}
+
+// AddRecord appends a blank record and populates its system fields. It returns
+// its stable ID, or the empty string for a nil table.
+func (t *Table) AddRecord() string { return t.addRecord(nil) }
+func (t *Table) addRecord(values map[string]any) string {
+	if t == nil {
+		return ""
+	}
+	if values == nil {
+		values = map[string]any{}
+	}
+	r := Record{ID: t.newID(), Values: values}
+	now := time.Now().Format(time.DateTime)
+	for _, f := range t.Fields {
+		switch f.Kind {
+		case AutoNumber:
+			var last float64
+			for _, existing := range t.Records {
+				last = max(last, existing.Number(f.key()))
+			}
+			r.Values[f.key()] = last + 1
+		case CreatedTime, ModifiedTime:
+			r.Values[f.key()] = now
+		}
+	}
+	t.Records = append(t.Records, r)
+	t.changed()
+	return r.ID
+}
+
+// SetCell validates and commits a value, updating the modification timestamp.
+// Passing nil clears a writable cell. Failed edits leave the record intact.
+func (t *Table) SetCell(record, field string, value any) error {
+	r, f := t.record(record), t.field(field)
+	if r == nil || f == nil {
+		return fmt.Errorf("找不到记录或字段")
+	}
+	if f.readOnly() {
+		return fmt.Errorf("%s是只读字段", f.label())
+	}
+	v, err := f.parse(value)
+	if err != nil {
+		return err
+	}
+	if r.Values == nil {
+		r.Values = map[string]any{}
+	}
+	if v == nil {
+		delete(r.Values, field)
+	} else {
+		r.Values[field] = v
+	}
+	for _, system := range t.Fields {
+		if system.Kind == ModifiedTime {
+			r.Values[system.key()] = time.Now().Format(time.DateTime)
+		}
+	}
+	t.changed()
+	return nil
+}
+
+// Cell returns the typed value, resolving a formula or lookup when configured.
+// Lookups with no configuration can display a previously supplied result.
+func (t *Table) Cell(record, field string) any {
+	r, f := t.record(record), t.field(field)
+	if r == nil || f == nil {
+		return nil
+	}
+	return t.value(r, f, nil)
+}
+
+type reference struct {
+	table         *Table
+	record, field string
+}
+
+func (t *Table) value(r *Record, f *Field, trail []reference) any {
+	if f.Kind == Formula && f.Compute != nil {
+		return f.Compute(*r)
+	}
+	if f.Kind != Lookup || f.Via == "" {
+		return r.Values[f.key()]
+	}
+	ref := reference{t, r.ID, f.key()}
+	if slices.Contains(trail, ref) {
+		return "#循环引用"
+	}
+	via := t.field(f.Via)
+	if via == nil || via.Relation == nil {
+		return nil
+	}
+	target := via.Relation.field(f.Target)
+	if target == nil {
+		return nil
+	}
+	var found []string
+	for _, id := range names(r.Values[via.key()]) {
+		if row := via.Relation.record(id); row != nil {
+			v := via.Relation.value(row, target, append(trail, ref))
+			if s := target.display(v); s != "" {
+				found = append(found, s)
+			}
+		}
+	}
+	return found
+}
+
+// MoveBefore moves a record in manual order. An empty before appends it.
+func (t *Table) MoveBefore(record, before string) bool {
+	if t == nil || record == before {
+		return false
+	}
+	from := slices.IndexFunc(t.Records, func(r Record) bool { return r.ID == record })
+	to := len(t.Records)
+	if before != "" {
+		to = slices.IndexFunc(t.Records, func(r Record) bool { return r.ID == before })
+	}
+	if from < 0 || to < 0 || from+1 == to {
+		return false
+	}
+	r := t.Records[from]
+	t.Records = slices.Delete(t.Records, from, from+1)
+	if to > from {
+		to--
+	}
+	t.Records = slices.Insert(t.Records, to, r)
+	t.changed()
+	return true
+}
+
+func (p Page) title() string {
+	if p.Title != "" {
+		return p.Title
+	}
+	if p.Path == "" {
+		return ""
+	}
+	b := filepath.Base(p.Path)
+	return strings.TrimSuffix(b, filepath.Ext(b))
+}
+func (f File) title() string {
+	if f.Name != "" {
+		return f.Name
+	}
+	if f.Path == "" {
+		return ""
+	}
+	return filepath.Base(f.Path)
+}

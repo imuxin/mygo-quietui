@@ -1,0 +1,9 @@
+.PHONY: check ci
+
+check ci:
+	@set -eu; \
+	unformatted=$$(gofmt -l .); \
+	if [ -n "$$unformatted" ]; then printf 'Run gofmt on these files:\n%s\n' "$$unformatted"; exit 1; fi
+	go vet -mod=readonly ./...
+	go build -mod=readonly ./...
+	go test -mod=readonly -count=1 -v -race ./...
