@@ -34,6 +34,7 @@ type ThemeBinding struct {
 	Name  string   `json:"name"`
 	Group string   `json:"group"`
 	Mode  Mode     `json:"mode"`
+	Style Style    `json:"style,omitempty"`
 	Sets  []string `json:"sets"`
 }
 

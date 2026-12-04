@@ -331,6 +331,45 @@ func (l *Library) Move(documentID, folderID string) bool {
 	return ok && folderID != "" && parent != folderID && l.Place(item, folderID, Item{})
 }
 
+// Remove deletes a document, or a folder with everything inside it, and
+// returns the documents it deleted. An absent item changes nothing.
+func (l *Library) Remove(item Item) []Document {
+	if _, ok := l.parent(item); !ok {
+		return nil
+	}
+	gone := map[Item]bool{item: true}
+	if item.IsFolder {
+		t := l.tree()
+		for stack := []string{item.ID}; len(stack) > 0; {
+			id := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, e := range t[id] {
+				gone[e.Item] = true
+				if e.IsFolder {
+					stack = append(stack, e.ID)
+				}
+			}
+		}
+	}
+	var removed []Document
+	l.Documents = slices.DeleteFunc(l.Documents, func(d Document) bool {
+		if gone[Item{ID: d.ID}] {
+			removed = append(removed, d)
+			return true
+		}
+		return false
+	})
+	l.Folders = slices.DeleteFunc(l.Folders, func(f Folder) bool { return gone[Item{ID: f.ID, IsFolder: true}] })
+	for i := range gone {
+		delete(l.order, i)
+		if i.IsFolder {
+			delete(l.FolderParents, i.ID)
+			delete(l.folderDates, i.ID)
+		}
+	}
+	return removed
+}
+
 func (l Library) clone() Library {
 	return Library{Folders: slices.Clone(l.Folders), Documents: slices.Clone(l.Documents), FolderParents: maps.Clone(l.FolderParents), order: maps.Clone(l.order), folderDates: maps.Clone(l.folderDates)}
 }

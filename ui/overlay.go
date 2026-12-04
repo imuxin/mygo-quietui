@@ -113,7 +113,7 @@ func quietDialog(c *mygo.Context, open *bool, title string, p DialogProps, alert
 			})
 		}
 		if p.Body != nil {
-			ScrollArea(c, nil, p.Body).Shrink(1).MinHeight(0)
+			ScrollArea(c, nil, p.Body, ScrollAreaProps{Padding: 4}).Margin(-4).Shrink(1).MinHeight(0)
 		}
 		if p.Footer != nil {
 			mygo.Row(c).Wrap().Gap(8).Justify(mygo.End).Shrink(0).Children(p.Footer)

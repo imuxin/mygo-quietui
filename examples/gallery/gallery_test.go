@@ -75,6 +75,7 @@ func TestGalleryStaticRoutes(t *testing.T) {
 	if card.Y != 64 || toggle.H != 32 || toggle.Y+toggle.H/2 != 24 {
 		t.Fatalf("library card or title bar out of position: card=%+v toggle=%+v", card, toggle)
 	}
+	w.click(t, "折叠 置顶", "折叠 我的文档")
 	for _, group := range w.app.groups {
 		t.Run(group.id, func(t *testing.T) {
 			w.click(t, group.name)
@@ -175,22 +176,23 @@ func TestGalleryHeaderAndAppearance(t *testing.T) {
 	if dark >= light {
 		t.Fatalf("system appearance did not update the page: light %d, dark %d", light, dark)
 	}
-	w.click(t, "显示", "浅色")
+	w.click(t, "设置")
+	w.clickRole(t, mygo.RoleRadio, "浅色")
 	w.SetDark(false)
 	w.SetDark(true)
 	if got := background(page); got != light {
 		t.Fatalf("explicit light appearance changed with the system to %d", got)
 	}
-	w.click(t, "显示", "跟随系统")
+	w.clickRole(t, mygo.RoleRadio, "跟随系统")
 	if got := background(page); got != dark {
 		t.Fatalf("following the system did not restore its dark background: %d", got)
 	}
 	w.SetDark(false)
-	w.click(t, "显示", "深色")
+	w.clickRole(t, mygo.RoleRadio, "深色")
 	if got := background(page); got != dark {
 		t.Fatalf("manual dark background is %d, want %d", got, dark)
 	}
-	w.click(t, "显示", "浅深对照")
+	w.clickRole(t, mygo.RoleRadio, "浅深对照")
 	checkPair := func(stacked bool) {
 		t.Helper()
 		var panes []mygo.Rect
@@ -220,7 +222,7 @@ func TestGalleryHeaderAndAppearance(t *testing.T) {
 	w.absent(t, mygo.RoleTree, "组件库目录")
 	w.click(t, "展开侧栏")
 	w.visible(t, mygo.RoleDialog, "浏览组件库")
-	w.click(t, "文档")
+	w.click(t, "折叠 置顶", "折叠 我的文档", "文档")
 	w.absent(t, mygo.RoleDialog, "浏览组件库")
 	w.visible(t, mygo.RoleHeading, "文档")
 }

@@ -62,13 +62,13 @@ func TestGridEditSelectionAndDetails(t *testing.T) {
 	if !ok || !field.Focused {
 		t.Fatalf("editor %+v", field)
 	}
+	tt.Key(mygo.Cmd, mygo.KeyA)
 	tt.Type("人月神话（重读）")
 	press(tt, mygo.KeyEnter)
 	if got := table.Cell("a", "书名"); got != "人月神话（重读）" {
 		t.Fatalf("edited title = %v", got)
 	}
 	clickCell(t, tt, "40")
-	press(tt, mygo.KeyEnter)
 	tt.Type("50")
 	press(tt, mygo.KeyEnter)
 	if table.Records[0].Number("分钟") != 50 {
@@ -86,6 +86,7 @@ func TestGridEditSelectionAndDetails(t *testing.T) {
 		t.Fatal("missing drawer")
 	}
 	click(t, tt, "编辑详情 书名")
+	tt.Key(mygo.Cmd, mygo.KeyA)
 	tt.Type("再读深度工作")
 	press(tt, mygo.KeyEnter)
 	if table.Cell("b", "书名") != "再读深度工作" {
@@ -188,5 +189,72 @@ func TestEmbeddedEmptyAndFullscreen(t *testing.T) {
 	click(t, tt, "退出全屏")
 	if !tt.HasText("沉思录") {
 		t.Fatal("fullscreen lost the block's edits")
+	}
+}
+
+func TestQuietCellEditingInteractionAndFrame(t *testing.T) {
+	table := week()
+	table.Fields = append(table.Fields, Field{Name: "评分", Kind: Rating})
+	table.Records[0].Values["评分"] = 4
+	tt := openTable(table, Props{Standalone: true})
+
+	// First click selects the cell without opening the editor.
+	cell := containingCell(t, tt, "人月神话")
+	clickCell(t, tt, "人月神话")
+	if _, ok := tt.AccessByRole(mygo.RoleTextField, "编辑书名"); ok {
+		t.Fatal("first click unexpectedly entered edit mode")
+	}
+
+	// Second click on the active cell opens inline editing with caret at end.
+	clickCell(t, tt, "人月神话")
+	if field, ok := tt.AccessByRole(mygo.RoleTextField, "编辑书名"); !ok || !field.Focused {
+		t.Fatalf("second click did not open focused editor: %+v", field)
+	}
+	// Verify single 2pt blue frame with no inner blue focus halo inside cell padding.
+	img := tt.Image()
+	innerX := int(cell.Bounds.X + cell.Bounds.W - 5)
+	innerY := int(cell.Bounds.Y + cell.Bounds.H/2)
+	bg := img.RGBAAt(innerX, innerY)
+	if int(bg.B)-int(bg.R) > 20 {
+		t.Fatalf("unexpected blue inner focus halo inside editing cell at (%d,%d): %v", innerX, innerY, bg)
+	}
+
+	// Caret at end appends; Enter commits and steps down one row to "深度工作".
+	tt.Type("·增补")
+	press(tt, mygo.KeyEnter)
+	if got := table.Cell("a", "书名"); got != "人月神话·增补" {
+		t.Fatalf("second-click append = %v, want 人月神话·增补", got)
+	}
+	if _, ok := tt.AccessByRole(mygo.RoleTextField, "编辑书名"); ok {
+		t.Fatal("editor stayed open after Enter")
+	}
+
+	// Enter on a selected cell steps down to "沉思录"; Shift+Enter steps back up to "深度工作".
+	press(tt, mygo.KeyEnter)
+	tt.Type("瓦尔登湖")
+	press(tt, mygo.KeyEnter)
+	if got := table.Cell("c", "书名"); got != "瓦尔登湖" {
+		grid, _ := tt.AccessByRole(mygo.RoleGrid, "本周阅读表格")
+		t.Fatalf("Enter step-down + direct type = %v, want 瓦尔登湖 (rows: a=%v b=%v c=%v, gridFocused=%v)", got, table.Cell("a", "书名"), table.Cell("b", "书名"), table.Cell("c", "书名"), grid.Focused)
+	}
+	tt.Key(mygo.Shift, mygo.KeyEnter)
+	tt.Frame()
+	press(tt, mygo.KeyF2)
+	tt.Type("（二版）")
+	press(tt, mygo.KeyEnter)
+	if got := table.Cell("b", "书名"); got != "深度工作（二版）" {
+		t.Fatalf("Shift+Enter + F2 append = %v, want 深度工作（二版）", got)
+	}
+
+	// Rating cells do not open a text input on F2.
+	star, ok := tt.AccessByRole(mygo.RoleButton, "人月神话·增补 · 评分 · 1 星")
+	if !ok {
+		t.Fatal("missing rating star")
+	}
+	tt.ClickAt(star.Bounds.X+star.Bounds.W+40, star.Bounds.Y+star.Bounds.H/2)
+	tt.Frame()
+	press(tt, mygo.KeyF2)
+	if _, ok := tt.AccessByRole(mygo.RoleTextField, "编辑评分"); ok {
+		t.Fatal("Rating cell should not open text input on F2")
 	}
 }

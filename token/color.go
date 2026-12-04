@@ -49,6 +49,25 @@ func OKLCHA(l, c, h, a float32) Color {
 func (c Color) WithAlpha(a float32) Color  { c.A = unit(a); return c }
 func (c Color) Alpha(factor float32) Color { return c.WithAlpha(c.A * factor) }
 
+// Mix interpolates toward other by f in [0,1], channel by channel in
+// gamma-encoded sRGB, alpha included. The result is an sRGB color.
+func (c Color) Mix(other Color, f float32) Color {
+	f = unit(f)
+	r0, g0, b0, a0 := c.srgb()
+	r1, g1, b1, a1 := other.srgb()
+	lerp := func(a, b float32) float32 { return a + (b-a)*f }
+	return SRGB(lerp(r0, r1), lerp(g0, g1), lerp(b0, b1), lerp(a0, a1))
+}
+
+// srgb keeps an sRGB color's float channels and converts OKLCH through ToSRGB.
+func (c Color) srgb() (r, g, b, a float32) {
+	if c.Space != SpaceOKLCH {
+		return c.C1, c.C2, c.C3, c.A
+	}
+	r8, g8, b8, _ := c.ToSRGB()
+	return float32(r8) / 255, float32(g8) / 255, float32(b8) / 255, c.A
+}
+
 // ToSRGB returns straight RGBA bytes. OKLCH converts through D65 OKLab and
 // clips channels to sRGB. Wide-gamut renderers can use the original components.
 func (c Color) ToSRGB() (r, g, b, a uint8) {

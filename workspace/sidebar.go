@@ -4,6 +4,7 @@ package workspace
 import (
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
@@ -28,11 +29,25 @@ type Entry struct {
 // OnMove synchronously commits a drop, returning true on success. An empty
 // parent means the root and an empty before means append among that parent's
 // children. With nil OnMove the sidebar is navigation-only.
+//
+// Menu supplies a row's commands. They open from a "…" button that fades in
+// at the row's end under the pointer and from a secondary click on the row.
+// New supplies the creation menu of a folder's "+" button, beside its "…".
+// Both are called for every visible row each frame; an empty result leaves
+// the row without that button.
+//
+// Renaming turns the matching row's title into an inline text field, focused
+// with its text selected. Enter or leaving focus commits (commit == true);
+// Escape cancels (commit == false). OnRename runs once when the edit finishes.
 type SidebarProps struct {
 	Selected string
 	OnSelect func(string)
 	Expanded map[string]bool
 	OnMove   func(id, parent, before string) bool
+	Menu     func(Entry) []quiet.MenuItem
+	New      func(Entry) []quiet.MenuItem
+	Renaming string
+	OnRename func(id, title string, commit bool)
 }
 
 // Sidebar builds a scrollable tree, filling its parent's height by default.
@@ -86,6 +101,9 @@ type sidebarState struct {
 	flat                           bool
 	drag                           *sidebarDrag
 	slot, zone                     *sidebarWash
+	renameID, renameDraft          string
+	renameFocus                    bool
+	renameFade                     sidebarFade
 }
 
 func newSidebarState() sidebarState {
@@ -174,6 +192,7 @@ func (v *sidebarView) build(entries []Entry) {
 	revealSelection := selected != "" && (selected != s.lastSelected || s.followSelection && s.lastFocused == previousFocus)
 	s.lastSelected = selected
 	height := s.layout(&f, v.rows, width, selected, v.hot)
+	v.syncRename(&f)
 	folding := len(s.drawers) != 0
 	s.followSelection = revealSelection && folding
 	root.Height(height).Draw(func(p *mygo.Painter, r mygo.Rect) {
@@ -191,12 +210,13 @@ func (v *sidebarView) build(entries []Entry) {
 	for i, item := range v.items {
 		r := &s.rows[i]
 		item.TabStop(!hasTab || r.entry.ID == tab)
+		revealRename := s.renameID == r.entry.ID && s.renameFocus
 		v.row(item, r, s.fx[r.entry.ID], true)
 		// A search can select a row without moving keyboard focus. Follow it
 		// through the opening drawer, then let the user scroll freely again.
-		reveal := (wasFolding || folding) && item.FocusVisible()
+		reveal := revealRename || (wasFolding || folding) && item.FocusVisible()
 		if revealSelection {
-			reveal = r.entry.ID == selected
+			reveal = reveal || r.entry.ID == selected
 		}
 		if reveal && s.lifted() == nil {
 			item.ScrollIntoView()
@@ -206,6 +226,11 @@ func (v *sidebarView) build(entries []Entry) {
 		for i := range s.closing {
 			r := &s.closing[i]
 			v.row(mygo.Row(c.Key(closingSidebarRow(r.entry.ID))).AccessHidden(true).IgnoreInput(true), r, nil, false)
+		}
+		if s.renameID != "" {
+			if i, ok := s.index[s.renameID]; ok {
+				v.renameField(&s.rows[i])
+			}
 		}
 	})
 	if d := s.lifted(); d != nil {
@@ -247,7 +272,7 @@ func (v *sidebarView) itemsIn(entries []Entry, parent string) {
 				s.release(v.props, true)
 			}
 		}
-		if row.Clicked() || s.click == entry.ID {
+		if (row.Clicked() && s.renameID != entry.ID) || s.click == entry.ID {
 			s.click = ""
 			s.activate(v.props, entry)
 			if branch != nil {
@@ -344,7 +369,140 @@ func (v *sidebarView) row(el mygo.Element, r *sidebarRow, fx *sidebarFX, live bo
 			p.Fill(box, ink.Alpha(.045*hot), sidebarRadius)
 		}
 	})
-	v.face(el, r, r.appearance(live, receiving), hot, pop, selected || receiving)
+	renaming := live && s.renameID == r.entry.ID
+	var acts sidebarActions
+	if live && lift < .005 && !renaming {
+		acts = v.rowActions(el, r.entry)
+	}
+	reveal := acts.reveal(hot)
+	v.face(el, r, r.appearance(live, receiving), hot, pop, selected || receiving, acts.width()*reveal, renaming)
+	if acts.any() {
+		v.actions(el, r.entry, acts, reveal)
+	}
+}
+
+func (v *sidebarView) syncRename(f *sidebarFrame) {
+	s := v.state
+	want := v.props.Renaming
+	switch {
+	case want == "":
+		s.renameID, s.renameDraft, s.renameFocus = "", "", false
+		return
+	case want != s.renameID:
+		i, ok := s.index[want]
+		if !ok {
+			return
+		}
+		s.renameID = want
+		s.renameDraft = s.rows[i].entry.label()
+		s.renameFocus = true
+		s.renameFade = sidebarFade{}
+	default:
+		if _, ok := s.index[s.renameID]; !ok {
+			v.finishRename(false, false)
+			return
+		}
+	}
+	f.fade(&s.renameFade, 1, 900, 60)
+}
+
+func (v *sidebarView) finishRename(commit, focusRow bool) {
+	s := v.state
+	id, draft := s.renameID, s.renameDraft
+	if id == "" {
+		return
+	}
+	s.renameID, s.renameFocus = "", false
+	if focusRow {
+		s.focus = id
+	}
+	if v.props.OnRename != nil {
+		v.props.OnRename(id, draft, commit)
+	}
+}
+
+// sidebarActions holds one row's commands and the open flags of their menus,
+// which live with the row so a menu survives the row moving.
+type sidebarActions struct {
+	menu, create          []quiet.MenuItem
+	more, adding, context *bool
+}
+
+type sidebarMenusKey struct{}
+
+type sidebarMenus struct{ more, adding, context bool }
+
+func (v *sidebarView) rowActions(el mygo.Element, e Entry) sidebarActions {
+	var a sidebarActions
+	if v.props.Menu != nil {
+		a.menu = v.props.Menu(e)
+	}
+	if v.props.New != nil && e.Children != nil {
+		a.create = v.props.New(e)
+	}
+	if !a.any() {
+		return a
+	}
+	open := mygo.Local(el, sidebarMenusKey{}, func() sidebarMenus { return sidebarMenus{} })
+	a.more, a.adding, a.context = &open.more, &open.adding, &open.context
+	return a
+}
+
+func (a sidebarActions) any() bool { return len(a.menu) != 0 || len(a.create) != 0 }
+
+// width is the room the title gives up at full reveal: one 24-point button
+// and its 4-point end margin, plus 24 for "+" and its 2-point gap.
+func (a sidebarActions) width() float32 {
+	var w float32
+	if len(a.menu) != 0 {
+		w += 28
+	}
+	if len(a.create) != 0 {
+		w += 24
+		if len(a.menu) == 0 {
+			w += 4
+		}
+	}
+	return w
+}
+
+// reveal follows the row's hover wash and holds while one of its menus shows.
+func (a sidebarActions) reveal(hot float32) float32 {
+	if !a.any() {
+		return 0
+	}
+	if *a.more || *a.adding {
+		return 1
+	}
+	return hot
+}
+
+// actions floats the row's buttons over its right end. They leave the tree's
+// roving focus alone: the row's own context menu (menu key or Shift+F10)
+// reaches the same commands from the keyboard.
+func (v *sidebarView) actions(el mygo.Element, e Entry, a sidebarActions, reveal float32) {
+	c := v.c
+	title := e.label()
+	quiet.ContextMenu(c, el, a.context, title, a.menu)
+	el.Children(func() {
+		bar := mygo.Row(c.Key("actions")).Absolute().Top((sidebarRowHeight - 24) / 2).Right(4).Gap(2)
+		bar.HandleInput(func(ev mygo.InputEvent) bool {
+			return ev.Kind == mygo.InputPointerDown && ev.Button == 0
+		})
+		bar.Children(func() {
+			button := func(key string, open *bool, label string, glyph icon.Name, items []quiet.MenuItem) mygo.Element {
+				b := quiet.Menu(c.Key(key), open, label, items, quiet.MenuProps{Icon: glyph, IconOnly: true})
+				b.Size(24, 24).TabStop(false).Opacity(reveal).HandleInput(func(mygo.InputEvent) bool { return false })
+				return b
+			}
+			if len(a.menu) != 0 {
+				button("more", a.more, "“"+title+"”的菜单", "ellipsis", a.menu)
+			}
+			if len(a.create) != 0 {
+				quiet.Tooltip(c, button("new", a.adding, "在“"+title+"”中新建", "plus", a.create), "新建")
+			}
+		})
+	})
 }
 
 // Section headings carry their disclosure after the title. On ordinary
@@ -380,15 +538,20 @@ func (r sidebarRow) appearance(live, receiving bool) sidebarFace {
 	return face
 }
 
-func (v *sidebarView) face(el mygo.Element, r *sidebarRow, face sidebarFace, hot, pop float32, selected bool) {
+// give is the room at the row's end the title leaves to floating buttons.
+func (v *sidebarView) face(el mygo.Element, r *sidebarRow, face sidebarFace, hot, pop float32, selected bool, give float32, renaming bool) {
 	c := v.c
 	ink := theme.Color(v.theme.Colors.Foreground)
 	glyph := theme.Color(v.theme.Colors.MutedForeground)
-	el.AlignItems(mygo.Center).Padding(0, 6).Children(func() {
+	endPad := 6 + give
+	if renaming {
+		endPad = 4
+	}
+	el.AlignItems(mygo.Center).Padding(0, endPad, 0, 6).Children(func() {
 		if face.glyph != "" {
 			box := mygo.Box(c).Size(20, 20).Shrink(0).Center()
 			chevron := float32(0)
-			if face.arrow != "" {
+			if face.arrow != "" && !renaming {
 				v.disclosure(box, r)
 				chevron = hot
 			}
@@ -398,6 +561,9 @@ func (v *sidebarView) face(el mygo.Element, r *sidebarRow, face sidebarFace, hot
 					icon.Glyph(c, face.arrow, 16, glyph).Absolute().Left(2).Top(2).Opacity(chevron).IgnoreInput(true)
 				}
 			})
+		}
+		if renaming {
+			return
 		}
 		text := mygo.Text(c, face.title).SingleLine().MinWidth(0).FontSize(13).TextColor(ink)
 		if face.glyph == "" {
@@ -412,6 +578,48 @@ func (v *sidebarView) face(el mygo.Element, r *sidebarRow, face sidebarFace, hot
 			}
 		}
 	})
+}
+
+// renameField floats the inline rename input over the row's title slot as a
+// sibling of the tree items so assistive technology sees RoleTextField (not
+// hidden under leaf RoleTreeItem) and TreeBase shortcuts stay isolated.
+func (v *sidebarView) renameField(r *sidebarRow) {
+	c, s, t := v.c, v.state, v.theme
+	b := r.faceBox()
+	a := sidebarUnit(s.renameFade.p)
+	ink := theme.Color(t.Colors.Foreground)
+	// Row padding (6) + icon (20) + gap (2) + border (1) + input pad (6) = 35,
+	// matching the resting title's 6 + 20 + 9 = 35 with zero horizontal shift.
+	start := float32(28)
+	if r.heading() {
+		start = 2
+	}
+	w := max(0, b.W-start-4)
+	in := mygo.TextInputBase(c.Key("rename"), &s.renameDraft).
+		Absolute().Left(b.X+start).Top(b.Y+(b.H-24)/2).Size(w, 24).PaddingX(6).
+		FontSize(13).TextColor(ink).CaretColor(ink).
+		SelectionColor(theme.Color(t.Colors.Selection)).
+		Label("重命名 "+r.entry.label()).FocusRing(false).
+		Border(1, theme.Color(t.Colors.Ring).Alpha(a)).
+		Shadow(0, 0, 0, 3, theme.Color(t.Colors.Ring.Alpha(0.35)).Alpha(a)).
+		HandleInput(func(mygo.InputEvent) bool { return false })
+	theme.Surface(in, theme.Color(t.Colors.Control).Alpha(a), sidebarRadius-2)
+	if s.renameFocus {
+		in.Focus()
+		in.SetTextSelection(0, utf8.RuneCountInString(s.renameDraft))
+		s.renameFocus = false
+	}
+	// Keep Up/Down inside the field so TreeBase's FocusGroup does not move focus away.
+	in.Shortcut(0, mygo.KeyUp)
+	in.Shortcut(0, mygo.KeyDown)
+	switch {
+	case in.Shortcut(0, mygo.KeyEscape):
+		v.finishRename(false, true)
+	case in.Submitted():
+		v.finishRename(true, true)
+	case in.FocusLeft():
+		v.finishRename(true, false)
+	}
 }
 
 func (r sidebarRow) disclosureLabel() string {
@@ -452,7 +660,7 @@ func (v *sidebarView) overlay(d *sidebarDrag) {
 	mygo.Overlay(v.c, func() {
 		el := mygo.Row(v.c).Absolute().Left(s.bounds.X+b.X).Top(s.bounds.Y+b.Y).Size(b.W, b.H).IgnoreInput(true).AccessHidden(true)
 		v.raised(el, 1, sidebarUnit(d.lift.p))
-		v.face(el, &d.original, d.original.appearance(false, false), 0, 1, true)
+		v.face(el, &d.original, d.original.appearance(false, false), 0, 1, true, 0, false)
 		el.PaddingStart(6 + 3*max(0, d.lift.p))
 	})
 }

@@ -39,6 +39,7 @@ func TestCellEditEndsOnce(t *testing.T) {
 			tt, mount := tableSlot(table)
 			clickCell(t, tt, "人月神话")
 			tt.Key(0, mygo.KeyF2)
+			tt.Key(mygo.Cmd, mygo.KeyA)
 			tt.Type("重读")
 			if got := table.Cell("a", "书名"); got != "人月神话" || changes != 0 {
 				t.Fatalf("typing set title to %v, changes = %d", got, changes)
@@ -62,6 +63,7 @@ func TestCellValidationWhenReplacingTable(t *testing.T) {
 	tt, mount := tableSlot(first)
 	clickCell(t, tt, "40")
 	tt.Key(0, mygo.KeyF2)
+	tt.Key(mygo.Cmd, mygo.KeyA)
 	tt.Type("一小时")
 	mount(second)
 	if got := first.Cell("a", "分钟"); got != 40 || firstChanges != 0 {
@@ -72,6 +74,7 @@ func TestCellValidationWhenReplacingTable(t *testing.T) {
 	}
 	clickCell(t, tt, "40")
 	tt.Key(0, mygo.KeyF2)
+	tt.Key(mygo.Cmd, mygo.KeyA)
 	tt.Type("62.5")
 	mount(first)
 	if got := second.Cell("a", "分钟"); got != 62.5 || secondChanges != 1 {
@@ -109,6 +112,7 @@ func TestSharedTableSeesLastInputOnUnmount(t *testing.T) {
 			clickCell(t, tt, "人月神话")
 			if start == "F2" {
 				tt.Key(0, mygo.KeyF2)
+				tt.Key(mygo.Cmd, mygo.KeyA)
 			}
 			// Input targets the displayed cell. Its next frame will build only
 			// the other block, which shares the same table.
@@ -135,6 +139,7 @@ func TestCellEditWhileVirtualRowScrollsAway(t *testing.T) {
 	tt, mount := tableSlot(table)
 	clickCell(t, tt, "人月神话")
 	tt.Key(0, mygo.KeyF2)
+	tt.Key(mygo.Cmd, mygo.KeyA)
 	tt.Type("在读")
 	grid, _ := tt.AccessByRole(mygo.RoleGrid, "本周阅读表格")
 	b := grid.Bounds

@@ -265,3 +265,19 @@ func TestNewestDescendantPagesAndFrozenNearestGap(t *testing.T) {
 		t.Fatalf("release between cards failed to choose nearest slot: %v", got)
 	}
 }
+
+func TestRemoveTakesFolderContents(t *testing.T) {
+	lib := Library{Folders: []Folder{{"a", "A"}, {"b", "B"}, {"c", "C"}}, FolderParents: map[string]string{"b": "a"},
+		Documents: []Document{{ID: "x", FolderID: "b"}, {ID: "y"}, {ID: "z", FolderID: "c"}}}
+	lib.Place(Item{ID: "y"}, "", Item{ID: "a", IsFolder: true})
+	removed := lib.Remove(Item{ID: "a", IsFolder: true})
+	if len(removed) != 1 || removed[0].ID != "x" || len(lib.Folders) != 1 || lib.FolderParents["b"] != "" {
+		t.Fatalf("removed %v, left %v and parents %v", removed, lib.Folders, lib.FolderParents)
+	}
+	if got := lib.Items(""); !slices.Equal(got, []Item{{ID: "y"}, {ID: "c", IsFolder: true}}) {
+		t.Fatalf("root after removal = %v", got)
+	}
+	if lib.Remove(Item{ID: "a", IsFolder: true}) != nil || len(lib.Remove(Item{ID: "z"})) != 1 || lib.LookupDocument("z") != nil {
+		t.Fatal("repeated or document removal misbehaved")
+	}
+}

@@ -33,6 +33,9 @@ type blockState struct {
 	folded                    map[string]bool
 	search, tool, detail      string
 	toolOpen, full, focusGrid bool
+	prevSingle                bool
+	prevRow                   int
+	prevCol                   string
 	pendingRecord             string
 	edit                      *cellEdit
 	fieldForm                 *fieldForm

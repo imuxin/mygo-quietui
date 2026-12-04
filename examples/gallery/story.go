@@ -7,6 +7,7 @@ type story struct {
 	ID, Group, Title string
 	Draw             func(*mygo.Context)
 	documentTitle    func() string
+	userCreated      bool
 }
 
 func (s story) title() string {

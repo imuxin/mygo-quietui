@@ -6,6 +6,7 @@ import (
 	"time"
 
 	mygo "github.com/egoist/mygo/ui"
+	quiet "github.com/imuxin/mygo-quietui/ui"
 )
 
 func closeSidebarValue(t *testing.T, got, want float32) {
@@ -454,4 +455,168 @@ func TestSidebarEmptyAndControlledExpansion(t *testing.T) {
 	if r := sidebarItem(t, tt, "One"); r.Level != 2 {
 		t.Fatalf("wrong reopened level %+v", r)
 	}
+}
+
+func TestSidebarRowMenus(t *testing.T) {
+	var ran []string
+	h := &sidebarFixture{entries: sidebarFixtureTree(), props: SidebarProps{Expanded: map[string]bool{"journal": true}}}
+	h.props.OnSelect = func(id string) { ran = append(ran, "select "+id); h.props.Selected = id }
+	h.props.OnMove = func(string, string, string) bool { return true }
+	h.props.Menu = func(e Entry) []quiet.MenuItem {
+		if e.ID == "shelf" {
+			return nil
+		}
+		return []quiet.MenuItem{{Label: "重命名", OnSelect: func() { ran = append(ran, "rename "+e.ID) }}}
+	}
+	h.props.New = func(e Entry) []quiet.MenuItem {
+		return []quiet.MenuItem{{Label: "文档", OnSelect: func() { ran = append(ran, "new in "+e.ID) }}}
+	}
+	tt := h.mount(220)
+	alpha := sidebarItem(t, tt, "Alpha").Bounds
+	more, ok := tt.Find("“Alpha”的菜单")
+	if !ok || more.W != 24 || more.X+more.W != alpha.X+alpha.W-4 {
+		t.Fatalf("Alpha's … button = %+v, found %v, row %+v", more, ok, alpha)
+	}
+	if _, ok := tt.Find("在“Alpha”中新建"); ok {
+		t.Fatal("a document row has a + button")
+	}
+	if _, ok := tt.Find("“书桌”的菜单"); ok {
+		t.Fatal("an empty menu made a … button")
+	}
+	if _, ok := tt.Find("在“书桌”中新建"); !ok {
+		t.Fatal("a folder row lacks its + button")
+	}
+	if err := tt.Click("“Alpha”的菜单"); err != nil {
+		t.Fatal(err)
+	}
+	if h.state.drag != nil || len(ran) != 0 {
+		t.Fatalf("the … press reached the row: drag %v, ran %v", h.state.drag, ran)
+	}
+	if err := tt.Click("重命名"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("在“书桌”中新建"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("文档"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.RightClick("Field"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("重命名"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"rename alpha", "new in shelf", "rename field"}; !slices.Equal(ran, want) {
+		t.Fatalf("ran %q, want %q", ran, want)
+	}
+	// Clicking "…" must not block subsequent keyboard activation on rows.
+	if err := tt.Click("“Alpha”的菜单"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, mygo.KeyEscape)
+	tt.Key(0, mygo.KeyDown)
+	if !tt.Focused("Field") {
+		t.Fatalf("Down after closing Alpha's menu did not reach Field")
+	}
+	tt.Key(0, mygo.KeyEnter)
+	if len(ran) == 0 || ran[len(ran)-1] != "select field" {
+		t.Fatalf("Enter after clicking … did not activate Field: ran %q", ran)
+	}
+}
+
+func TestSidebarInlineRename(t *testing.T) {
+	var selected []string
+	var results []struct {
+		id, title string
+		commit    bool
+	}
+	h := &sidebarFixture{entries: sidebarFixtureTree(), props: SidebarProps{Expanded: map[string]bool{"journal": true}}}
+	h.props.OnSelect = func(id string) { selected = append(selected, id); h.props.Selected = id }
+	h.props.OnMove = func(string, string, string) bool { return true }
+	h.props.Menu = func(e Entry) []quiet.MenuItem {
+		return []quiet.MenuItem{{Label: "重命名", OnSelect: func() { h.props.Renaming = e.ID }}}
+	}
+	h.props.OnRename = func(id, title string, commit bool) {
+		h.props.Renaming = ""
+		results = append(results, struct {
+			id, title string
+			commit    bool
+		}{id, title, commit})
+		if commit && title != "" {
+			for i := range h.entries[0].Children {
+				if h.entries[0].Children[i].ID == id {
+					h.entries[0].Children[i].Title = title
+				}
+			}
+		}
+	}
+	tt := h.mount(220)
+
+	// Start rename from the row's "…" menu: field takes focus with all text selected.
+	if err := tt.Click("“Alpha”的菜单"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("重命名"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.Focused("重命名 Alpha") {
+		t.Fatalf("inline rename field did not take focus, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("“Alpha”的菜单"); ok {
+		t.Fatal("row action buttons remained visible while renaming")
+	}
+	// Up/Down stay inside the rename field instead of moving tree focus.
+	tt.Key(0, mygo.KeyDown)
+	tt.Key(0, mygo.KeyUp)
+	if !tt.Focused("重命名 Alpha") {
+		t.Fatal("Up/Down moved focus out of the inline rename field")
+	}
+	// Typing replaces the initially selected title; Enter commits and returns focus.
+	tt.Type("新标题")
+	tt.Key(0, mygo.KeyEnter)
+	if len(results) != 1 || results[0].id != "alpha" || results[0].title != "新标题" || !results[0].commit {
+		t.Fatalf("Enter commit = %+v", results)
+	}
+	sidebarItem(t, tt, "新标题")
+	if !tt.Focused("新标题") {
+		t.Fatal("focus did not return to the renamed row after Enter")
+	}
+
+	// Escape cancels without applying the draft and returns focus to the row.
+	h.props.Renaming = "zeta"
+	tt.Frame()
+	if !tt.Focused("重命名 Zeta") {
+		t.Fatal("rename field for Zeta did not take focus")
+	}
+	// Clicking inside the field must neither arm a drag nor activate the row.
+	fieldBox, ok := tt.Find("重命名 Zeta")
+	if !ok {
+		t.Fatal("missing rename field bounds for Zeta")
+	}
+	tt.ClickAt(fieldBox.X+fieldBox.W/2, fieldBox.Y+fieldBox.H/2)
+	if h.state.drag != nil || len(selected) != 0 {
+		t.Fatalf("click inside rename field reached row: drag=%v selected=%v", h.state.drag, selected)
+	}
+	tt.Type("草稿")
+	tt.Key(0, mygo.KeyEscape)
+	if len(results) != 2 || results[1].id != "zeta" || results[1].commit {
+		t.Fatalf("Escape cancel = %+v", results)
+	}
+	sidebarItem(t, tt, "Zeta")
+	if !tt.Focused("Zeta") {
+		t.Fatal("focus did not return to Zeta after Escape")
+	}
+
+	// Clicking another row blurs and commits the edit without stealing focus.
+	h.props.Renaming = "zeta"
+	tt.Frame()
+	tt.Type("失焦提交")
+	fieldRow := sidebarItem(t, tt, "Field").Bounds
+	tt.ClickAt(fieldRow.X+fieldRow.W/2, fieldRow.Y+fieldRow.H/2)
+	if len(results) != 3 || results[2].id != "zeta" || results[2].title != "失焦提交" || !results[2].commit {
+		t.Fatalf("blur commit = %+v", results)
+	}
+	sidebarItem(t, tt, "失焦提交")
 }

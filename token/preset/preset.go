@@ -74,15 +74,17 @@ func NewRegistry() *token.Registry {
 func quiet(mode token.Mode) *token.Theme {
 	const radius = 12
 	t := &token.Theme{
-		ID: "quiet-light", Name: "Quiet Light", Group: "quiet", Mode: mode,
+		ID: "quiet-light", Name: "Quiet Light", Group: "quiet", Mode: mode, Style: token.Clean,
 		Geo: token.Geometry{
 			Radius: radius, ControlRadius: radius - 2, RowRadius: radius - 4, CardRadius: radius + 4, ToastRadius: radius + 8,
-			ControlHeight: 36, SmallHeight: 32, ToolHeight: 28, XSHeight: 24, MenuRow: 32, MenuPadding: 4,
+			ControlHeight: 36, SmallHeight: 32, LargeHeight: 40, ToolHeight: 28, XSHeight: 24, MenuRow: 32, MenuPadding: 4,
 			Body: 14, Caption: 12, Spacing: 4, TableHeader: 40, TableRow: 36, CellPadding: 8,
 			SwitchWidth: 32, SwitchHeight: 18.4, SwitchThumb: 16,
 		},
 		Opacity: token.Opacity{SwitchTrackOff: 1, InvalidEdge: 1, InvalidHalo: .2},
 		Motion: token.Motion{
+			Fast: 150 * time.Millisecond, Normal: 220 * time.Millisecond, Slow: 320 * time.Millisecond,
+			Standard: [4]token.Number{.22, 1, .36, 1}, Emphasized: [4]token.Number{.34, 1.56, .64, 1},
 			Switch: 150 * time.Millisecond, Hover: 150 * time.Millisecond, Menu: 300 * time.Millisecond,
 			ScrollHold: 600 * time.Millisecond, ScrollFade: 150 * time.Millisecond, ToastFade: 300 * time.Millisecond,
 		},

@@ -1,4 +1,5 @@
-// Package icon draws Quiet interface icons with MyGo's native vector renderer.
+// Package icon draws the interface icons ported from Quiet with MyGo's native
+// vector renderer.
 // Quiet's shell and editor filenames are available without the .svg extension.
 // Board icons use the prefix "excalidraw/". PROVENANCE.md records the artwork
 // and licenses behind these names.
@@ -19,16 +20,23 @@ import (
 // Name identifies a glyph. String literals such as "folder-open" can be used directly.
 type Name string
 
-// Glyph draws a square icon in logical pixels. Unknown names reserve the same
-// space and draw nothing. Nonpositive or nonfinite sizes reserve zero space.
+// Glyph draws a square icon in logical pixels, filling its currentColor with
+// color. The kind-* marks of the creation menu keep their own colors. Unknown
+// names reserve the same space and draw nothing. Nonpositive or nonfinite sizes reserve zero space.
 // A glyph is decorative by default. Use Element.Label when it stands alone,
 // or label its enclosing button when it identifies an action.
 func Glyph(c *mygo.Context, name Name, size float32, color mygo.Color) mygo.Element {
 	if !(size > 0 && size <= math.MaxFloat32) {
 		size = 0
 	}
+	if strings.HasPrefix(string(name), kindPrefix) {
+		return mygo.Image(c, glyphs[name]).Size(size, size).TextColor(color)
+	}
 	return mygo.Icon(c, glyphs[name]).Size(size, size).TextColor(color)
 }
+
+// kindPrefix names the full-color marks in art/quiet-kinds.
+const kindPrefix = "kind-"
 
 // Names returns every accepted name in lexical order, including explicit aliases.
 // Callers may modify the returned slice.
@@ -49,7 +57,7 @@ func loadGlyphs() map[Name]*mygo.SVG {
 		}
 		icons[name] = vector
 	}
-	for _, source := range []string{"quiet-shell", "quiet-editor", "lucide", "excalidraw"} {
+	for _, source := range []string{"quiet-shell", "quiet-editor", "quiet-kinds", "lucide", "excalidraw"} {
 		paths, err := fs.Glob(assets, "art/"+source+"/*.svg")
 		if err != nil || len(paths) == 0 {
 			panic(fmt.Sprintf("icon: missing embedded drawings in %s: %v", source, err))

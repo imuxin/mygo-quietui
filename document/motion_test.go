@@ -64,7 +64,9 @@ func TestBlockChipTracksOriginalContentAndDrop(t *testing.T) {
 			slot := tt.Image().RGBAAt(int(sheet.X+55), int(last.Y+last.H-sheet.H/2))
 			colors := theme.Current(nil).Colors
 			wantSlot := theme.Color(colors.PaperInk).Alpha(.08).Over(theme.Color(colors.Background))
-			if slot.R != wantSlot.R || slot.G != wantSlot.G || slot.B != wantSlot.B {
+			// Blending rounds each channel; allow one step either way.
+			near := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 1 }
+			if !near(slot.R, wantSlot.R) || !near(slot.G, wantSlot.G) || !near(slot.B, wantSlot.B) {
 				t.Fatalf("expected an 8%% paper ink wash %v, got %v", wantSlot, slot)
 			}
 			switch outcome {

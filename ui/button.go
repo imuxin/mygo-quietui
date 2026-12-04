@@ -1,7 +1,11 @@
-// Package ui provides Quiet's controls for MyGO's immediate-mode UI.
+// Package ui provides Quiet's controls for MyGo's immediate-mode UI. They
+// read every style decision from the theme, so callers can restyle controls
+// through tokens without branching here.
 package ui
 
 import (
+	"cmp"
+
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -38,7 +42,7 @@ func (s ButtonSize) height(g token.Geometry) float32 {
 	case SizeXS:
 		return g.XSHeight
 	case SizeLG:
-		return 40
+		return cmp.Or(g.LargeHeight, 40)
 	default:
 		return g.ControlHeight
 	}
@@ -74,7 +78,7 @@ func Button(c *mygo.Context, label string, props ...ButtonProps) mygo.Element {
 	square := label == "" && p.IconEnd == ""
 	textSize, glyphSize := t.Geo.Body, float32(16)
 	gap, padding, iconPadding := float32(6), float32(10), float32(8)
-	radius := min(t.Geo.ControlRadius, 10)
+	radius := t.Geo.ControlRadius
 	if p.Size == SizeXS {
 		textSize, radius = t.Geo.Caption, min(radius, 8)
 		if !square {
@@ -100,11 +104,18 @@ func Button(c *mygo.Context, label string, props ...ButtonProps) mygo.Element {
 		}
 	}
 	hover := !p.Disabled && b.Hovered()
+	m := t.ResolvedMaterial()
 	fill, ink := buttonColors(c, b, t, p, hover)
-	buttonSurface(c, b, fill, radius)
+	if p.Variant != ButtonPrimary || !gradedFace(c, b, t, m, hover, radius) {
+		buttonSurface(c, b, fill, radius)
+	}
 	b.TextColor(ink)
 	if !p.Disabled && !p.Selected && b.Pressed() {
-		b.Translate(0, 1)
+		if scale := float32(m.PressScale); scale > 0 {
+			b.TransformOrigin(.5, .5).Scale(scale, scale)
+		} else {
+			b.Translate(0, 1)
+		}
 	}
 	if p.Variant == ButtonLink && hover {
 		b.Underline()
@@ -148,6 +159,32 @@ func buttonColors(c *mygo.Context, b mygo.Element, t *token.Theme, p ButtonProps
 		}
 	}
 	return fill, ink
+}
+
+// gradedFace paints the primary face with the material's vertical grade, its
+// graded 1 pt edge and the Raised shadow. A flat material paints nothing and
+// reports false, leaving the face to buttonSurface.
+func gradedFace(c *mygo.Context, b mygo.Element, t *token.Theme, m token.Material, hover bool, radius float32) bool {
+	top, bottom := m.PrimaryTop, m.PrimaryBottom
+	if top == (token.Color{}) || bottom == (token.Color{}) {
+		return false
+	}
+	if hover {
+		top, bottom = cmp.Or(m.PrimaryHoverTop, top), cmp.Or(m.PrimaryHoverBottom, bottom)
+	}
+	if group := currentButtonScope(c).group; group != nil {
+		b.Gradient(theme.Color(top), theme.Color(bottom), 180)
+		*group = append(*group, groupButton{b, radius})
+	} else {
+		b.Radius(radius).Gradient(theme.Color(top), theme.Color(bottom), 180)
+	}
+	if m.PrimaryEdgeTop != (token.Color{}) && m.PrimaryEdgeBottom != (token.Color{}) {
+		b.BorderWidth(1).BorderLinearGradient(mygo.LinearGradient{Angle: 180, Stops: []mygo.GradientStop{
+			{Color: theme.Color(m.PrimaryEdgeTop), At: 0}, {Color: theme.Color(m.PrimaryEdgeBottom), At: 1},
+		}})
+	}
+	theme.ApplyShadow(b, t.Shadows.Raised)
+	return true
 }
 
 // IconButton is square unless IconEnd is supplied. With no props it is a ghost tool button.

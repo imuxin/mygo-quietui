@@ -9,12 +9,13 @@ import (
 
 func TestGalleryDocumentEmbedsShareEdits(t *testing.T) {
 	w := openGalleryWindow(900, 820)
-	w.click(t, "展开 画板", "展开 数据库", "展开 文档", "子页面与嵌入")
+	w.click(t, "折叠 置顶", "折叠 我的文档", "展开 画板", "展开 数据库", "展开 文档", "子页面与嵌入")
 	const book = "窗口里的阅读记录"
 	cellText := w.visible(t, mygo.RoleText, "人月神话").Bounds
 	w.ClickAt(cellText.X+cellText.W/2, cellText.Y+cellText.H/2)
 	w.Key(0, mygo.KeyF2)
 	w.visible(t, mygo.RoleTextField, "编辑书名")
+	w.Key(mygo.Cmd, mygo.KeyA)
 	w.Type(book)
 	w.Key(0, mygo.KeyEnter)
 
@@ -84,9 +85,12 @@ func TestGalleryHomeMovesDocuments(t *testing.T) {
 func TestGalleryCreateInComparedFolder(t *testing.T) {
 	w := openGalleryWindow(900, 560)
 	const folder, title, body = "本次测试的文件夹", "本次测试的文档", "本次输入的正文。"
-	w.click(t, "新建", "新建文件夹", "文件夹名称")
+	w.click(t, "新建")
+	w.clickRole(t, mygo.RoleMenuItem, "文件夹")
+	w.click(t, "文件夹名称")
 	w.Type(folder)
-	w.click(t, "创建", folder, "显示", "浅深对照")
+	w.click(t, "创建", "设置", "浅深对照", "返回")
+	w.clickRole(t, mygo.RoleTreeItem, folder)
 	w.Key(mygo.Cmd, mygo.KeyN)
 	w.visible(t, mygo.RoleDialog, "新建文档")
 	// Only the top modal enters the accessibility tree. Each painted draft
@@ -115,10 +119,9 @@ func TestGalleryCreateInComparedFolder(t *testing.T) {
 	if cards != 2 {
 		t.Fatalf("found %d new document cards, want one in each appearance", cards)
 	}
-	w.click(t, "显示")
-	light := w.visible(t, mygo.RoleMenuItemRadio, "浅色").Bounds
-	w.ClickAt(light.X+light.W/2, light.Y+light.H/2)
-	w.click(t, title)
+	w.click(t, "设置")
+	w.clickRole(t, mygo.RoleRadio, "浅色")
+	w.click(t, "返回", title)
 	if got := w.visible(t, mygo.RoleTextField, "正文").Value; got != body {
 		t.Fatalf("reopened document body = %q, want %q", got, body)
 	}
@@ -127,8 +130,9 @@ func TestGalleryCreateInComparedFolder(t *testing.T) {
 	for _, item := range []struct {
 		command, suffix string
 		role            mygo.Role
-	}{{"新建画板", "", mygo.RoleGroup}, {"新建数据库", "表格", mygo.RoleGrid}} {
-		w.click(t, "新建", item.command)
+	}{{"画板", "", mygo.RoleGroup}, {"数据库", "表格", mygo.RoleGrid}} {
+		w.click(t, "新建")
+		w.clickRole(t, mygo.RoleMenuItem, item.command)
 		name := w.currentTitle(t)
 		w.visible(t, item.role, name+item.suffix)
 		w.Key(mygo.Cmd, mygo.KeyBracketLeft)

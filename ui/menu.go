@@ -92,6 +92,30 @@ func Menu(c *mygo.Context, open *bool, label string, items []MenuItem, props ...
 	return trigger
 }
 
+type contextMenuKey struct{}
+
+// ContextMenu gives target a menu of items in Menu's look, named label for
+// assistive technology. It opens where target is secondary-clicked, or
+// Control-clicked on macOS, and below target for the menu key or Shift+F10
+// while target has focus. open works as in Menu. Empty items attach nothing.
+func ContextMenu(c *mygo.Context, target mygo.Element, open *bool, label string, items []MenuItem) {
+	if !target.Valid() || len(items) == 0 {
+		if open != nil {
+			*open = false
+		}
+		return
+	}
+	if open == nil {
+		open = mygo.Local(target, contextMenuKey{}, func() bool { return false })
+	}
+	m := mygo.ContextMenuBase(c, target, open)
+	menu := quietMenu{c: c, parts: m, theme: theme.Current(c)}
+	m.Popup(func(panel mygo.Element) {
+		panel.Label(label)
+		menu.panel(panel, items)
+	})
+}
+
 type quietMenu struct {
 	c     *mygo.Context
 	parts mygo.MenuParts

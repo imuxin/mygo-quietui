@@ -25,15 +25,17 @@ func TestGalleryFolderHistory(t *testing.T) {
 	w.click(t, parent, child)
 	w.Key(mygo.Cmd, mygo.KeyBracketLeft)
 	w.expectTitle(t, parent)
-	w.click(t, "更多", "前进", "更多", "重命名文件夹", "标题")
-	w.Key(mygo.Cmd, mygo.KeyA)
+	w.Key(mygo.Cmd, mygo.KeyBracketRight)
+	w.expectTitle(t, child)
+	w.click(t, "更多", "重命名")
+	w.visible(t, mygo.RoleTextField, "重命名 "+child)
 	w.Type(renamed)
-	w.click(t, "保存")
+	w.Key(0, mygo.KeyEnter)
 	w.expectTitle(t, renamed)
 
 	w.clickRole(t, mygo.RoleLink, parent)
 	w.expectTitle(t, parent)
-	w.click(t, "更多", "后退")
+	w.Key(mygo.Cmd, mygo.KeyBracketLeft)
 	w.expectTitle(t, renamed)
 	w.clickRole(t, mygo.RoleTreeItem, home)
 	w.expectTitle(t, home)
@@ -64,22 +66,23 @@ func TestGalleryRenamedProjects(t *testing.T) {
 		command, example, exampleView, title, suffix string
 		role                                         mygo.Role
 	}{
-		{"新建数据库", "阅读清单", "阅读清单表格", "校对记录", "表格", mygo.RoleGrid},
-		{"新建画板", "展开画板", "山里的周末", "校对草图", "", mygo.RoleGroup},
+		{"数据库", "阅读清单", "阅读清单表格", "校对记录", "表格", mygo.RoleGrid},
+		{"画板", "展开画板", "山里的周末", "校对草图", "", mygo.RoleGroup},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			w := openGalleryWindow(960, 800)
-			w.click(t, "写作手记", "新建", tc.command)
+			w.click(t, "写作手记", "新建")
+			w.clickRole(t, mygo.RoleMenuItem, tc.command)
 			original := w.currentTitle(t)
 			w.Key(mygo.Cmd, mygo.KeyBracketLeft)
 			rename := func(from, to string) {
 				t.Helper()
 				card := w.visible(t, mygo.RoleButton, from).Bounds
 				w.Move(card.X+card.W/2, card.Y+card.H/2)
-				w.click(t, "“"+from+"”的更多操作", "重命名", "标题")
-				w.Key(mygo.Cmd, mygo.KeyA)
+				w.click(t, "“"+from+"”的更多操作", "重命名")
+				w.visible(t, mygo.RoleTextField, "重命名 "+from)
 				w.Type(to)
-				w.click(t, "保存")
+				w.Key(0, mygo.KeyEnter)
 			}
 			rename(original, tc.example)
 			rename(tc.example, tc.title)
@@ -114,4 +117,63 @@ func TestGallerySearchMergedCardBody(t *testing.T) {
 	w.Key(0, mygo.KeyEnter)
 	w.expectTitle(t, "书写与列表")
 	w.visible(t, mygo.RoleHeading, "周五的评审会")
+}
+
+func TestGallerySidebarRowMenus(t *testing.T) {
+	w := openGalleryWindow(920, 900)
+	const doc, folder = "山里的周末", "设计工作室"
+	w.click(t, "“"+doc+"”的菜单", "添加到“置顶”")
+	if pins := w.app.pinned; pins[len(pins)-1] != "lib-doc/loose-board" {
+		t.Fatalf("pins = %q", pins)
+	}
+	if err := w.RightClick(folder); err != nil {
+		t.Fatal(err)
+	}
+	w.click(t, "创建副本")
+	w.visible(t, mygo.RoleTreeItem, folder+" 副本")
+	w.click(t, "“"+folder+" 副本”的菜单", "删除")
+	w.visible(t, mygo.RoleDialog, "删除“"+folder+" 副本”？")
+	w.clickRole(t, mygo.RoleButton, "删除")
+	w.absent(t, mygo.RoleTreeItem, folder+" 副本")
+
+	w.click(t, "“"+doc+"”的菜单", "移动到")
+	w.click(t, "目标文件夹")
+	w.click(t, "我的文档 / "+folder, "移动")
+	w.clickRole(t, mygo.RoleTreeItem, folder)
+	w.visible(t, mygo.RoleButton, doc)
+	if !w.visible(t, mygo.RoleTreeItem, folder).Selected {
+		t.Fatal("opening a folder from its row did not select the row")
+	}
+
+	// Inline rename from the sidebar row's "…" menu: Enter commits, Escape cancels.
+	w.click(t, "“"+folder+"”的菜单", "重命名")
+	w.visible(t, mygo.RoleTextField, "重命名 "+folder)
+	w.Type("工作室重命名")
+	w.Key(0, mygo.KeyEnter)
+	w.visible(t, mygo.RoleTreeItem, "工作室重命名")
+	w.click(t, "“工作室重命名”的菜单", "重命名")
+	w.visible(t, mygo.RoleTextField, "重命名 工作室重命名")
+	w.Type("取消改名")
+	w.Key(0, mygo.KeyEscape)
+	w.visible(t, mygo.RoleTreeItem, "工作室重命名")
+
+	// Deleting a created board prunes history (Back does not crash) and leaves
+	// its duplicate openable after the original is gone.
+	w.click(t, "新建")
+	w.clickRole(t, mygo.RoleMenuItem, "画板")
+	board := w.currentTitle(t)
+	w.click(t, "“"+board+"”的菜单", "创建副本")
+	copyName := board + " 副本"
+	w.visible(t, mygo.RoleTreeItem, copyName)
+	w.click(t, "“"+board+"”的菜单", "删除")
+	w.clickRole(t, mygo.RoleButton, "删除")
+	w.absent(t, mygo.RoleTreeItem, board)
+	w.Key(mygo.Cmd, mygo.KeyBracketLeft)
+	w.clickRole(t, mygo.RoleTreeItem, copyName)
+	w.expectTitle(t, copyName)
+	w.visible(t, mygo.RoleGroup, copyName)
+	w.click(t, "“"+copyName+"”的菜单", "删除")
+	w.clickRole(t, mygo.RoleButton, "删除")
+	w.absent(t, mygo.RoleTreeItem, copyName)
+	w.Key(mygo.Cmd, mygo.KeyBracketLeft)
 }

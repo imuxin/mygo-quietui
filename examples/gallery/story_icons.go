@@ -195,6 +195,9 @@ func iconShelves() []iconShelf {
 			{"file-g-excel", "电子表格文件"}, {"file-g-image", "图片文件"}, {"file-g-pdf", "PDF 文件"}, {"file-g-ppt", "演示文稿"},
 			{"file-g-text", "纯文本文件"}, {"file-g-video", "视频文件"}, {"file-g-word", "文字处理文件"}, {"file-g-zip", "压缩文件"},
 		}},
+		{"新建类型", "kind-", []iconCaption{
+			{"doc", "文档"}, {"markdown", "Markdown"}, {"datatable", "数据库"}, {"board", "画板"}, {"folder", "文件夹"},
+		}},
 		{"文档块", "", []iconCaption{
 			{"paragraph", "正文段落"}, {"heading-1", "一级标题"}, {"heading-2", "二级标题"}, {"heading-3", "三级标题"},
 			{"heading-4", "四级标题"}, {"heading-5", "五级标题"}, {"heading-6", "六级标题"}, {"list-ordered", "有序列表"},

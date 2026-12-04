@@ -2,6 +2,7 @@ package document
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	mygo "github.com/egoist/mygo/ui"
@@ -19,10 +20,11 @@ func (t *Table) draw(v blockView) {
 		*t = *NewTable(1, 1)
 	}
 	outer := mygo.Column(v.c).FillWidth().MinWidth(0).Gap(5)
+	paneFocused := outer.FocusWithin()
+	if t.editing && outer.FocusLeft() {
+		t.editing, t.focusEditor = false, false
+	}
 	outer.Children(func() {
-		if outer.FocusWithin() {
-			v.editFocus = &t.focusEditor
-		}
 		scroll := mygo.ScrollHorizontal(v.c).FillWidth().MinWidth(0).Padding(16, 12, 12, 16)
 		scroll.Children(func() {
 			// editor/table.rs BAR is 10pt. The surrounding scroll padding leaves
@@ -34,12 +36,12 @@ func (t *Table) draw(v blockView) {
 				width += columnWidth
 			}
 			grid := mygo.Grid(v.c).Key("cells").Width(width).Shrink(0).ColumnTracks(tracks...).
-				Role(mygo.RoleGrid).Multiselectable(true).Label("文档表格").RowCount(t.Rows()).ColumnCount(t.Columns()).Focusable()
+				Role(mygo.RoleGrid).Multiselectable(true).Label("文档表格").RowCount(t.Rows()).ColumnCount(t.Columns()).Focusable().FocusRing(false)
 			preview := mygo.Local(grid, "drag selection", func() cellPreview { return cellPreview{} })
 			var next cellPreview
 			var insert tableInsert
 			var axisFocused bool
-			active := t.selected || grid.Hovered() || grid.FocusWithin()
+			active := t.selected || t.editing || grid.Hovered() || grid.FocusWithin()
 			sel, selected := t.Selection()
 			grid.Children(func() {
 				for col := 0; col < t.Columns(); col++ {
@@ -75,7 +77,7 @@ func (t *Table) draw(v blockView) {
 					axisFocused = axisFocused || h.FocusWithin()
 				}
 				for _, cell := range t.origins() {
-					if p := t.cellView(v, cell, *preview); p.active {
+					if p := t.cellView(v, grid, cell, *preview, paneFocused); p.active {
 						next = p
 					}
 				}
@@ -236,12 +238,12 @@ func drawInsertPin(p *mygo.Painter, r mygo.Rect, column bool, k float32, fill, d
 	p.Fill(mygo.Rect{X: x - .75*k, Y: y - 5*k, W: 1.5 * k, H: 10 * k}, white, .75*k)
 }
 
-func (t *Table) cellView(v blockView, cell *Cell, preview cellPreview) cellPreview {
+func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, preview cellPreview, paneFocused bool) cellPreview {
 	c := v.c
 	r, col := cell.row, cell.col
 	el := mygo.Column(c).Key(cell).ColumnStart(col+2).RowStart(r+2).ColumnSpan(cell.cols).RowSpan(cell.rows).
-		RowIndex(r+1).ColumnIndex(col+1).MinHeight(36).MinWidth(0).Padding(6, 8).Justify(cell.Vertical).
-		Focusable().Role(mygo.RoleCell).Label(fmt.Sprintf("第 %d 行，第 %d 列", r+1, col+1)).Border(1, theme.Color(v.t.Colors.Border))
+		RowIndex(r+1).ColumnIndex(col+1).MinHeight(36).MinWidth(0).Padding(8, 8).Justify(cell.Vertical).
+		Focusable().FocusRing(false).Role(mygo.RoleCell).Label(fmt.Sprintf("第 %d 行，第 %d 列", r+1, col+1)).Border(1, theme.Color(v.t.Colors.Border))
 	fill := mygo.Transparent
 	if r < t.HeaderRows {
 		el.Role(mygo.RoleColumnHeader)
@@ -262,66 +264,120 @@ func (t *Table) cellView(v blockView, cell *Cell, preview cellPreview) cellPrevi
 		left = 1
 	}
 	el.BorderWidth(top, 1, 1, left)
+	var tl, tr, br, bl float32
+	if r == 0 && col == 0 {
+		tl = 4
+	}
+	if r == 0 && col+cell.cols >= t.Columns() {
+		tr = 4
+	}
+	if r+cell.rows >= t.Rows() && col+cell.cols >= t.Columns() {
+		br = 4
+	}
+	if r+cell.rows >= t.Rows() && col == 0 {
+		bl = 4
+	}
+	if tl > 0 || tr > 0 || br > 0 || bl > 0 {
+		el.Radius(tl, tr, br, bl)
+	}
 	selected, ok := t.Selection()
 	active := ok && selected.contains(r, col)
 	el.AccessSelected(active)
-	paintSelection := active
+	isEditing := t.editing && t.At(t.cursor.row, t.cursor.col) == cell
+	paintSelection := active && !t.editing
 	if preview.active {
 		paintSelection = preview.bounds.contains(r, col)
 	}
 	if paintSelection {
-		el.Border(1, theme.Color(v.t.Colors.Link)).Draw(func(p *mygo.Painter, b mygo.Rect) { p.Fill(b, theme.Color(v.t.Colors.Selection).Alpha(.55), 0) })
+		// Match Quiet's cell selection wash (table.rs): translucent selection
+		// overlay over selected cells only — never while typing inside a cell.
+		el.DrawOver(func(p *mygo.Painter, b mygo.Rect) { p.Fill(b, theme.Color(v.t.Colors.Selection), 0) })
 	}
-	isEditing := active && t.editing && t.At(t.cursor.row, t.cursor.col) == cell
+	justEdited := false
 	if !isEditing {
+		el.Cursor(mygo.CursorText)
 		el.Drag(cellDrag{t, cellPoint{r, col}})
 		if el.Clicked() {
-			if el.ClickModifiers()&mygo.Shift != 0 && t.selected {
+			if el.ClickModifiers()&mygo.Shift != 0 && (t.selected || t.editing) {
 				t.Select(t.anchor.row, t.anchor.col, r, col)
+				grid.Focus()
 			} else {
-				t.Select(r, col, r, col)
+				// Clicking inside a cell's text area puts the caret directly in place,
+				// matching Quiet's document table editing (no extra input box or blue wash).
+				t.editAt(r, col)
+				isEditing, justEdited = true, true
 			}
-		}
-		if el.DoubleClicked() {
-			t.Select(r, col, r, col)
-			t.editing, t.focusEditor = true, true
-			isEditing = true
 		}
 	}
 	var next cellPreview
 	if from, over := mygo.DragOver[cellDrag](el); over && from.table == t {
 		next = cellPreview{active: true, bounds: t.rectangle(from.point, cellPoint{r, col})}
-		el.BorderColor(theme.Color(v.t.Colors.Link))
 	}
 	if from, dropped := mygo.Drop[cellDrag](el); dropped && from.table == t {
 		t.Select(from.point.row, from.point.col, r, col)
-		el.Focus()
+		grid.Focus()
 	}
 	el.Children(func() {
+		// Pressing within Quiet's 8pt left padding (CELL_EDGE) selects that one cell.
+		edge := mygo.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(8).Cursor(mygo.CursorDefault).AccessHidden(true)
+		edge.Drag(cellDrag{t, cellPoint{r, col}})
+		if edge.Clicked() {
+			t.Select(r, col, r, col)
+			grid.Focus()
+		}
 		if isEditing && len(cell.Blocks) == 0 {
 			cell.Blocks = Blocks{P("")}
 		}
 		v.cell, v.compact, v.editCell = true, true, isEditing
-		if !isEditing {
+		if isEditing && (paneFocused || justEdited) {
+			v.editFocus = &t.focusEditor
+			v.editTable = t
+		} else {
 			v.editFocus = nil
+			v.editTable = nil
 		}
 		v.blocks(cell.Blocks)
 	})
 	return next
 }
 func (t *Table) keys(grid mygo.Element) {
-	if !t.selected {
-		return
-	}
 	if t.editing {
 		if grid.Shortcut(0, mygo.KeyEscape) || grid.Shortcut(mygo.Cmd, mygo.KeyEnter) {
-			t.editing = false
+			t.exitEdit()
 			grid.Focus()
 		}
 		return
 	}
-	if grid.Shortcut(0, mygo.KeyEnter) {
-		t.editing, t.focusEditor = true, true
+	if !t.selected {
+		return
+	}
+	grid.HandleInput(func(e mygo.InputEvent) bool {
+		if e.Kind != mygo.InputText || e.Text == "" || strings.TrimSpace(e.Text) == "" {
+			return false
+		}
+		cell := t.At(t.cursor.row, t.cursor.col)
+		if cell == nil {
+			return false
+		}
+		cell.Blocks = Blocks{P(e.Text)}
+		t.editAt(cell.row, cell.col)
+		return true
+	})
+	switch {
+	case grid.Shortcut(0, mygo.KeyEscape):
+		t.ClearSelection()
+		return
+	case grid.Shortcut(0, mygo.KeyEnter), grid.Shortcut(0, mygo.KeyF2):
+		t.editAt(t.cursor.row, t.cursor.col)
+		return
+	case grid.Shortcut(0, mygo.KeyBackspace), grid.Shortcut(0, mygo.KeyDelete):
+		t.clearSelectionCells()
+		return
+	case grid.Shortcut(0, mygo.KeyTab):
+		t.stepCell(true)
+		return
+	case grid.Shortcut(mygo.Shift, mygo.KeyTab):
+		t.stepCell(false)
 		return
 	}
 	for _, direction := range []struct {
@@ -359,15 +415,6 @@ func (t *Table) toolbar(v blockView, sel CellRange) {
 	bar := mygo.Row(v.c).FillWidth().Wrap().Gap(3).PaddingStart(15).Role(mygo.RoleToolbar).Label("表格工具")
 	bar.Children(func() {
 		first := t.grid[sel.Top][sel.Left]
-		editLabel := "编辑单元格"
-		if t.editing {
-			editLabel = "完成编辑"
-		}
-		if tool(v.c, editLabel).Clicked() {
-			t.Select(sel.Top, sel.Left, sel.Top, sel.Left)
-			t.editing = editLabel == "编辑单元格"
-			t.focusEditor = t.editing
-		}
 		canMerge := first.Bounds() != sel
 		if ui.Button(v.c, "合并", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS, Disabled: !canMerge}).Clicked() {
 			t.Merge(sel.Top, sel.Left, sel.Bottom, sel.Right)

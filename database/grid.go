@@ -47,7 +47,11 @@ func (g *gridView) sheet() {
 			if ls.RowHeight <= 0 {
 				ls.RowHeight = g.style.Geo.TableRow
 			}
-			ls.CellsStyle = mygo.CellsStyle{Cell: theme.Color(g.style.Colors.Muted), CellText: theme.Color(g.style.Colors.Foreground), Row: theme.Color(g.style.Colors.Background)}
+			cellText := theme.Color(g.style.Colors.Link)
+			if s.grid.Cells.All || s.selection.Len() > 1 || len(s.grid.SelectedColumns()) > 1 {
+				cellText = theme.Color(g.style.Colors.Muted)
+			}
+			ls.CellsStyle = mygo.CellsStyle{Cell: theme.Color(g.style.Colors.Muted), CellText: cellText, Row: theme.Color(g.style.Colors.Background)}
 			ls.Header = func(i int) bool { return i >= len(g.rows) || g.rows[i].record.ID == "" }
 			ls.Key = func(i int) any {
 				if i >= len(g.rows) {
@@ -94,11 +98,31 @@ func (g *gridView) sheet() {
 				table.Focus()
 				s.focusGrid = false
 			}
-			if table.Submitted() && s.edit == nil {
-				if r, f := g.current(); r != nil && f != nil {
-					g.startEdit(r, f, false)
+			// Capture pre-press single-cell state before pointer-down updates
+			// selection so first click selects and second click enters edit.
+			// Handle Enter / Shift+Enter here because Table's built-in
+			// yieldingShortcut claims plain Enter before HandleInput runs.
+			focused := s.grid.FocusWithin(c)
+			tableFocused := table.Focused()
+			table.ObserveInput(func(ev mygo.InputEvent) {
+				switch ev.Kind {
+				case mygo.InputPointerDown:
+					if ev.Button == 0 {
+						s.prevSingle = s.edit == nil && focused && !s.grid.Cells.All &&
+							s.selection.Len() == 1 && len(s.grid.SelectedColumns()) == 1 &&
+							s.cursor >= 0 && ev.Mods == 0
+						s.prevRow, s.prevCol = s.cursor, s.grid.Cells.Cursor
+					}
+				case mygo.InputKeyDown:
+					if ev.Key == mygo.KeyEnter && s.edit == nil && tableFocused && (ev.Mods == 0 || ev.Mods == mygo.Shift) {
+						delta := 1
+						if ev.Mods&mygo.Shift != 0 {
+							delta = -1
+						}
+						g.stepRow(delta)
+					}
 				}
-			}
+			})
 			table.HandleInput(g.gridInput)
 		})
 	})
@@ -224,8 +248,25 @@ func (g *gridView) drawCell(row, col int) {
 	}
 	f := g.fields[col-1]
 	key := f.key()
-	box.PaddingX(g.style.Geo.CellPadding).Gap(4)
-	if selected := g.s.grid.CellSelected(row, col); !selected {
+	ed := g.s.edit
+	editing := ed != nil && !ed.inDetail && ed.record == r.ID && ed.field == key
+	selected := g.s.grid.CellSelected(row, col)
+	singleCursor := selected && row == g.s.cursor && key == g.s.grid.Cells.Cursor &&
+		!g.s.grid.Cells.All && g.s.selection.Len() == 1 && len(g.s.grid.SelectedColumns()) == 1
+	framed := editing || (singleCursor && g.s.grid.FocusWithin(g.c))
+	pad := g.style.Geo.CellPadding
+	if framed {
+		// Keep text at the exact same x as resting cells while framed by the 2pt ring.
+		box.Padding(0, max(0, pad-1), 0, max(0, pad-2)).Gap(4)
+		ring := theme.Color(g.style.Colors.Link)
+		if editing && ed.err != "" {
+			ring = theme.Color(g.style.Colors.Destructive)
+		}
+		box.Background(theme.Color(g.style.Colors.Background)).Border(2, ring)
+	} else {
+		box.PaddingX(pad).Gap(4)
+	}
+	if !selected || singleCursor && !editing {
 		if tint := g.t.field(g.v.ColorField); tint != nil {
 			opts := names(r.Values[tint.key()])
 			if len(opts) > 0 {
@@ -233,12 +274,15 @@ func (g *gridView) drawCell(row, col int) {
 				box.Background(bg.Alpha(.55))
 			}
 		}
-	} else if row == g.s.cursor && key == g.s.grid.Cells.Cursor && !g.s.grid.Cells.All {
-		box.Border(2, theme.Color(g.style.Colors.Link))
+	}
+	if !editing {
+		wasActive := g.s.prevSingle && g.s.prevRow == row && g.s.prevCol == key
+		if box.RowDoubleClicked() || (box.RowClicked() && wasActive && g.s.edit == nil) {
+			g.startEdit(r, f, false)
+		}
 	}
 	box.Children(func() {
-		ed := g.s.edit
-		if ed != nil && !ed.inDetail && ed.record == r.ID && ed.field == key {
+		if editing {
 			g.editCell(box, r, f, ed)
 			return
 		}
@@ -342,19 +386,44 @@ func (g *gridView) step(delta int) bool {
 	g.choose(row, g.fields[i].key())
 	return true
 }
+func (g *gridView) stepRow(delta int) bool {
+	_, f := g.current()
+	if f == nil {
+		return false
+	}
+	row := g.s.cursor + delta
+	for row >= 0 && row < len(g.rows) && g.rows[row].record.ID == "" {
+		row += delta
+	}
+	if row < 0 || row >= len(g.rows) {
+		return false
+	}
+	g.choose(row, f.key())
+	return true
+}
 func (g *gridView) gridInput(e mygo.InputEvent) bool {
 	r, f := g.current()
 	if r == nil || f == nil || g.s.edit != nil {
 		return false
 	}
 	if e.Kind == mygo.InputText && e.Text != "" && strings.TrimSpace(e.Text) != "" {
-		if !f.readOnly() {
+		if f.Kind == Rating {
+			if n, err := strconv.ParseFloat(strings.TrimSpace(e.Text), 64); err == nil {
+				_ = g.t.SetCell(r.ID, f.key(), n)
+				return true
+			}
+			return false
+		}
+		if !f.readOnly() && f.Kind != Note && f.Kind != Checkbox {
 			g.startEdit(r, f, false)
 			if ed := g.s.edit; ed != nil {
-				if ed.draft != nil {
+				switch {
+				case ed.draft != nil:
 					ed.draft.Set(e.Text)
-				} else {
+				case f.Kind == Date:
 					ed.text = e.Text
+				default:
+					ed.search = e.Text
 				}
 				ed.typed = true
 			}
@@ -365,7 +434,7 @@ func (g *gridView) gridInput(e mygo.InputEvent) bool {
 		return false
 	}
 	switch e.Key {
-	case mygo.KeyEnter, mygo.KeyF2:
+	case mygo.KeyF2:
 		g.startEdit(r, f, false)
 		return true
 	case mygo.KeySpace:

@@ -124,7 +124,61 @@ func (t *Table) Select(top, left, bottom, right int) bool {
 }
 
 // ClearSelection leaves the table in reading mode.
-func (t *Table) ClearSelection() { t.selected, t.editing, t.focusEditor = false, false, false }
+func (t *Table) ClearSelection() {
+	t.selected, t.editing, t.focusEditor = false, false, false
+}
+
+func (t *Table) editAt(row, col int) {
+	cell := t.At(row, col)
+	if cell == nil {
+		return
+	}
+	t.anchor, t.cursor = cellPoint{cell.row, cell.col}, cellPoint{cell.row, cell.col}
+	t.selected, t.editing, t.focusEditor = false, true, true
+}
+
+func (t *Table) exitEdit() {
+	t.editing, t.focusEditor = false, false
+	t.selected = true
+}
+
+// stepCell moves the text caret to the next or previous cell in reading order.
+// Advancing past the last cell inserts a new row, matching Quiet's cell_step.
+func (t *Table) stepCell(forward bool) {
+	origins := t.origins()
+	cur := t.At(t.cursor.row, t.cursor.col)
+	idx := slices.Index(origins, cur)
+	if idx < 0 {
+		return
+	}
+	if forward {
+		if idx+1 < len(origins) {
+			next := origins[idx+1]
+			t.editAt(next.row, next.col)
+			return
+		}
+		n := t.Rows()
+		t.InsertRow(n)
+		t.editAt(n, 0)
+		return
+	}
+	if idx > 0 {
+		prev := origins[idx-1]
+		t.editAt(prev.row, prev.col)
+	}
+}
+
+func (t *Table) clearSelectionCells() {
+	sel, ok := t.Selection()
+	if !ok {
+		return
+	}
+	for _, cell := range t.origins() {
+		if sel.contains(cell.row, cell.col) {
+			cell.Blocks = Blocks{P("")}
+		}
+	}
+}
 
 func (t *Table) Selection() (CellRange, bool) {
 	if !t.selected {

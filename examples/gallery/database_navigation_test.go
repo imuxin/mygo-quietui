@@ -28,6 +28,7 @@ func TestGalleryDatabaseEditAcrossHistory(t *testing.T) {
 				w.Key(0, mygo.KeyF2)
 			}
 			const book = "人月神话（重读）"
+			w.Key(mygo.Cmd, mygo.KeyA)
 			w.Type(book)
 			if field := w.visible(t, mygo.RoleTextField, "编辑书名"); !field.Focused || field.Value != book {
 				t.Fatalf("book editor before navigation = %q, focused = %t", field.Value, field.Focused)

@@ -369,3 +369,38 @@ func TestControlNilBindingsAndCallbacks(t *testing.T) {
 		t.Fatal("nil bindings accepted keyboard focus")
 	}
 }
+
+func TestButtonFollowsThemeStyle(t *testing.T) {
+	raised := preset.Light().Clone()
+	raised.Style = token.Classic
+	raised.Geo.ControlHeight = 40
+	raised.Material = token.Material{PressScale: .97}
+	v := mygo.NewTester(func(c *mygo.Context) {
+		mygo.Column(c).Padding(12).Gap(12).Children(func() {
+			theme.Scoped(c, raised).Children(func() { ui.Button(c, "Classic").Width(92) })
+			theme.Scoped(c, preset.Light()).Children(func() { ui.Button(c, "Clean").Width(92) })
+		})
+	}, 140, 140)
+	// Sample the face's left margin, between the edge and the label.
+	shade := func(r mygo.Rect, y float32) color.RGBA { return v.Image().RGBAAt(int(r.X+8), int(r.Y+y)) }
+	classic, clean := controlAccess(t, v, mygo.RoleButton, "Classic").Bounds, controlAccess(t, v, mygo.RoleButton, "Clean").Bounds
+	if classic.H != raised.Geo.ControlHeight || clean.H != preset.Light().Geo.ControlHeight {
+		t.Fatalf("heights %v and %v do not follow the styles", classic.H, clean.H)
+	}
+	if top, bottom := shade(classic, 4), shade(classic, classic.H-4); top.R <= bottom.R {
+		t.Fatalf("Classic primary is not graded lighter at the top: %v over %v", top, bottom)
+	}
+	if top, bottom := shade(clean, 4), shade(clean, clean.H-4); top != bottom {
+		t.Fatalf("Clean primary is not flat: %v over %v", top, bottom)
+	}
+	at := func(r mygo.Rect) (float32, float32) { return r.X + r.W/2, r.Y + r.H/2 }
+	v.Press(at(classic))
+	if pressed := controlAccess(t, v, mygo.RoleButton, "Classic").Bounds; pressed.W >= classic.W || pressed.Y <= classic.Y {
+		t.Fatalf("Classic press did not shrink around the center: %+v from %+v", pressed, classic)
+	}
+	v.Release(at(classic))
+	v.Press(at(clean))
+	if pressed := controlAccess(t, v, mygo.RoleButton, "Clean").Bounds; pressed.W != clean.W || pressed.Y != clean.Y+1 {
+		t.Fatalf("Clean press did not nudge down: %+v from %+v", pressed, clean)
+	}
+}

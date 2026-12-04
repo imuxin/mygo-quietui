@@ -190,6 +190,8 @@ func view(x Embedded, r Record, c *mygo.Context, mode tok.Mode, dark bool) {
 	_ = x.Name
 	_ = x.Group
 	_ = x.Mode
+	_ = x.Style
+	if x.Style == tok.Classic {}
 	if dark {}
 	if r.Group == presetID {}
 	if dark && tok.Dark == x.Mode {}
@@ -207,7 +209,7 @@ func view(x Embedded, r Record, c *mygo.Context, mode tok.Mode, dark bool) {
 		for _, use := range style.check(t, fset, imports, module+"/sample", []*ast.File{file}) {
 			got = append(got, use.expr)
 		}
-		want := []string{"x.ID", "x.Name", "x.Group", "x.Mode", "dark", "presetID", "x.Mode", "c.Theme().Dark", "mode", "tok.Dark", "presetID", "presetID"}
+		want := []string{"x.ID", "x.Name", "x.Group", "x.Mode", "x.Style", "x.Style", "dark", "presetID", "x.Mode", "c.Theme().Dark", "mode", "tok.Dark", "presetID", "presetID"}
 		if !slices.Equal(got, want) {
 			t.Errorf("got %v, want %v", got, want)
 		}
@@ -279,7 +281,7 @@ func loadPackages(t *testing.T, patterns ...string) (string, map[string]goPackag
 
 type styleFields struct {
 	fields           map[types.Object]bool
-	mode             types.Type
+	mode, style      types.Type
 	element, context types.Type
 	names            map[string]bool
 }
@@ -288,7 +290,7 @@ func loadStyleFields(t *testing.T, imports types.Importer, module string) styleF
 	t.Helper()
 	s := styleFields{fields: make(map[types.Object]bool), names: make(map[string]bool)}
 	for path, keys := range map[string][]string{
-		module + "/token": {"ID", "Name", "Group", "Mode"},
+		module + "/token": {"ID", "Name", "Group", "Mode", "Style"},
 		nativeUI:          {"Dark"},
 	} {
 		pkg, err := imports.Import(path)
@@ -297,6 +299,7 @@ func loadStyleFields(t *testing.T, imports types.Importer, module string) styleF
 		}
 		if path == module+"/token" {
 			s.mode = pkg.Scope().Lookup("Mode").Type()
+			s.style = pkg.Scope().Lookup("Style").Type()
 		} else {
 			s.element = pkg.Scope().Lookup("Element").Type()
 			s.context = types.NewPointer(pkg.Scope().Lookup("Context").Type())
@@ -311,7 +314,7 @@ func loadStyleFields(t *testing.T, imports types.Importer, module string) styleF
 		}
 	}
 	for _, th := range preset.All() {
-		for _, name := range []string{th.ID, th.Name, th.Group, string(th.Mode)} {
+		for _, name := range []string{th.ID, th.Name, th.Group, string(th.Mode), string(th.Style)} {
 			if name != "" {
 				s.names[strings.ToLower(name)] = true
 			}
@@ -409,7 +412,7 @@ func (s styleFields) isStyleValue(e ast.Expr, parents []ast.Node, info *types.In
 	if v.Type == nil {
 		return false
 	}
-	if types.Identical(v.Type, s.mode) {
+	if types.Identical(v.Type, s.mode) || types.Identical(v.Type, s.style) {
 		return true
 	}
 	if v.Value != nil && v.Value.Kind() == constant.String {

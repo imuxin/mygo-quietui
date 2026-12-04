@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -51,57 +50,56 @@ func (g *gallery) header(c *mygo.Context, library *folderWorkspace, side, compac
 			}
 		}
 	}
-	p.New = []ui.MenuItem{
-		{Label: "新建文档", Icon: "doc", Shortcut: "⌘ N", OnSelect: func() { g.draftDocument(library) }},
-		{Label: "新建文件夹", Icon: "folder-plus", OnSelect: func() { g.folderName = ""; g.newFolder = true }},
-		{Label: "新建画板", Icon: "board", OnSelect: func() { g.createCanvas(library, c.Now()) }},
-		{Label: "新建数据库", Icon: "database", OnSelect: func() { g.createTable(library, c.Now()) }},
-	}
+	p.New = g.createItems(c, g.route().folderID)
 	if id == homeID {
 		if library.list {
 			p.ViewIcon = "view-list"
 		}
-		p.Display = []ui.MenuItem{
+		// Quiet's 显示: 视图 and 排序 in one menu.
+		p.Display = append([]ui.MenuItem{
 			{Kind: ui.MenuLabel, Label: "视图"},
 			{Label: "宫格", Icon: "view-grid", Kind: ui.MenuRadio, Checked: !library.list, OnSelect: func() { library.list = false }},
 			{Label: "列表", Icon: "view-list", Kind: ui.MenuRadio, Checked: library.list, OnSelect: func() { library.list = true }},
-			{Label: "排序", Children: library.order.MenuItems()},
 			{Kind: ui.MenuSeparator},
-		}
+			{Kind: ui.MenuLabel, Label: "排序"},
+		}, library.order.MenuItems()...)
+		// The folder page's "…" is its sidebar row's menu.
+		p.More = g.rowMenu(c, libFolder+g.route().folderID)
+		workspace.Header(c, title, p)
+		return
 	}
-	p.Display = append(p.Display, ui.MenuItem{Kind: ui.MenuLabel, Label: "外观"})
-	for _, item := range []struct {
-		label string
-		glyph icon.Name
-		mode  appearance
-	}{{"跟随系统", "settings", lookSystem}, {"浅色", "sun", lookLight}, {"深色", "moon", lookDark}, {"浅深对照", "layout", lookPair}} {
-		p.Display = append(p.Display, ui.MenuItem{Label: item.label, Icon: item.glyph, Kind: ui.MenuRadio, Checked: g.look == item.mode, OnSelect: func() { g.appearance(item.mode) }})
-	}
-	if g.byID[id].Group == "文档" {
-		p.Display = append(p.Display,
-			ui.MenuItem{Kind: ui.MenuSeparator},
-			ui.MenuItem{Kind: ui.MenuLabel, Label: "代码块样式"},
-			ui.MenuItem{Kind: ui.MenuRadio, Label: "飞书", Checked: !g.craftCodeBlocks, OnSelect: func() { g.craftCodeBlocks = false }},
-			ui.MenuItem{Kind: ui.MenuRadio, Label: "Craft", Checked: g.craftCodeBlocks, OnSelect: func() { g.craftCodeBlocks = true }},
-		)
-	}
-	if id == homeID {
-		p.More = append(p.More, g.folderCommands(library)...)
-	}
-	p.More = append(p.More, ui.MenuItem{Label: "后退", Icon: "arrow-left", Disabled: g.position == 0, OnSelect: func() { g.travel(-1) }},
-		ui.MenuItem{Label: "前进", Icon: "arrow-right", Disabled: g.position+1 == len(g.history), OnSelect: func() { g.travel(1) }},
-		ui.MenuItem{Label: "复制标题", Icon: "copy", OnSelect: func() { c.WriteClipboard(title) }})
+	p.Display = g.appearanceItems(id)
+	p.More = []ui.MenuItem{{Label: "后退", Icon: "arrow-left", Disabled: g.position == 0, OnSelect: func() { g.travel(-1) }},
+		{Label: "前进", Icon: "arrow-right", Disabled: g.position+1 == len(g.history), OnSelect: func() { g.travel(1) }},
+		{Label: "复制标题", Icon: "copy", OnSelect: func() { c.WriteClipboard(title) }}}
 	if _, exists := g.byID[id]; exists {
-		p.More = append(p.More, ui.MenuItem{Label: "置顶", Icon: "pin", Kind: ui.MenuCheck, Checked: slices.Contains(g.pinned, id), OnSelect: func() { g.togglePin(id) }})
+		p.More = append(p.More, g.pinItem(id))
 	}
 	workspace.Header(c, title, p)
 }
 
-func (g *gallery) draftDocument(s *folderWorkspace) {
-	parent := g.route().folderID
-	g.openFolder(parent)
-	s.newDocument(parent)
+// appearanceItems are the gallery's own display options for story pages.
+// Folder pages show Quiet's 显示 menu instead, and 设置 offers both.
+func (g *gallery) appearanceItems(id string) []ui.MenuItem {
+	items := []ui.MenuItem{{Kind: ui.MenuLabel, Label: "外观"}}
+	for _, look := range looks {
+		items = append(items, ui.MenuItem{Label: look.label, Icon: look.glyph, Kind: ui.MenuRadio, Checked: g.look == look.mode, OnSelect: func() { g.appearance(look.mode) }})
+	}
+	if g.byID[id].Group == "文档" {
+		items = append(items, ui.MenuItem{Kind: ui.MenuSeparator}, ui.MenuItem{Kind: ui.MenuLabel, Label: "代码块样式"},
+			ui.MenuItem{Kind: ui.MenuRadio, Label: "飞书", Checked: !g.craftCodeBlocks, OnSelect: func() { g.craftCodeBlocks = false }},
+			ui.MenuItem{Kind: ui.MenuRadio, Label: "Craft", Checked: g.craftCodeBlocks, OnSelect: func() { g.craftCodeBlocks = true }})
+	}
+	return items
 }
+
+type look struct {
+	label string
+	glyph icon.Name
+	mode  appearance
+}
+
+var looks = []look{{"跟随系统", "settings", lookSystem}, {"浅色", "sun", lookLight}, {"深色", "moon", lookDark}, {"浅深对照", "layout", lookPair}}
 
 func (g *gallery) folderDialog(c *mygo.Context, s *folderWorkspace) {
 	ui.Dialog(c, &g.newFolder, "新建文件夹", ui.DialogProps{Body: func() {
@@ -114,7 +112,7 @@ func (g *gallery) folderDialog(c *mygo.Context, s *folderWorkspace) {
 		if ui.Button(c, "创建", ui.ButtonProps{Disabled: name == ""}).Clicked() {
 			s.nextID++
 			id := fmt.Sprintf("folder-%d", s.nextID)
-			parent := g.route().folderID
+			parent := g.folderParent
 			if s.library.AddFolder(folder.Folder{ID: id, Title: name}, parent, c.Now()) {
 				g.newFolder = false
 				g.openFolder(parent)
@@ -123,47 +121,69 @@ func (g *gallery) folderDialog(c *mygo.Context, s *folderWorkspace) {
 	}})
 }
 
-func (g *gallery) createCanvas(s *folderWorkspace, now time.Time) {
+func (g *gallery) createCanvas(s *folderWorkspace, parent string, now time.Time) {
 	s.nextID++
 	doc := folder.Document{ID: fmt.Sprintf("board-user-%d", s.nextID), Title: fmt.Sprintf("新画板 %d", s.nextID), Kind: folder.Board}
 	canvas := board.NewState(nil)
 	doc.Thumbnail = canvas.Thumbnail(nil)
-	g.addDocumentStory(s, doc, now, "画板", func(c *mygo.Context, title string) {
+	g.addDocumentStory(s, parent, doc, now, "画板", func(c *mygo.Context, title string) {
 		board.Canvas(c, canvas, board.Props{Label: title, Height: 480})
 	})
 }
 
-func (g *gallery) createTable(s *folderWorkspace, now time.Time) {
+// createTable adds a database story. A nil table starts empty with two fields.
+func (g *gallery) createTable(s *folderWorkspace, parent string, table *database.Table, now time.Time) {
 	s.nextID++
 	doc := folder.Document{ID: fmt.Sprintf("database-user-%d", s.nextID), Title: fmt.Sprintf("新数据库 %d", s.nextID), Kind: folder.Database}
-	table := &database.Table{Fields: []database.Field{{Name: "名称", Kind: database.Text}, {Name: "已完成", Kind: database.Checkbox}}}
-	g.addDocumentStory(s, doc, now, "数据库", func(c *mygo.Context, title string) {
+	if table == nil {
+		table = &database.Table{Fields: []database.Field{{Name: "名称", Kind: database.Text}, {Name: "已完成", Kind: database.Checkbox}}}
+	} else {
+		doc.Title = table.Name
+		for _, r := range table.Records[:min(8, len(table.Records))] {
+			row := [2]string{}
+			for i, f := range table.Fields[:min(2, len(table.Fields))] {
+				row[i] = fmt.Sprint(r.Values[f.Name])
+			}
+			doc.Rows = append(doc.Rows, row)
+		}
+	}
+	g.addDocumentStory(s, parent, doc, now, "数据库", func(c *mygo.Context, title string) {
 		table.Name = title
 		database.Block(c, table, database.Props{Standalone: true})
 	})
 }
 
-func (g *gallery) addDocumentStory(s *folderWorkspace, doc folder.Document, now time.Time, group string, draw func(*mygo.Context, string)) {
-	doc.FolderID = g.route().folderID
+func (g *gallery) addDocumentStory(s *folderWorkspace, parent string, doc folder.Document, now time.Time, group string, draw func(*mygo.Context, string)) {
+	doc.FolderID = parent
 	doc.Created, doc.Modified, doc.Opened = now, now, now
 	if !s.library.AddDocument(doc) {
 		return
 	}
-	id := doc.ID
-	// Adding another document can move the library's backing slice.
-	title := func() string { return s.library.LookupDocument(id).Title }
-	s.storyID[id] = id
-	g.add(story{ID: id, Group: group, documentTitle: title, Draw: func(c *mygo.Context) { draw(c, title()) }})
-	g.open(id)
-}
-
-func (g *gallery) folderCommands(s *folderWorkspace) []ui.MenuItem {
-	id := g.route().folderID
-	return []ui.MenuItem{
-		{Label: "回到我的文档", Icon: "home", Disabled: id == "", OnSelect: func() { g.open(homeID) }},
-		{Label: "重命名文件夹", Icon: "pen-line", Disabled: id == "", OnSelect: func() {
-			s.draft = folderDraft{open: true, rename: true, item: folder.Item{ID: id, IsFolder: true}, title: s.folderTitle(id)}
-		}},
-		{Kind: ui.MenuSeparator},
+	id, fallback := doc.ID, doc.Title
+	// Adding another document can move the library's backing slice, and a
+	// copy can outlive the original document while sharing this story.
+	title := func() string {
+		if item, ok := g.libraryItem(strings.TrimPrefix(g.route().row, pinPrefix)); ok && !item.IsFolder && s.storyID[item.ID] == id {
+			if d := s.library.LookupDocument(item.ID); d != nil {
+				fallback = d.Title
+				return d.Title
+			}
+		}
+		if d := s.library.LookupDocument(id); d != nil {
+			fallback = d.Title
+			return d.Title
+		}
+		for docID, sid := range s.storyID {
+			if sid == id {
+				if d := s.library.LookupDocument(docID); d != nil {
+					fallback = d.Title
+					return d.Title
+				}
+			}
+		}
+		return fallback
 	}
+	s.storyID[id] = id
+	g.add(story{ID: id, Group: group, documentTitle: title, userCreated: true, Draw: func(c *mygo.Context) { draw(c, title()) }})
+	g.navigate(galleryRoute{pageID: id, folderID: parent, row: libDoc + id})
 }

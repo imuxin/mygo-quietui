@@ -1,6 +1,6 @@
 # 图标来源与再分发
 
-`icon.Names()` 按字典序返回全部 **326 个可用名称**。其中 **275 个独立图形**由 167 个内嵌 SVG 和 108 个用 Go 描述的原创图形组成。其余 51 个名称是显式别名，共用目标图形。使用方可单独导入 `github.com/imuxin/mygo-quietui/icon`，由 `icon.Glyph` 在传入的 MyGo 上下文中绘制。[名称注册和别名](icon.go) · [原创路径](original.go)
+`icon.Names()` 按字典序返回全部 **331 个可用名称**。其中 **280 个独立图形**由 172 个内嵌 SVG 和 108 个用 Go 描述的原创图形组成。其余 51 个名称是显式别名，共用目标图形。使用方可单独导入 `github.com/imuxin/mygo-quietui/icon`，由 `icon.Glyph` 在传入的 MyGo 上下文中绘制。[名称注册和别名](icon.go) · [原创路径](original.go)
 
 ## 随包图形
 
@@ -9,6 +9,7 @@
 | 本包位置 | 独立图形 | 可复核的直接来源 | 随附许可 |
 | --- | ---: | --- | --- |
 | `art/quiet-shell/` | 19 | `assets/icons/` 中同名的 Quiet 自绘文件。包括两种文件夹、展开指示、导入、地球、三种文档、菱形和十个 `ft-*` 字段图标，各有源文件头注。 | [Quiet MIT](licenses/Quiet-MIT.txt) |
+| `art/quiet-kinds/` | 5 | `assets/illus/kinds/` 中 Quiet 自绘的新建菜单类型标记（提交 `d2158fc`），文件名加 `kind-` 前缀，字节不变。`icon.Glyph` 按原配色绘制它们。 | [Quiet MIT](licenses/Quiet-MIT.txt) |
 | `art/quiet-editor/` | 67 | `assets/editor-icons/` 中同名、由 Quiet 逐项列为自绘的文件。 | [Quiet MIT](licenses/Quiet-MIT.txt) |
 | `art/lucide/` 中经 Quiet 收录的文件 | 53 | `assets/editor-icons/` 中同名、列入 Lucide 对照表的文件。保留 Quiet 选用的版本与适配，例如两个倾斜的图钉。 | [Lucide ISC 和 Feather MIT](licenses/Lucide-ISC-Feather-MIT.txt) · [Quiet MIT](licenses/Quiet-MIT.txt) |
 | `art/lucide/` 中下表的五个文件 | 5 | 直接取自 `lucide-static@1.70.0` 的 `package/icons/`。保留原版 SVG 字节和文件头。 | [Lucide ISC 和 Feather MIT](licenses/Lucide-ISC-Feather-MIT.txt) |
@@ -39,4 +40,4 @@ MIT 允许复制、修改、分发及销售，要求在所有副本或实质部�
 
 核对该 Quiet 快照时，壳层实有 101 个 SVG、编辑器 170 个、画板 97 个。壳层和编辑器有 61 个同名文件，共得到 210 个无前缀名称。加上画板，307 个上游名称全部可用，另有 19 个库内名称。Quiet 的第三方汇总写有 96 个画板文件和 59 个 Lucide 编辑器文件，其逐项表实际列出 57 个 Lucide 编辑器文件。其中 `globe` 和 `import` 采用壳层 MIT 绘图，`fit-page` 复用 `maximize`，`restore` 由本包绘制，因此本包从这张表取用 53 个 SVG。
 
-在模块根目录运行 `go test -count=1 -v -run '^(TestGlyphCatalog|TestIconShelvesCoverCatalog)$' ./icon ./examples/gallery` 可复核图标和浏览器目录。图标测试以 36 像素逐名渲染，检查着色及独立图形的像素差异。画廊按 12 个分类展示全部 326 个名称，每个名称恰好出现一次，按每页 18 项共 19 页。[图标渲染测试](icon_test.go) · [浏览器配置](../examples/gallery/story_icons.go) · [名称覆盖测试](../examples/gallery/icon_catalog_test.go)
+在模块根目录运行 `go test -count=1 -v -run '^(TestGlyphCatalog|TestIconShelvesCoverCatalog)$' ./icon ./examples/gallery` 可复核图标和浏览器目录。图标测试以 36 像素逐名渲染，检查着色及独立图形的像素差异。画廊按 13 个分类展示全部 331 个名称，每个名称恰好出现一次，按每页 18 项共 19 页。[图标渲染测试](icon_test.go) · [浏览器配置](../examples/gallery/story_icons.go) · [名称覆盖测试](../examples/gallery/icon_catalog_test.go)

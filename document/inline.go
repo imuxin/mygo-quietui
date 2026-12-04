@@ -114,7 +114,8 @@ func (r renderer) rich(runs RichText, style textStyle) mygo.Element {
 				}
 			})
 		}
-		if reader != nil && len(runs) == 1 && state.editing {
+		plain := len(runs) == 1 && runs[0].Object == nil && runs[0].Marks.Link == ""
+		if (r.editCell || state.editing) && plain {
 			para.Hidden(true)
 		}
 		if r.editCell || state.editing {
@@ -122,31 +123,54 @@ func (r renderer) rich(runs RichText, style textStyle) mygo.Element {
 				if runs[i].Object != nil || (!r.editCell && i != state.run) {
 					continue
 				}
+				takeFocus := state.focus || (r.editFocus != nil && *r.editFocus)
+				weight := style.weight
+				if weight == 0 && runs[i].Marks.Bold {
+					weight = 700
+				}
+				runStyle := style
+				runStyle.weight = weight
 				var input mygo.Element
 				if reader != nil {
-					input = r.editRun(reader, root, i, &runs[i], style)
+					input = r.editRun(reader, root, i, &runs[i], runStyle, takeFocus)
 				} else {
-					input = mygo.TextAreaBase(r.c, &runs[i].Text).FillWidth().Lines(1, 8).FontSize(style.size).
-						TextColor(r.ink).Background(theme.Color(r.t.Colors.Control)).CaretColor(r.ink).
-						Padding(3, 5).Radius(3).Border(1, theme.Color(r.t.Colors.Input)).Label("编辑文字")
+					// Seamless in-place text editor matching Quiet's document/cell
+					// prose: no box, border or focus halo, exact same line metrics.
+					input = mygo.TextAreaBase(r.c, &runs[i].Text).FillWidth().MinWidth(0).Lines(1, 32).
+						FontSize(runStyle.size).FixedLineHeight(runStyle.height).TextAlign(runStyle.align).
+						TextColor(r.ink).CaretColor(r.ink).SelectionColor(theme.Color(r.t.Colors.Selection)).
+						Background(mygo.Transparent).Padding(0).BorderWidth(0).FocusRing(false).Label("编辑文字")
+					if runStyle.weight != 0 {
+						input.FontWeight(runStyle.weight)
+					}
+					if r.editCell && r.editTable != nil {
+						table := r.editTable
+						input.OnTextKey(func(k mygo.TextKey) bool {
+							if k.Key == mygo.KeyTab {
+								table.stepCell(k.Mods&mygo.Shift == 0)
+								return true
+							}
+							return false
+						})
+					}
 				}
-				if state.focus {
+				if takeFocus {
 					input.Focus(mygo.FocusOptions{PreventScroll: reader != nil})
+					if reader == nil {
+						end := utf8.RuneCountInString(runs[i].Text)
+						input.SetTextSelection(end, end)
+					}
 					state.focus = false
-				}
-				if r.editFocus != nil && *r.editFocus {
-					input.Focus()
-					*r.editFocus = false
-				}
-				if input.Focused() {
-					theme.ApplyFocusRing(input, r.t, false)
+					if r.editFocus != nil {
+						*r.editFocus = false
+					}
 				}
 				if !r.editCell {
 					finish := input.Shortcut(0, mygo.KeyEscape) || input.Shortcut(mygo.Cmd, mygo.KeyEnter)
 					if finish || input.PressedOutside() {
 						state.editing = false
-						if finish && reader != nil {
-							para.Hidden(false).Focus(mygo.FocusOptions{PreventScroll: true})
+						if finish {
+							para.Hidden(false).Focus(mygo.FocusOptions{PreventScroll: reader != nil})
 						}
 					}
 				}

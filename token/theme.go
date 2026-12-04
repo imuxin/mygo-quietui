@@ -13,6 +13,19 @@ const (
 	Dark  Mode = "dark"
 )
 
+// Style is the visual language a theme speaks, independent of its Mode.
+// Components read geometry, colors and Material from the theme, so switching
+// Style restyles every component without a separate code path per style.
+type Style string
+
+const (
+	// Classic is rounded and tactile: larger controls, graded primary faces
+	// and soft drop shadows.
+	Classic Style = "classic"
+	// Clean is plain and compact: flat fills, hairline edges, tighter controls.
+	Clean Style = "clean"
+)
+
 // Color retains its source color space, three components and straight alpha.
 // SRGB components are normalized to [0,1]. OKLCH hue is in degrees.
 type Color struct {
@@ -89,11 +102,11 @@ func (f Fonts) ResolvedCodeBlock() string {
 }
 
 type Geometry struct {
-	Radius, ControlRadius, RowRadius, CardRadius, ToastRadius              float32
-	ControlHeight, SmallHeight, ToolHeight, XSHeight, MenuRow, MenuPadding float32
-	Body, Caption, Spacing, TableHeader, TableRow, CellPadding             float32
-	SwitchWidth, SwitchHeight, SwitchThumb, SegmentBorderWidth             float32
-	CodeBlock                                                              CodeBlockGeometry
+	Radius, ControlRadius, RowRadius, CardRadius, ToastRadius                           float32
+	ControlHeight, SmallHeight, LargeHeight, ToolHeight, XSHeight, MenuRow, MenuPadding float32
+	Body, Caption, Spacing, TableHeader, TableRow, CellPadding                          float32
+	SwitchWidth, SwitchHeight, SwitchThumb, SegmentBorderWidth                          float32
+	CodeBlock                                                                           CodeBlockGeometry
 }
 
 // CodeBlockGeometry measures the document code block in points inside its 1 pt
@@ -142,10 +155,30 @@ type Elevation struct {
 	Layers    [2]Shadow
 }
 
-type Shadows struct{ Plane, XS, Small, Rest, Frame, Sheet, Toast, Popover, Dialog Elevation }
+// Raised lifts a graded primary face. Flat styles leave it zero.
+type Shadows struct{ Plane, XS, Small, Rest, Raised, Frame, Sheet, Toast, Popover, Dialog Elevation }
 
+// Material is the finish of raised control faces. A zero role paints the flat
+// semantic fill; see Theme.ResolvedMaterial for the roles a Classic theme derives.
+type Material struct {
+	// PrimaryTop and PrimaryBottom grade the primary face from top to bottom,
+	// and the Hover pair replaces them under the pointer.
+	PrimaryTop, PrimaryBottom, PrimaryHoverTop, PrimaryHoverBottom Color
+	// PrimaryEdgeTop and PrimaryEdgeBottom grade the primary face's 1 pt edge.
+	PrimaryEdgeTop, PrimaryEdgeBottom Color
+	// PressScale shrinks a pressed button around its center. Zero nudges it
+	// down by one point instead.
+	PressScale Number
+}
+
+// Motion holds the shared rhythm (Fast, Normal, Slow with the Standard and
+// Emphasized cubic-bezier curves) and the timings of individual components.
 type Motion struct {
-	Switch, Hover, Menu, ScrollHold, ScrollFade, ToastFade time.Duration
+	Fast, Normal, Slow     time.Duration
+	Standard, Emphasized   [4]Number
+	Switch, Hover, Menu    time.Duration
+	ScrollHold, ScrollFade time.Duration
+	ToastFade              time.Duration
 	// TooltipDelay is the hover delay. Zero shows a tooltip immediately.
 	TooltipDelay time.Duration
 }
@@ -153,13 +186,39 @@ type Motion struct {
 type Theme struct {
 	ID, Name, Group string
 	Mode            Mode
+	Style           Style
 	Colors          Colors
+	Material        Material
 	Fonts           Fonts
 	Geo             Geometry
 	Opacity         Opacity
 	BoardFilter     SceneFilter
 	Shadows         Shadows
 	Motion          Motion
+}
+
+// ResolvedMaterial fills a Classic theme's omitted primary roles from
+// Colors.Primary, so a recolored clone keeps a matching grade and edge.
+// Explicit roles keep their values. Other styles return Material unchanged.
+func (t *Theme) ResolvedMaterial() Material {
+	m := t.Material
+	if t.Style != Classic {
+		return m
+	}
+	p, white, black := t.Colors.Primary, SRGB(1, 1, 1, 1), SRGB(0, 0, 0, 1)
+	// Light faces brighten a dark ink toward the top; dark faces grade a
+	// light ink from white down to slightly below itself.
+	top, bottom, hoverTop, hoverBottom := p.Mix(white, .13), p.Mix(white, .05), p.Mix(white, .19), p.Mix(white, .10)
+	edgeTop, edgeBottom := p.Mix(white, .22), p.Mix(black, .05)
+	if t.Mode == Dark {
+		top, bottom, hoverTop, hoverBottom = p.Mix(white, .40), p.Mix(black, .03), white, p.Mix(white, .20)
+		edgeTop, edgeBottom = white, p.Mix(black, .10)
+	}
+	m.PrimaryTop, m.PrimaryBottom = cmp.Or(m.PrimaryTop, top), cmp.Or(m.PrimaryBottom, bottom)
+	m.PrimaryHoverTop, m.PrimaryHoverBottom = cmp.Or(m.PrimaryHoverTop, hoverTop), cmp.Or(m.PrimaryHoverBottom, hoverBottom)
+	m.PrimaryEdgeTop, m.PrimaryEdgeBottom = cmp.Or(m.PrimaryEdgeTop, edgeTop), cmp.Or(m.PrimaryEdgeBottom, edgeBottom)
+	m.PressScale = cmp.Or(m.PressScale, .97)
+	return m
 }
 
 // Clone yields an independent, editable copy of a read-only preset.

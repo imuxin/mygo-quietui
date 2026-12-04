@@ -60,7 +60,7 @@ func ThemeToDocument(t *Theme) Document {
 		set.Tokens[path] = entry
 	}
 	return Document{Sets: []Set{set}, Themes: []ThemeBinding{{
-		ID: t.ID, Name: t.Name, Group: t.Group, Mode: t.Mode, Sets: []string{set.Name},
+		ID: t.ID, Name: t.Name, Group: t.Group, Mode: t.Mode, Style: t.Style, Sets: []string{set.Name},
 	}}}
 }
 
@@ -80,7 +80,7 @@ func DocumentToTheme(d Document, id string) (*Theme, error) {
 }
 
 func themeFromEntries(b ThemeBinding, entries TokenSet) (*Theme, error) {
-	t := &Theme{ID: b.ID, Name: b.Name, Group: b.Group, Mode: b.Mode}
+	t := &Theme{ID: b.ID, Name: b.Name, Group: b.Group, Mode: b.Mode, Style: b.Style}
 	hasCodeLayout := false
 	for path, field := range themeFields(t) {
 		entry, ok := entries[path]

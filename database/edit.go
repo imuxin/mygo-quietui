@@ -18,7 +18,7 @@ type cellEdit struct {
 }
 
 func (g *gridView) startEdit(r *Record, f *Field, detail bool) {
-	if f.readOnly() {
+	if f.readOnly() || f.Kind == Rating {
 		return
 	}
 	v := r.Values[f.key()]
@@ -88,27 +88,47 @@ func (g *gridView) leaveText(ed *cellEdit, unmounted bool) {
 func (g *gridView) editCell(anchor mygo.Element, r *Record, f *Field, ed *cellEdit) {
 	c := g.c
 	if ed.draft != nil {
-		in := mygo.TextInputBufferBase(c.Key(ed), ed.draft).Grow(1).MinWidth(0).Height(30).PaddingX(3).Label("编辑" + f.label()).Invalid(ed.err != "").Tooltip(ed.err).CaretColor(theme.Color(g.style.Colors.Foreground)).SelectionColor(theme.Color(g.style.Colors.Selection))
+		// Match Quiet's cell editor: borderless text directly inside the cell's
+		// single 2pt blue frame (or the detail drawer's 1pt value box), with
+		// caret at the end and numeric columns right-aligned.
+		var in mygo.Element
+		if !ed.inDetail && f.Kind == Text && g.v.RowHeight > 44 {
+			in = mygo.TextAreaBufferBase(c.Key(ed), ed.draft).Grow(1).MinWidth(0).FillHeight().PaddingY(6)
+		} else {
+			in = mygo.TextInputBufferBase(c.Key(ed), ed.draft).Grow(1).MinWidth(0)
+			if ed.inDetail {
+				in.Height(34)
+			} else {
+				in.FillHeight()
+			}
+		}
+		if f.numeric() {
+			in.TextAlign(mygo.End)
+		}
+		in.FontSize(g.style.Geo.Body).TextColor(theme.Color(g.style.Colors.Foreground)).
+			Label("编辑" + f.label()).Invalid(ed.err != "").Tooltip(ed.err).FocusRing(false).
+			CaretColor(theme.Color(g.style.Colors.Foreground)).SelectionColor(theme.Color(g.style.Colors.Selection))
 		if ed.focus {
 			in.Focus()
 			end := ed.draft.Len()
-			start := 0
-			if ed.typed {
-				start = end
-			}
-			in.SetTextSelection(start, end)
+			in.SetTextSelection(end, end)
 			ed.focus = false
-		}
-		if in.Focused() {
-			theme.ApplyFocusRing(in, g.style, ed.err != "")
 		}
 		in.OnTextKey(func(k mygo.TextKey) bool {
 			switch k.Key {
 			case mygo.KeyEscape:
 				g.endEdit(ed, true)
 				return true
-			case mygo.KeyEnter, mygo.KeyTab:
-				if g.finish(ed, k.Text()) && !ed.inDetail && k.Key == mygo.KeyTab {
+			case mygo.KeyEnter:
+				if f.Kind == Text && k.Mods&mygo.Shift != 0 {
+					return false
+				}
+				if g.finish(ed, k.Text()) && !ed.inDetail {
+					g.stepRow(1)
+				}
+				return true
+			case mygo.KeyTab:
+				if g.finish(ed, k.Text()) && !ed.inDetail {
 					d := 1
 					if k.Mods&mygo.Shift != 0 {
 						d = -1
@@ -352,7 +372,12 @@ func (g *gridView) drawer(width float32) {
 					mygo.Text(c, f.label()).Width(min(108, drawerWidth*.28)).SingleLine().TextColor(theme.Color(g.style.Colors.MutedForeground))
 					ed := g.s.edit
 					if ed != nil && ed.inDetail && ed.record == r.ID && ed.field == f.key() {
-						container := mygo.Row(c).Grow(1).MinWidth(0).MinHeight(32).AlignItems(mygo.Center).Gap(4)
+						border := theme.Color(g.style.Colors.Link)
+						if ed.err != "" {
+							border = theme.Color(g.style.Colors.Destructive)
+						}
+						container := mygo.Row(c).Grow(1).MinWidth(0).MinHeight(36).PaddingX(8).AlignItems(mygo.Center).Gap(4).
+							Radius(g.style.Geo.RowRadius).Border(1, border)
 						container.Children(func() { g.editCell(container, r, f, ed) })
 						return
 					}

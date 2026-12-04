@@ -174,6 +174,37 @@ func TestQuietOverlayDialogPopoverAndTooltip(t *testing.T) {
 	if alert || !tt.Focused("清空") {
 		t.Fatal("Escape did not cancel the question and restore its opener")
 	}
+
+	// A focused Field inside Dialog.Body must paint its 3pt outer focus halo
+	// on all four straight sides instead of being clipped to four corners.
+	fieldOpen, draft := true, "名称"
+	haloTheme := preset.Light().Clone()
+	haloTheme.Colors.Ring = token.RGBA(0, 96, 226, .70)
+	ft := mygo.NewTester(func(c *mygo.Context) {
+		theme.Apply(c, haloTheme)
+		mygo.Box(c).Fill().Background(mygo.RGB(255, 255, 255))
+		ui.Dialog(c, &fieldOpen, "输入", ui.DialogProps{Body: func() {
+			ui.Field(c, &draft, ui.FieldProps{AriaLabel: "名称"}).AutoFocus()
+		}})
+	}, 420, 220)
+	ft.Frame()
+	box := overlayNode(t, ft, mygo.RoleTextField, "名称").Bounds
+	img := ft.Image()
+	cx, cy := int(box.X+box.W/2), int(box.Y+box.H/2)
+	for _, pt := range []struct {
+		side string
+		x, y int
+	}{
+		{"top", cx, int(box.Y) - 2},
+		{"bottom", cx, int(box.Y+box.H) + 1},
+		{"left", int(box.X) - 2, cy},
+		{"right", int(box.X+box.W) + 1, cy},
+	} {
+		p := img.RGBAAt(pt.x, pt.y)
+		if p.B <= p.R+20 {
+			t.Fatalf("dialog body clipped focus halo on %s edge at (%d,%d): %+v (field %+v)", pt.side, pt.x, pt.y, p, box)
+		}
+	}
 }
 
 func TestQuietOverlayToastDedupeHoverSpringAndFade(t *testing.T) {

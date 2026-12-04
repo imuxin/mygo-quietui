@@ -1,9 +1,10 @@
 package main
 
 import (
+	"math"
+
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/database"
-	"math"
 )
 
 func databaseStories(week *database.Table) []story {

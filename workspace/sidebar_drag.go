@@ -48,6 +48,9 @@ func (s *sidebarState) arm(at mygo.Point) bool {
 		if !r.contains(p) {
 			continue
 		}
+		if r.entry.ID == s.renameID {
+			return false
+		}
 		s.drag = &sidebarDrag{id: r.entry.ID, start: at, at: at, flat: s.flat,
 			grab: mygo.Point{X: p.X - r.box.X, Y: p.Y - r.box.Y}, original: r, from: i, slot: i,
 			depth: r.depth, initialDepth: r.depth, initialX: at.X, parent: r.parent, width: r.box.W}

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"image"
 	"slices"
+	"strings"
 	"testing"
 
 	mygo "github.com/egoist/mygo/ui"
@@ -46,16 +47,17 @@ func TestGlyphCatalog(t *testing.T) {
 			t.Fatalf("%q has incorrect bounds %+v, found %v", name, bounds, ok)
 		}
 		box := image.Rect(int(bounds.X), int(bounds.Y), int(bounds.X)+size, int(bounds.Y)+size)
-		var mask [size * size]byte
+		var mask [size * size * 3]byte
 		painted := 0
 		for y := range size {
 			for x := range size {
 				pixel := frame.RGBAAt(box.Min.X+x, box.Min.Y+y)
-				if pixel.G > 0 || pixel.B > 0 {
+				if (pixel.G > 0 || pixel.B > 0) && !strings.HasPrefix(string(name), "kind-") {
 					t.Fatalf("%q painted outside the requested red channel: %v", name, pixel)
 				}
-				mask[y*size+x] = pixel.R
-				if pixel.R != 0 {
+				i := 3 * (y*size + x)
+				mask[i], mask[i+1], mask[i+2] = pixel.R, pixel.G, pixel.B
+				if pixel.R != 0 || pixel.G != 0 || pixel.B != 0 {
 					painted++
 				}
 			}

@@ -33,7 +33,7 @@ func (g *gridView) chip(f *Field, name string) {
 		pill.Children(func() {
 			r, _ := utf8.DecodeRuneInString(name)
 			mygo.Row(c).Size(18, 18).Center().Radius(9).Background(bg).Children(func() { mygo.Text(c, string(r)).FontSize(10).TextColor(ink) })
-			mygo.Text(c, name).SingleLine().FontSize(g.style.Geo.Caption)
+			mygo.Text(c, name).SingleLine().FontSize(g.style.Geo.Caption).TextColor(theme.Color(g.style.Colors.Foreground))
 		})
 		return
 	}
@@ -82,7 +82,7 @@ func (g *gridView) valueView(r *Record, f *Field, interactive bool) {
 		for _, a := range files(v) {
 			mygo.Row(c).Height(22).MaxWidth(160).PaddingX(6).Gap(4).Radius(4).AlignItems(mygo.Center).Border(1, theme.Color(g.style.Colors.Border)).Children(func() {
 				icon.Glyph(c, "paperclip", 12, theme.Color(g.style.Colors.MutedForeground))
-				mygo.Text(c, a.title()).SingleLine().FontSize(g.style.Geo.Caption)
+				mygo.Text(c, a.title()).SingleLine().FontSize(g.style.Geo.Caption).TextColor(theme.Color(g.style.Colors.Foreground))
 			})
 		}
 		return

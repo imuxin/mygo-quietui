@@ -1,7 +1,6 @@
 package main
 
 import (
-	"slices"
 	"strings"
 
 	mygo "github.com/egoist/mygo/ui"
@@ -9,7 +8,6 @@ import (
 	"github.com/imuxin/mygo-quietui/board/boardexample"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/ui"
-	"github.com/imuxin/mygo-quietui/workspace"
 )
 
 type section struct {
@@ -21,6 +19,7 @@ type section struct {
 type galleryRoute struct {
 	pageID   string
 	folderID string // Also supplies the destination for New while viewing a story or section.
+	row      string // The sidebar row that opened the page, when one did.
 }
 
 func newGallery() *gallery {
@@ -40,6 +39,7 @@ func newGallery() *gallery {
 		}
 	}
 	g.pinned = []string{"folder-motion", "doc-table", "database-grid"}
+	g.sideWidth = sideMin
 	return g
 }
 
@@ -69,30 +69,48 @@ func (g *gallery) section(id string) *section {
 func (g *gallery) route() galleryRoute { return g.history[g.position] }
 func (g *gallery) current() string     { return g.route().pageID }
 func (g *gallery) title(id string) string {
-	if id == homeID {
+	switch id {
+	case homeID:
 		return "我的文档"
+	case settingsID:
+		return "设置"
 	}
 	if s := g.section(id); s != nil {
 		return s.name
 	}
 	return g.byID[id].title()
 }
-func (g *gallery) activate(id string) {
+
+// activate closes the overlays that led to a page and unfolds the rows
+// above the one that shows it.
+func (g *gallery) activate(r galleryRoute) {
 	g.compactNav, g.searchOpen = false, false
+	row := strings.TrimPrefix(r.row, pinPrefix)
+	if r.row == "" && r.pageID == homeID {
+		row = libFolder + r.folderID
+	}
+	if item, ok := g.libraryItem(row); ok {
+		g.expanded[libFolder] = true
+		parent, _ := g.library.parentOf(item)
+		for hops := 0; parent != "" && hops <= len(g.library.library.Folders); hops++ {
+			g.expanded[libFolder+parent] = true
+			_, parent = g.library.library.LookupFolder(parent)
+		}
+		return
+	}
 	for _, group := range g.groups {
-		if g.byID[id].Group == group.name {
+		if g.byID[r.pageID].Group == group.name {
 			g.expanded[group.id] = true
 			break
 		}
 	}
 }
 func (g *gallery) open(id string) {
-	id = strings.TrimPrefix(id, "pin/")
 	if id == homeID {
 		g.openFolder("")
 		return
 	}
-	if _, ok := g.byID[id]; ok || g.section(id) != nil {
+	if _, ok := g.byID[id]; ok || g.section(id) != nil || id == settingsID {
 		g.navigate(galleryRoute{pageID: id, folderID: g.route().folderID})
 	}
 }
@@ -102,7 +120,7 @@ func (g *gallery) openFolder(id string) {
 }
 
 func (g *gallery) navigate(next galleryRoute) {
-	g.activate(next.pageID)
+	g.activate(next)
 	if next != g.route() {
 		g.history = append(g.history[:g.position+1], next)
 		g.position++
@@ -112,30 +130,8 @@ func (g *gallery) travel(by int) {
 	n := g.position + by
 	if n >= 0 && n < len(g.history) {
 		g.position = n
-		g.activate(g.current())
+		g.activate(g.route())
 	}
-}
-
-func (g *gallery) navigation(c *mygo.Context) mygo.Element {
-	rows := []workspace.Entry{{ID: homeID, Title: "我的文档", Icon: "folder-open"}}
-	if len(g.pinned) != 0 {
-		pins := workspace.Entry{ID: "pins", Title: "置顶", Icon: "pin"}
-		for _, id := range g.pinned {
-			pins.Children = append(pins.Children, workspace.Entry{ID: "pin/" + id, Title: g.title(id), Icon: storyGlyph(id)})
-		}
-		if _, initialized := g.expanded[pins.ID]; !initialized {
-			g.expanded[pins.ID] = true
-		}
-		rows = append(rows, pins)
-	}
-	for _, s := range g.groups {
-		group := workspace.Entry{ID: s.id, Title: s.name, Icon: s.glyph}
-		for _, page := range s.pages {
-			group.Children = append(group.Children, workspace.Entry{ID: page.ID, Title: page.title(), Icon: storyGlyph(page.ID)})
-		}
-		rows = append(rows, group)
-	}
-	return workspace.Sidebar(c, rows, workspace.SidebarProps{Selected: g.current(), Expanded: g.expanded, OnSelect: g.open}).Grow(1).MinHeight(0).Label("组件库目录")
 }
 
 func storyGlyph(id string) icon.Name {
@@ -173,13 +169,5 @@ func (g *gallery) sectionIndex(c *mygo.Context, group *section) {
 		if b.Clicked() {
 			g.open(page.ID)
 		}
-	}
-}
-
-func (g *gallery) togglePin(id string) {
-	if i := slices.Index(g.pinned, id); i >= 0 {
-		g.pinned = slices.Delete(g.pinned, i, i+1)
-	} else {
-		g.pinned = slices.Insert(g.pinned, 0, id)
 	}
 }

@@ -19,6 +19,7 @@ type renderer struct {
 	nested, paragraphFocus  bool
 	numbers                 map[*Block]string
 	editFocus               *bool
+	editTable               *Table
 	drag                    *dragFrame
 	parent                  *Block
 }

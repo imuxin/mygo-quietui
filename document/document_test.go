@@ -181,6 +181,125 @@ func TestTableNativeSelectionEditingAndGeometry(t *testing.T) {
 	}
 }
 
+func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
+	table := NewTable(2, 2)
+	table.HeaderRows = 1
+	table.At(0, 0).Blocks = Blocks{P("阶段")}
+	table.At(0, 1).Blocks = Blocks{P("状态")}
+	table.At(1, 0).Blocks = Blocks{P("设计")}
+	table.At(1, 1).Blocks = Blocks{P("进行中")}
+	block := New(table)
+	backdrop := mygo.RGB(248, 249, 250)
+	tt := viewTester(func(c *mygo.Context) {
+		mygo.Column(c).FillWidth().Background(backdrop).Gap(12).Children(func() {
+			mygo.Button(c, "外部按钮")
+			block.View(c)
+		})
+	})
+
+	cell := bounds(t, tt, "第 2 行，第 1 列")
+	// Clicking cell interior enters seamless inline editing immediately:
+	// caret at end, no selection wash, no duplicate text node, no selection toolbar.
+	tt.ClickAt(cell.X+cell.W/2, cell.Y+cell.H/2)
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("clicking cell interior did not activate inline text input")
+	}
+	if _, selected := table.Selection(); selected {
+		t.Fatal("cell should not be in range selection while editing")
+	}
+	if got := tt.Image().RGBAAt(int(cell.X+cell.W-4), int(cell.Y+4)); got.R != backdrop.R || got.G != backdrop.G || got.B != backdrop.B {
+		t.Fatalf("editing cell painted selection tint or box over backdrop: got %v, want %v", got, backdrop)
+	}
+	tt.Type("稿")
+	if got := table.At(1, 0).Blocks[0].Text.String(); got != "设计稿" {
+		t.Fatalf("inline caret-at-end edit = %q, want 设计稿", got)
+	}
+
+	// Tab steps forward to next cell, and past the last cell appends a new row.
+	tt.Key(0, mygo.KeyTab)
+	tt.Frame()
+	tt.Type("！")
+	if got := table.At(1, 1).Blocks[0].Text.String(); got != "进行中！" {
+		t.Fatalf("Tab step to (1,1) = %q, want 进行中！", got)
+	}
+	tt.Key(0, mygo.KeyTab)
+	tt.Frame()
+	if table.Rows() != 3 {
+		t.Fatalf("Tab at last cell did not append row: rows = %d", table.Rows())
+	}
+	tt.Type("开发")
+	if got := table.At(2, 0).Blocks[0].Text.String(); got != "开发" {
+		t.Fatalf("new row first cell = %q, want 开发", got)
+	}
+	tt.Key(mygo.Shift, mygo.KeyTab)
+	tt.Frame()
+	tt.Type("2")
+	if got := table.At(1, 1).Blocks[0].Text.String(); got != "进行中！2" {
+		t.Fatalf("Shift+Tab step back = %q, want 进行中！2", got)
+	}
+
+	// Escape exits editing into single-cell selection and focuses the grid;
+	// Backspace clears the cell; typing replaces and re-enters edit mode.
+	tt.Key(0, mygo.KeyEscape)
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("Escape did not exit inline edit")
+	}
+	if sel, ok := table.Selection(); !ok || sel != (CellRange{1, 1, 1, 1}) {
+		t.Fatalf("selection after Escape = %+v, %v", sel, ok)
+	}
+	tt.Key(0, mygo.KeyBackspace)
+	tt.Frame()
+	if got := table.At(1, 1).Blocks[0].Text.String(); got != "" {
+		t.Fatalf("Backspace did not clear selected cell: %q", got)
+	}
+	tt.Type("已完成")
+	tt.Frame()
+	if got := table.At(1, 1).Blocks[0].Text.String(); got != "已完成" {
+		t.Fatalf("typing on selected cell = %q, want 已完成", got)
+	}
+
+	// Clicking within the 8pt left edge selects that single cell without editing.
+	tt.ClickAt(cell.X+3, cell.Y+cell.H/2)
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("clicking 8pt left edge should select cell, not open text input")
+	}
+	if sel, ok := table.Selection(); !ok || sel != (CellRange{1, 0, 1, 0}) {
+		t.Fatalf("8pt left-edge selection = %+v, %v", sel, ok)
+	}
+
+	// Clicking outside the table exits editing.
+	tt.ClickAt(cell.X+cell.W/2, cell.Y+cell.H/2)
+	tt.Frame()
+	click(t, tt, "外部按钮")
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("clicking outside table did not exit cell editing")
+	}
+
+	// Viewport (reading editor / richtext.EditorBase) also supports caret-at-end and Tab stepping.
+	vt := NewTable(1, 2)
+	vt.At(0, 0).Blocks = Blocks{P("甲")}
+	vt.At(0, 1).Blocks = Blocks{P("乙")}
+	page := Page{Title: Plain("视口表格"), Blocks: Blocks{New(vt)}}
+	prefs := ReadingPreferences{}
+	vtt := viewTester(func(c *mygo.Context) { page.Viewport(c, &prefs).Fill() })
+	vc := bounds(t, vtt, "第 1 行，第 1 列")
+	vtt.ClickAt(vc.X+vc.W/2, vc.Y+vc.H/2)
+	vtt.Frame()
+	vtt.Type("1")
+	vtt.Key(0, mygo.KeyTab)
+	vtt.Frame()
+	vtt.Type("2")
+	vtt.Key(0, mygo.KeyTab)
+	vtt.Frame()
+	vtt.Type("丙")
+	if vt.Rows() != 2 || vt.At(0, 0).Blocks[0].Text.String() != "甲1" || vt.At(0, 1).Blocks[0].Text.String() != "乙2" || vt.At(1, 0).Blocks[0].Text.String() != "丙" {
+		t.Fatalf("viewport table edits = (%d rows) %q / %q / %q", vt.Rows(), vt.At(0, 0).Blocks[0].Text.String(), vt.At(0, 1).Blocks[0].Text.String(), vt.At(1, 0).Blocks[0].Text.String())
+	}
+}
+
 func TestInlineActionsRichEditAndMath(t *testing.T) {
 	var mentioned string
 	var clicks int

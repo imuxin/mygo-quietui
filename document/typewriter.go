@@ -3,6 +3,7 @@ package document
 import (
 	"math"
 	"time"
+	"unicode/utf8"
 
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -128,7 +129,7 @@ func (s *readingViewport) input(e mygo.InputEvent) {
 	}
 }
 
-func (r renderer) editRun(s *readingViewport, root mygo.Element, i int, run *Run, style textStyle) mygo.Element {
+func (r renderer) editRun(s *readingViewport, root mygo.Element, i int, run *Run, style textStyle, focus bool) mygo.Element {
 	type editor struct {
 		doc   *richtext.Document
 		saved string
@@ -141,11 +142,29 @@ func (r renderer) editRun(s *readingViewport, root mygo.Element, i int, run *Run
 		text.doc.SetText(richtext.NewText(run.Text))
 		text.saved = run.Text
 	}
-	input := richtext.EditorBase(r.c, text.doc, richtext.EditorOptions{
+	if style.align != 0 {
+		text.doc.SetAlign(style.align)
+	}
+	if focus {
+		end := utf8.RuneCountInString(run.Text)
+		text.doc.SetSelection(end, end)
+	}
+	opts := richtext.EditorOptions{
 		Label: "编辑文字", NoMarkdown: true, NoScrollbar: true,
 		Font:  mygo.Font{Size: style.size, Weight: style.weight, LineHeight: style.height / style.size},
 		Theme: &richtext.Theme{Text: r.ink, Caret: r.ink, Selection: theme.Color(r.t.Colors.Selection)},
-	}).FillWidth().MinWidth(0).ObserveInput(s.input)
+	}
+	if r.editCell && r.editTable != nil {
+		table := r.editTable
+		opts.OnKey = func(key mygo.Key, mods mygo.Modifiers) bool {
+			if key == mygo.KeyTab {
+				table.stepCell(mods&mygo.Shift == 0)
+				return true
+			}
+			return false
+		}
+	}
+	input := richtext.EditorBase(r.c, text.doc, opts).FillWidth().MinWidth(0).FocusRing(false).ObserveInput(s.input)
 	height, measured := text.doc.ContentHeight()
 	input.Height(max(style.height, height))
 	if !measured {

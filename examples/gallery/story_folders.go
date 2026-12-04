@@ -28,13 +28,13 @@ func (g *gallery) folderHome(c *mygo.Context) {
 		folder.Collection(c.Key("工作区文件"), folder.CollectionProps{
 			Library: &s.library, FolderID: id, List: s.list, Order: s.order, OnPlace: s.library.Place,
 			OnOpenFolder: func(id string) { openItem(folder.Item{ID: id, IsFolder: true}) }, OnOpenDocument: func(id string) { openItem(folder.Item{ID: id}) },
-			Actions: folder.CardActions{NewDocument: s.newDocument, Menu: func(item folder.Item) []folder.MenuAction { return s.itemMenu(id, item, openItem) }},
+			Actions: folder.CardActions{NewDocument: func(parent string) { s.newDocument(parent, false) }, Menu: func(item folder.Item) []folder.MenuAction { return g.itemMenu(id, item, openItem) }},
 		})
 		if len(s.library.Items(id)) == 0 {
 			mygo.Column(c).FillWidth().PaddingY(32).AlignItems(mygo.Center).Gap(12).Children(func() {
 				mygo.Text(c, "这个文件夹还是空的").FontSize(14).TextColor(theme.Color(theme.Current(c).Colors.MutedForeground))
 				if quiet.Button(c, "新建文档", quiet.ButtonProps{Icon: "plus", Variant: quiet.ButtonOutline, Size: quiet.SizeSM}).Clicked() {
-					s.newDocument(id)
+					s.newDocument(id, false)
 				}
 			})
 		}
@@ -44,17 +44,19 @@ func (g *gallery) folderHome(c *mygo.Context) {
 type folderWorkspace struct {
 	library folder.Library
 	storyID map[string]string
-	list    bool
-	order   folder.Order
-	draft   folderDraft
-	nextID  int
+	// markdown marks the documents made or imported as Markdown files.
+	markdown map[string]bool
+	list     bool
+	order    folder.Order
+	draft    folderDraft
+	nextID   int
 }
 
 type folderDraft struct {
-	open, rename bool
-	item         folder.Item
-	parent       string
-	title, body  string
+	open, markdown bool
+	item           folder.Item
+	parent         string
+	title, body    string
 }
 
 func (s *folderWorkspace) viewMenu(menu *mygo.Menu) {
@@ -74,35 +76,39 @@ func (s *folderWorkspace) folderTitle(id string) string {
 }
 
 func (g *gallery) openItem(s *folderWorkspace, item folder.Item, now time.Time) {
+	g.openItemAt(s, item, now, rowOf(item))
+}
+
+// openItemAt opens a library item from the sidebar row that names it. A
+// document without a story opens in the editing dialog over its folder.
+func (g *gallery) openItemAt(s *folderWorkspace, item folder.Item, now time.Time, row string) {
 	if item.ID != "" {
 		s.order.HoldVisit(item, s.library.Visit(item, now))
 	}
 	if item.IsFolder {
-		g.openFolder(item.ID)
+		g.navigate(galleryRoute{pageID: homeID, folderID: item.ID, row: row})
 		return
 	}
 	if doc := s.library.LookupDocument(item.ID); doc != nil {
 		if story := s.storyID[item.ID]; story != "" {
-			g.open(story)
+			g.navigate(galleryRoute{pageID: story, folderID: doc.FolderID, row: row})
 			return
 		}
-		g.openFolder(g.route().folderID)
+		g.navigate(galleryRoute{pageID: homeID, folderID: doc.FolderID, row: row})
 		s.draft = folderDraft{open: true, item: item, title: doc.Title, body: strings.Join(doc.Lines, "\n")}
 	}
 }
 
-func (s *folderWorkspace) newDocument(parent string) {
-	s.draft = folderDraft{open: true, parent: parent}
+func (s *folderWorkspace) newDocument(parent string, markdown bool) {
+	s.draft = folderDraft{open: true, parent: parent, markdown: markdown}
 }
 
-func (s *folderWorkspace) itemMenu(folderID string, item folder.Item, open func(folder.Item)) []folder.MenuAction {
-	items := []folder.MenuAction{{Label: "打开", Run: func() { open(item) }}, {Label: "重命名", Run: func() {
-		title := s.folderTitle(item.ID)
-		if !item.IsFolder {
-			title = s.library.LookupDocument(item.ID).Title
-		}
-		s.draft = folderDraft{open: true, rename: true, item: item, title: title}
-	}}}
+func (g *gallery) itemMenu(folderID string, item folder.Item, open func(folder.Item)) []folder.MenuAction {
+	s := &g.library
+	items := []folder.MenuAction{
+		{Label: "打开", Run: func() { open(item) }},
+		{Label: "重命名", Run: func() { g.startRename(rowOf(item), item) }},
+	}
 	if folderID != "" {
 		_, parent := s.library.LookupFolder(folderID)
 		items = append(items, folder.MenuAction{Label: "移到“" + s.folderTitle(parent) + "”", Run: func() { s.library.Place(item, parent, folder.Item{}) }})
@@ -116,21 +122,20 @@ func (s *folderWorkspace) editDialog(c *mygo.Context, openFolder func(string)) {
 		return
 	}
 	heading := "新建文档"
-	if d.rename {
-		heading = "重命名"
-	} else if d.item.ID != "" {
+	if d.markdown {
+		heading = "新建 Markdown"
+	}
+	if d.item.ID != "" {
 		heading = "编辑文档"
 	}
 	quiet.Dialog(c, &d.open, heading, quiet.DialogProps{
 		Body: func() {
 			quiet.Field(c, &d.title, quiet.FieldProps{AriaLabel: "标题", Placeholder: "标题"})
-			if !d.rename {
-				if note := s.library.LookupDocument(d.item.ID); note != nil && note.Image != nil {
-					w, h := note.Image.Size()
-					mygo.Image(c, note.Image).FillWidth().AspectRatio(float32(w) / float32(h)).MaxHeight(180).Fit(mygo.Contain).Label(note.Title)
-				}
-				quiet.Textarea(c, &d.body, quiet.FieldProps{AriaLabel: "正文", Placeholder: "正文"})
+			if note := s.library.LookupDocument(d.item.ID); note != nil && note.Image != nil {
+				w, h := note.Image.Size()
+				mygo.Image(c, note.Image).FillWidth().AspectRatio(float32(w) / float32(h)).MaxHeight(180).Fit(mygo.Contain).Label(note.Title)
 			}
+			quiet.Textarea(c, &d.body, quiet.FieldProps{AriaLabel: "正文", Placeholder: "正文"})
 		},
 		Footer: func() {
 			if quiet.Button(c, "取消", quiet.ButtonProps{Variant: quiet.ButtonGhost}).Clicked() {
@@ -147,26 +152,21 @@ func (s *folderWorkspace) saveDraft(now time.Time, openFolder func(string)) {
 	d := s.draft
 	s.draft.open = false
 	title := strings.TrimSpace(d.title)
-	if d.item.IsFolder {
-		s.library.RenameFolder(d.item.ID, title, now)
-		return
-	}
 	lines := strings.Split(d.body, "\n")
 	if doc := s.library.LookupDocument(d.item.ID); doc != nil {
-		doc.Title, doc.Modified = title, now
-		if !d.rename {
-			doc.Lines = lines
-		}
+		doc.Title, doc.Modified, doc.Lines = title, now, lines
 		return
 	}
 	s.nextID++
-	if s.library.AddDocument(folder.Document{ID: fmt.Sprintf("note-%d", s.nextID), FolderID: d.parent, Title: title, Lines: lines, Created: now, Modified: now}) {
+	id := fmt.Sprintf("note-%d", s.nextID)
+	if s.library.AddDocument(folder.Document{ID: id, FolderID: d.parent, Title: title, Lines: lines, Created: now, Modified: now}) {
+		s.markdown[id] = d.markdown
 		openFolder(d.parent)
 	}
 }
 
 func newFolderHome(guide, trip *board.State) folderWorkspace {
-	s := folderWorkspace{storyID: map[string]string{}}
+	s := folderWorkspace{storyID: map[string]string{}, markdown: map[string]bool{}}
 	stamp := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	addFolder := func(id, title, parent string, daysAgo int) {
 		s.library.AddFolder(folder.Folder{ID: id, Title: title}, parent, stamp.AddDate(0, 0, -daysAgo))
