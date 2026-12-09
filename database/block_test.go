@@ -347,14 +347,30 @@ func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
 		t.Fatalf("Escape while gutter checkbox focused did not clear selection: %v", ftt.Texts())
 	}
 
-	// Grouped view Cmd+A excludes group headers and add-row.
+	// Grouped view Shift+Down and Cmd+A exclude group headers and add-row.
 	grouped := week()
 	grouped.Views = []View{{Name: "分组", Group: "状态"}}
 	gtt := openTable(grouped, Props{Standalone: true})
 	clickCell(t, gtt, "人月神话")
+	gtt.Key(mygo.Shift, mygo.KeyDown)
+	gtt.Frame()
+	if !gtt.HasText("已选 2 条记录") {
+		t.Fatalf("grouped Shift+Down across header = %v, want 已选 2 条记录", gtt.Texts())
+	}
 	gtt.Key(mygo.Cmd, mygo.KeyA)
 	gtt.Frame()
 	if !gtt.HasText("已选 3 条记录") {
 		t.Fatalf("grouped Cmd+A footer = %v, want 已选 3 条记录", gtt.Texts())
 	}
+
+	// Keys bubbling from an active cell text editor do not mutate table selection.
+	clickCell(t, ftt, "人月神话")
+	press(ftt, mygo.KeyF2)
+	ftt.Key(mygo.Shift, mygo.KeyDown)
+	ftt.Key(0, mygo.KeyDown)
+	ftt.Frame()
+	if containingCell(t, ftt, "深度工作").Selected || !containingCell(t, ftt, "人月神话").Selected {
+		t.Fatalf("bubbled editor keys mutated table selection")
+	}
+	press(ftt, mygo.KeyEscape)
 }

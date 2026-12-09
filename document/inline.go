@@ -239,7 +239,11 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 					runStyle := st
 					runStyle.weight = weight
 					var input mygo.Element
-					if reader != nil {
+					// Use TextAreaBase for table cells even inside a reading Viewport:
+					// cells edit plain single runs and need composed OnPointer for
+					// drag-out multi-cell selection (upstream richtext.Editor attaches
+					// pointer capture on inner paragraph rows).
+					if reader != nil && r.editCell == nil {
 						input = r.editRun(reader, idx, &runs[idx], runStyle, wantFocus, state.rev, k.ink, k.sel)
 						if wantFocus {
 							state.focus = false
@@ -252,6 +256,9 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 						ta := mygo.TextAreaBase(textSig).Lines(1, 32).OnChange(func() {
 							runs[idx].Text = textSig.Peek()
 							state.rev.Set(state.rev.Peek() + 1)
+							if reader != nil {
+								reader.committed()
+							}
 						})
 						if r.editCell != nil && r.editTable != nil {
 							table := r.editTable
@@ -278,10 +285,18 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 						if r.editDrag != nil {
 							input.OnPointer(r.editDrag)
 						}
+						if reader != nil {
+							input.ObserveInput(reader.input)
+							reader.trackElement(input, runStyle.height, wantFocus)
+						}
 						if wantFocus {
 							end := utf8.RuneCountInString(runs[idx].Text)
 							ta.SetTextSelection(end, end)
-							ta.AutoFocus()
+							if reader != nil {
+								ta.AutoFocus(mygo.FocusOptions{PreventScroll: true})
+							} else {
+								ta.AutoFocus()
+							}
 							state.focus = false
 							r.editFocus.claim()
 						}

@@ -245,9 +245,6 @@ func (r renderer) editRun(s *readingViewport, i int, run *Run, st textStyle, foc
 		}
 		s.input(e)
 	})
-	if r.editDrag != nil {
-		input.OnPointer(r.editDrag)
-	}
 	fitLoop = mygo.OnFrame(func(_ mygo.Frame) bool {
 		if !input.Valid() {
 			return false
@@ -313,6 +310,40 @@ func (r renderer) editRun(s *readingViewport, i int, run *Run, st textStyle, foc
 	return input
 }
 
+func (s *readingViewport) trackElement(el mygo.Element, minH float32, focus bool) {
+	if focus {
+		s.activeDoc = nil
+		s.activeEl = el
+		s.activeMinH = minH
+		s.activeSyncH = nil
+		s.focused = true
+	}
+	el.OnFocus(func(in bool) {
+		if in {
+			s.activeDoc = nil
+			s.activeEl = el
+			s.activeMinH = minH
+			s.activeSyncH = nil
+			s.focused = true
+		} else if s.activeEl == el {
+			s.activeDoc = nil
+			s.activeEl = mygo.Element{}
+			s.activeSyncH = nil
+			s.focused = false
+			s.stop()
+		}
+	})
+	mygo.OnCleanup(func() {
+		if s.activeEl == el {
+			s.activeDoc = nil
+			s.activeEl = mygo.Element{}
+			s.activeSyncH = nil
+			s.focused = false
+			s.stop()
+		}
+	})
+}
+
 func (s *readingViewport) committed() {
 	s.composing = false
 	s.startReveal()
@@ -327,31 +358,41 @@ func (s *readingViewport) step() bool {
 		s.stop()
 		return false
 	}
-	if s.activeDoc == nil || !s.activeEl.Valid() || !s.activeEl.Focused() {
+	if !s.activeEl.Valid() || !s.activeEl.Focused() {
 		s.stop()
 		return false
-	}
-	start, end := s.activeDoc.Selection()
-	if start != end || s.composing {
-		s.stop()
-		return false
-	}
-	if s.activeSyncH != nil {
-		s.activeSyncH()
 	}
 	view := s.view.Bounds()
 	s.bounds = view
-	height, measured := s.activeDoc.ContentHeight()
-	line, ok := s.activeDoc.CaretRect()
 	field := s.activeEl.Bounds()
-	layoutReady := measured && ok && math.Abs(float64(field.H-max(s.activeMinH, height))) < .5
-	if !layoutReady || line.H <= 0 {
-		if s.layoutTries < 5 {
-			s.layoutTries++
-			return true
+	var line mygo.Rect
+	if s.activeDoc != nil {
+		start, end := s.activeDoc.Selection()
+		if start != end || s.composing {
+			s.stop()
+			return false
 		}
-		s.stop()
-		return false
+		if s.activeSyncH != nil {
+			s.activeSyncH()
+		}
+		height, measured := s.activeDoc.ContentHeight()
+		l, ok := s.activeDoc.CaretRect()
+		layoutReady := measured && ok && math.Abs(float64(field.H-max(s.activeMinH, height))) < .5
+		if !layoutReady || l.H <= 0 {
+			if s.layoutTries < 5 {
+				s.layoutTries++
+				return true
+			}
+			s.stop()
+			return false
+		}
+		line = l
+	} else {
+		if s.composing || field.H <= 0 {
+			s.stop()
+			return false
+		}
+		line = mygo.Rect{H: field.H}
 	}
 	line.Y += field.Y
 	if line.H > view.H-80 {
