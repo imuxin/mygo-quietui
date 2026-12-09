@@ -20,7 +20,7 @@ func TestGalleryDatabaseEditAcrossHistory(t *testing.T) {
 			w := openGalleryWindow(1000, 760)
 			w.click(t, "数据库", "本周阅读")
 			b := w.visible(t, mygo.RoleText, "人月神话").Bounds
-			w.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+			w.ClickAt(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 			if tc.detail {
 				w.Key(0, mygo.KeySpace)
 				w.click(t, "编辑详情 书名")

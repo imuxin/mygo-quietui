@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -14,12 +15,14 @@ import (
 )
 
 func studyTester(p *Playback, lib *Library, colors *token.Theme) *mygo.Tester {
-	return mygo.NewTesterWith(func(c *mygo.Context) {
-		theme.Apply(c, colors)
-		mygo.Column(c).Absolute().Left(24).Top(32).Width(424).Children(func() {
-			MotionStudy(c, CollectionProps{Library: lib}, p)
+	tt := mygo.NewTesterWith(func() {
+		theme.Apply(colors)
+		mygo.Column().Style(s.Position(s.Absolute), s.Left(24), s.Top(32), s.Width(424)).Children(func() {
+			MotionStudy(CollectionProps{Library: lib}, p)
 		})
 	}, 472, 306, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	tt.Frame()
+	return tt
 }
 
 // These measurements use the rendered native material over black. The
@@ -29,8 +32,8 @@ func TestGlassOpticsAndTexture(t *testing.T) {
 	m := materialOf(preset.Light())
 	const x, y, w, h = 21, 17, 200, 240
 	r := mygo.Rect{X: x, Y: y, W: w, H: h}
-	img := mygo.Render(func(c *mygo.Context) {
-		mygo.Box(c).Fill().Background(mygo.RGB(0, 0, 0)).Draw(func(p *mygo.Painter, _ mygo.Rect) { drawGlass(p, r, pose{yl: .49 * h, yr: .54 * h}, m) })
+	img := mygo.Render(func() {
+		mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).Draw(func(p *mygo.Painter, _ mygo.Rect) { drawGlass(p, r, pose{yl: .49 * h, yr: .54 * h}, m) })
 	}, 250, 290, 1)
 	for _, py := range []int{139, 148, 159, 171, 185, 207, 232, 248} {
 		top := float64(y) + .49*h
@@ -45,8 +48,8 @@ func TestGlassOpticsAndTexture(t *testing.T) {
 	}
 	// The rear plate's tab and shadow are visible outside the material.
 	folder := newMotion()
-	imageOfFolder := mygo.Render(func(c *mygo.Context) {
-		mygo.Box(c).Fill().Background(mygo.RGB(255, 255, 255)).Draw(func(p *mygo.Painter, _ mygo.Rect) { drawFolder(p, r, &folder, nil, m) })
+	imageOfFolder := mygo.Render(func() {
+		mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Draw(func(p *mygo.Painter, _ mygo.Rect) { drawFolder(p, r, &folder, nil, m) })
 	}, 250, 290, 1)
 	if plate, air := imageOfFolder.RGBAAt(x+28, y+4), imageOfFolder.RGBAAt(x+144, y+4); plate.R < 223 || plate.R > 233 || air.R != 255 {
 		t.Fatalf("back tab: plate=%v air=%v", plate, air)
@@ -55,8 +58,8 @@ func TestGlassOpticsAndTexture(t *testing.T) {
 		t.Fatalf("no cast shadow below folder: %v", shade)
 	}
 	// First seeded line ends at pad + 84.3144; the next at pad + 62.06448.
-	sheet := mygo.Render(func(c *mygo.Context) {
-		mygo.Box(c).Fill().Draw(func(p *mygo.Painter, _ mygo.Rect) {
+	sheet := mygo.Render(func() {
+		mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *mygo.Painter, _ mygo.Rect) {
 			drawPaper(p, sheetIn(mygo.Rect{X: 15, Y: 17, W: miniW, H: miniH}), "loose-draft", true, false, m)
 		})
 	}, 150, 165, 1)
@@ -91,7 +94,7 @@ func TestSteppedEdgePixelsAcrossMotion(t *testing.T) {
 			at := frame.motion[9] + frame.motion[10+side]
 			if frame.flight == 1 || frame.flight == 2 {
 				r := mygo.Rect{X: frame.rect[0] - 2, Y: frame.rect[1] - 2, W: frame.rect[2] + 4, H: frame.rect[3] + 4}
-				if r.Contains(float32(x), at) {
+				if r.Contains(mygo.Point{X: float32(x), Y: at}) {
 					continue
 				}
 			}

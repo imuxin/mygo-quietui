@@ -3,22 +3,40 @@ package theme
 import (
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
 
 // Surface sets the original element's fill material and uniform corner radius.
 // Borders, draw callbacks, children, and pointer/keyboard targets retain their
-// native ordering. Children can overflow the face. Call Clip explicitly on a
-// container whose children should be cropped. A later Material replaces this fill.
-func Surface(e mygo.Element, fill mygo.Color, radius float32) mygo.Element {
-	return e.Radius(max(0, radius)).Material(continuousFill(fill))
+// native ordering. Children can overflow the face. Call Overflow(Clip) explicitly
+// on a container whose children should be cropped. A later Material replaces this fill.
+func Surface(e mygo.Element, fill s.Color, radius float32) mygo.Element {
+	return e.Style(s.Radius(max(0, radius))).Material(continuousFill(fill))
 }
 
-type continuousFill mygo.Color
+// SurfaceFunc sets a reactive continuous-corner fill material whose fill color
+// and corner radius follow signals and theme changes without replacing e.
+func SurfaceFunc(e mygo.Element, fill func() s.Color, radius func() float32) mygo.Element {
+	e.Style(s.Radius(func() float32 { return max(0, radius()) }))
+	return e.MaterialFunc(func() mygo.Material {
+		return continuousFill(fill())
+	})
+}
+
+// ContinuousFill returns a continuous-corner fill material for use with Element.MaterialFunc.
+func ContinuousFill(fill s.Color) mygo.Material {
+	return continuousFill(fill)
+}
+
+type continuousFill s.Color
 
 func (f continuousFill) PaintMaterial(p *mygo.Painter, r mygo.Rect, radii [4]float32) {
-	color := mygo.Color(f)
+	paintContinuousFill(p, r, radii, s.Color(f))
+}
+
+func paintContinuousFill(p *mygo.Painter, r mygo.Rect, radii [4]float32, color s.Color) {
 	if color.A == 0 || r.W <= 0 || r.H <= 0 {
 		return
 	}

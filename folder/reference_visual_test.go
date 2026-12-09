@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -45,15 +46,16 @@ func TestQuietRenderedFolderMaterials(t *testing.T) {
 				{ID: "page-c", FolderID: "box", Title: "C", Image: photo},
 				{ID: "loose-draft", Title: "Loose", Image: photo},
 			}}
-			tt := mygo.NewTesterWith(func(c *mygo.Context) {
-				theme.Apply(c, palette)
-				mygo.Box(c).Fill().Background(theme.Color(palette.Colors.Background)).Children(func() {
-					mygo.Column(c).Absolute().Left(32).Top(32).Width(424).Children(func() {
-						Collection(c, CollectionProps{Library: &lib, OnMove: lib.Move})
+			tt := mygo.NewTesterWith(func() {
+				theme.Apply(palette)
+				mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Color(palette.Colors.Background))).Children(func() {
+					mygo.Column().Style(s.Position(s.Absolute), s.Left(32), s.Top(32), s.Width(424)).Children(func() {
+						Collection(CollectionProps{Library: &lib, OnMove: lib.Move})
 					})
 				})
 			}, 490, 320, mygo.TesterOptions{Now: time.Unix(1, 0)})
 			tt.SetScale(2)
+			tt.Frame()
 			box := boxFor(t, tt, "Box")
 			if box != (mygo.Rect{X: 32, Y: 32, W: 200, H: 240}) {
 				t.Fatalf("capture geometry requires a 200 × 240 card at (32,32), got %v", box)
@@ -63,16 +65,16 @@ func TestQuietRenderedFolderMaterials(t *testing.T) {
 				draw.Draw(ref, area, atlas, image.Pt(col*area.Dx(), row*area.Dy()), draw.Src)
 				switch state {
 				case "hover":
-					tt.Move(box.X+104, box.Y+156)
+					tt.MoveTo(mygo.Point{X: box.X + 104, Y: box.Y + 156})
 					tt.Advance(time.Second)
 				case "held":
 					doc := boxFor(t, tt, "Loose")
-					tt.Press(doc.X+62, doc.Y+161)
-					tt.Move(doc.X+68, doc.Y+167)
-					tt.Move(box.X+108, box.Y+120)
+					tt.Press(mygo.Point{X: doc.X + 62, Y: doc.Y + 161}, 0)
+					tt.MoveTo(mygo.Point{X: doc.X + 68, Y: doc.Y + 167})
+					tt.MoveTo(mygo.Point{X: box.X + 108, Y: box.Y + 120})
 					tt.Advance(time.Second)
 				case "arrival":
-					tt.Release(box.X+108, box.Y+120)
+					tt.Release(mygo.Point{X: box.X + 108, Y: box.Y + 120})
 					if len(lib.Contents("box")) != 4 {
 						t.Fatal("the document did not enter the reference folder")
 					}
@@ -87,7 +89,6 @@ func TestQuietRenderedFolderMaterials(t *testing.T) {
 						t.Fatalf("reference does not show an arriving sheet, chart x=%d", x)
 					}
 					for i := 0; i < 32 && abs(float32(chartLeft(got)-x)) > 1; i++ {
-						tt.Advance(time.Second / 120)
 						tt.Frame()
 						got = referenceCardPixels(tt.Image(), box, area)
 					}

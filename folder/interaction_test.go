@@ -4,18 +4,21 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
+	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/token/preset"
 )
 
 func mounted(t *testing.T, props CollectionProps) (*mygo.Tester, *deskView) {
 	t.Helper()
 	var state *deskView
-	tt := mygo.NewTesterWith(func(c *mygo.Context) {
-		mygo.Column(c).Absolute().Left(26).Top(32).Width(424).Children(func() {
-			el := Collection(c, props)
-			state = mygo.Local(el, props.FolderID, func() deskView { return deskView{} })
+	tt := mygo.NewTesterWith(func() {
+		mygo.Column().Style(s.Position(s.Absolute), s.Left(26), s.Top(32), s.Width(424)).Children(func() {
+			_, state = mountCollection(props)
 		})
 	}, 490, 330, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	tt.Frame()
 	return tt, state
 }
 
@@ -40,12 +43,12 @@ func TestPointerPickupReentryAndArrival(t *testing.T) {
 		t.Fatalf("click: %v, %d opens", err, opened)
 	}
 	grab := pointOn(doc, .21, .73)
-	tt.Press(grab.X, grab.Y)
-	tt.Move(grab.X-4, grab.Y)
+	tt.Press(grab, 0)
+	tt.MoveTo(mygo.Point{X: grab.X - 4, Y: grab.Y})
 	if v.held == nil || v.held.started {
 		t.Fatal("a 4 DIP move started dragging")
 	}
-	tt.Move(grab.X-6, grab.Y)
+	tt.MoveTo(mygo.Point{X: grab.X - 6, Y: grab.Y})
 	tt.Advance(650 * time.Millisecond)
 	d := v.held
 	if d == nil || !d.started || abs(d.grab.X-.21) > .001 || abs(d.grab.Y-.73) > .001 {
@@ -56,19 +59,19 @@ func TestPointerPickupReentryAndArrival(t *testing.T) {
 		t.Fatalf("paper deviates from grab at rest: %+v", ghost)
 	}
 	dest := pointOn(folder, .45, .51)
-	tt.Move(dest.X, dest.Y)
+	tt.MoveTo(dest)
 	tt.Advance(80 * time.Millisecond)
 	fx := v.folder("files")
 	if v.held.over.id != "files" || fx.mouth.p <= .18 || fx.dip.p == 0 {
 		t.Fatalf("folder has no mouth/entry response: %+v", fx)
 	}
 	before := fx.mouth.p
-	tt.Move(doc.X+12, doc.Y+80)
+	tt.MoveTo(mygo.Point{X: doc.X + 12, Y: doc.Y + 80})
 	tt.Advance(130 * time.Millisecond)
 	if v.held.over.id != "" || fx.mouth.p >= before {
 		t.Fatal("crossing a document failed to reverse the mouth")
 	}
-	tt.Move(dest.X, dest.Y)
+	tt.MoveTo(dest)
 	tt.Advance(200 * time.Millisecond)
 	ghost = v.held.rect.rect()
 	expectX := dest.X - folder.X - d.grab.X*miniW
@@ -76,12 +79,15 @@ func TestPointerPickupReentryAndArrival(t *testing.T) {
 	if abs(d.rect.target[0]-expectX) > .001 {
 		t.Fatalf("mouth attraction = %v, want %v", d.rect.target[0], expectX)
 	}
-	tt.Release(dest.X, dest.Y)
+	tt.Release(dest)
 	if moved != 1 || opened != 1 || v.held != nil || fx.front != "loose-draft" || fx.arrival == nil || len(library.Contents("files")) != 4 || len(library.Contents("")) != 0 {
 		t.Fatalf("drop: moved=%d opened=%d held=%+v folder=%+v members=%v", moved, opened, v.held, fx, library.Contents("files"))
 	}
-	if got := fx.arrival.rect(); abs(got.X-ghost.X) > .001 || abs(got.Y-ghost.Y) > .001 {
-		t.Fatalf("handoff jumped: ghost=%+v arrival=%+v", ghost, got)
+	want := springAt(ghost)
+	want.aim(fx.paper(0, folder.W, folder.H).bounds())
+	want.step(.016)
+	if got := fx.arrival.rect(); abs(got.X-want.rect().X) > .001 || abs(got.Y-want.rect().Y) > .001 {
+		t.Fatalf("handoff jumped: ghost=%+v arrival=%+v want=%+v", ghost, got, want.rect())
 	}
 	if _, ok := tt.Find("新的一页"); ok {
 		t.Fatal("origin still on desk after membership changed")
@@ -100,8 +106,8 @@ func TestPointerMissCancelAndRejectedCommit(t *testing.T) {
 			tt, v := mounted(t, CollectionProps{Library: &library, CanMove: func(string, string) bool { return scenario != "filtered" }, OnMove: func(string, string) bool { moved++; return false }, OnOpenDocument: func(string) { opened++ }})
 			folder, doc := boxFor(t, tt, "春日手记"), boxFor(t, tt, "新的一页")
 			from, to := pointOn(doc, .64, .32), pointOn(folder, .55, .52)
-			tt.Press(from.X, from.Y)
-			tt.Move(to.X, to.Y)
+			tt.Press(from, 0)
+			tt.MoveTo(to)
 			tt.Advance(200 * time.Millisecond)
 			if scenario == "filtered" && v.held.over.id != "" {
 				t.Fatal("filtered folder opened")
@@ -111,11 +117,11 @@ func TestPointerMissCancelAndRejectedCommit(t *testing.T) {
 				tt.CancelPress()
 			case "escape":
 				tt.Key(0, mygo.KeyEscape)
-				tt.Release(from.X, from.Y)
+				tt.Release(from)
 			case "miss":
-				tt.Release(from.X, from.Y)
+				tt.Release(from)
 			default:
-				tt.Release(to.X, to.Y)
+				tt.Release(to)
 			}
 			if v.held == nil || !v.held.returning || v.held.over.id != "" {
 				t.Fatalf("no spring home: %+v", v.held)
@@ -174,8 +180,8 @@ func TestStandaloneFolderItemCount(t *testing.T) {
 		{"only empty subfolders", nil, new(2), "2 项"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tt := mygo.NewTester(func(c *mygo.Context) {
-				FolderCard(c, FolderProps{Folder: Folder{ID: "s", Title: "Shelf"}, Documents: tc.documents, ItemCount: tc.itemCount})
+			tt := mygo.NewTester(func() {
+				FolderCard(FolderProps{Folder: Folder{ID: "s", Title: "Shelf"}, Documents: tc.documents, ItemCount: tc.itemCount})
 			}, 240, 260)
 			boxFor(t, tt, tc.caption)
 			if a, ok := tt.AccessByRole(mygo.RoleButton, "Shelf"); !ok || a.Description != "文件夹，"+tc.caption {
@@ -187,23 +193,92 @@ func TestStandaloneFolderItemCount(t *testing.T) {
 
 func TestLayoutResizeAndNilProps(t *testing.T) {
 	lib := testLibrary()
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).FillWidth().Padding(12).Children(func() { Collection(c, CollectionProps{Library: &lib}) })
+	tt := mygo.NewTester(func() {
+		mygo.Column().Style(s.Width(s.Fill), s.Padding(12)).Children(func() { Collection(CollectionProps{Library: &lib}) })
 	}, 480, 650)
+	tt.Frame()
 	a, b := boxFor(t, tt, "春日手记"), boxFor(t, tt, "新的一页")
 	if b.Y != a.Y || b.X <= a.X {
 		t.Fatalf("wide shelf placements: %+v %+v", a, b)
 	}
-	tt.SetSize(320, 800)
+	tt.Resize(320, 800)
+	tt.Frame()
 	a, b = boxFor(t, tt, "春日手记"), boxFor(t, tt, "新的一页")
 	if b.Y <= a.Y || b.X != a.X || abs(a.W-296) > .01 {
 		t.Fatalf("narrow shelf placements: %+v %+v", a, b)
 	}
-	if FolderCard(nil, FolderProps{}).Valid() || DocumentCard(nil, DocumentProps{}).Valid() || Collection(nil, CollectionProps{}).Valid() || MotionStudy(nil, CollectionProps{}, nil).Valid() {
-		t.Fatal("nil context produced a mounted card")
+	emptyTT := mygo.NewTester(func() {
+		mygo.Column().Children(func() {
+			Collection(CollectionProps{})
+			MotionStudy(CollectionProps{}, nil)
+		})
+	}, 320, 240)
+	if len(emptyTT.Texts()) != 0 {
+		t.Fatalf("nil library rendered text: %v", emptyTT.Texts())
 	}
 	var empty *Library
 	if empty.Move("d", "f") || empty.Contents("") != nil || lib.Move("loose-draft", "missing") || lib.Move("page-a", "files") {
 		t.Fatal("invalid membership change")
+	}
+}
+
+func TestPlaybackReplayStandaloneCardsAndReactiveHygiene(t *testing.T) {
+	lib := testLibrary()
+	var player Playback
+	var openedFolder, openedDoc string
+	var order Order
+	tt := mygo.NewTesterWith(func() {
+		theme.Apply(preset.Light())
+		mygo.Column().Style(s.Width(440), s.Gap(12)).Children(func() {
+			page := mygo.Column().Style(s.Width(s.Fill))
+			order.TrackPage(page)
+			page.Children(func() {
+				MotionStudy(CollectionProps{Library: &lib}, &player)
+				mygo.Row().Style(s.Gap(12)).Children(func() {
+					theme.Scoped(preset.Dark()).Children(func() {
+						FolderCard(FolderProps{
+							Folder:    Folder{ID: "standalone-f", Title: "Standalone Folder"},
+							Documents: lib.Contents("files"),
+							OnOpen:    func(id string) { openedFolder = id },
+						})
+					})
+					DocumentCard(DocumentProps{
+						Document: lib.Documents[3],
+						OnOpen:   func(id string) { openedDoc = id },
+					})
+				})
+			})
+		})
+	}, 480, 720, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	tt.Frame()
+
+	player.Replay(Drop)
+	tt.Advance(2500 * time.Millisecond)
+	seq, frame, playing := player.Frame()
+	if seq != Drop || frame != LastFrame || playing || len(player.Contents("files")) != 4 {
+		t.Fatalf("replay did not finish cleanly: seq=%s frame=%d playing=%v contents=%d", seq, frame, playing, len(player.Contents("files")))
+	}
+	if err := tt.Click("Standalone Folder"); err != nil || openedFolder != "standalone-f" {
+		t.Fatalf("standalone folder click: err=%v opened=%q", err, openedFolder)
+	}
+	if err := tt.Click("新的一页"); err != nil || openedDoc != "loose-draft" {
+		t.Fatalf("standalone document click: err=%v opened=%q", err, openedDoc)
+	}
+	order.SortBy(SortTitle)
+	tt.Frame()
+	if items := order.MenuItems(); len(items) < 8 {
+		t.Fatalf("unexpected sort menu items: %d", len(items))
+	}
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("untracked signal reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) != 0 {
+		t.Errorf("owned signal writes: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) != 0 {
+		t.Errorf("static effects: %v", got)
+	}
+	if got := tt.StoreWrites(); len(got) != 0 {
+		t.Errorf("store writes: %v", got)
 	}
 }

@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"weak"
+
+	mygo "github.com/egoist/mygo/ui"
 )
 
 // Kind uses the type names stored in Quiet's _fields table.
@@ -113,6 +116,12 @@ type Record struct {
 // Number reads a numeric cell for a Go formula, treating an empty cell as zero.
 func (r Record) Number(field string) float64 { n, _ := number(r.Values[field]); return n }
 
+type blockSlot struct {
+	ctx   weak.Pointer[mygo.Context]
+	state *blockState
+	inUse bool
+}
+
 // Table owns the shared schema, records and saved grid configurations. Their
 // slice order is the initial field, manual record, and view order, respectively.
 // The first field is the primary field. OnChange runs after a data mutation.
@@ -123,6 +132,9 @@ type Table struct {
 	Views    []View
 	OnChange func()
 	nextID   int
+	dataRev  *mygo.Signal[int]
+	viewRev  *mygo.Signal[int]
+	blocks   []blockSlot
 }
 
 func (t *Table) field(key string) *Field {
@@ -168,10 +180,84 @@ func (t *Table) prepare() {
 		t.Views = []View{{Name: "全部"}}
 	}
 }
+func (t *Table) dataSig() *mygo.Signal[int] {
+	if t.dataRev == nil {
+		t.dataRev = mygo.NewSignal(0).OwnedWrite()
+	}
+	return t.dataRev
+}
+func (t *Table) viewSig() *mygo.Signal[int] {
+	if t.viewRev == nil {
+		t.viewRev = mygo.NewSignal(0).OwnedWrite()
+	}
+	return t.viewRev
+}
+func (t *Table) dataVersion() int {
+	return t.dataVersionSeen(nil)
+}
+func (t *Table) dataVersionSeen(seen []*Table) int {
+	if t == nil || slices.Contains(seen, t) {
+		return 0
+	}
+	seen = append(seen, t)
+	v := t.dataSig().Get()
+	for i := range t.Fields {
+		if rel := t.Fields[i].Relation; rel != nil && rel != t {
+			v += rel.dataVersionSeen(seen)
+		}
+	}
+	return v
+}
+func (t *Table) viewVersion() int {
+	if t == nil {
+		return 0
+	}
+	return t.viewSig().Get()
+}
+func (t *Table) bumpData() {
+	if t != nil && t.dataRev != nil {
+		t.dataRev.Set(t.dataRev.Peek() + 1)
+	}
+}
+func (t *Table) bumpView() {
+	if t != nil && t.viewRev != nil {
+		t.viewRev.Set(t.viewRev.Peek() + 1)
+	}
+}
 func (t *Table) changed() {
+	t.bumpData()
 	if t.OnChange != nil {
 		t.OnChange()
 	}
+}
+func (t *Table) viewChanged() {
+	t.bumpView()
+}
+func (t *Table) acquireState(ctx *mygo.Context, initialView string) *blockState {
+	t.pruneBlocks()
+	for i := range t.blocks {
+		if !t.blocks[i].inUse && t.blocks[i].ctx.Value() == ctx {
+			t.blocks[i].inUse = true
+			return t.blocks[i].state
+		}
+	}
+	st := newBlockState(t, initialView)
+	t.blocks = append(t.blocks, blockSlot{ctx: weak.Make(ctx), state: st, inUse: true})
+	return st
+}
+func (t *Table) releaseState(ctx *mygo.Context, st *blockState) {
+	for i := range t.blocks {
+		if t.blocks[i].state == st {
+			t.blocks[i].inUse = false
+			break
+		}
+	}
+	t.pruneBlocks()
+}
+func (t *Table) pruneBlocks() {
+	t.blocks = slices.DeleteFunc(t.blocks, func(b blockSlot) bool {
+		return b.ctx.Value() == nil
+	})
 }
 func (t *Table) title(r *Record) string {
 	if r != nil && len(t.Fields) != 0 {

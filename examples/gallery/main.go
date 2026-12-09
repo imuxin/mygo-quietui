@@ -8,6 +8,7 @@ import (
 	"time"
 
 	desktop "github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/folder"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -125,25 +126,78 @@ type gallery struct {
 	sideWidth       float32
 	sideHidden      bool
 	compact         bool
-	compactNav      bool
-	searchOpen      bool
-	query           string
-	match           int
 	pinned          []string
 	renamingRow     string
 	renamingItem    folder.Item
-	newFolder       bool
-	folderName      string
 	folderParent    string
 	moving          *folder.Item
-	moveTo          string
 	deleting        *folder.Item
+
+	routeSig           *mygo.Signal[galleryRoute]
+	lookSig            *mygo.Signal[appearance]
+	craftCodeBlocksSig *mygo.Signal[bool]
+	sideWidthSig       *mygo.Signal[float32]
+	sideHiddenSig      *mygo.Signal[bool]
+	compactNavSig      *mygo.Signal[bool]
+	searchOpenSig      *mygo.Signal[bool]
+	querySig           *mygo.Signal[string]
+	matchSig           *mygo.Signal[int]
+	newFolderSig       *mygo.Signal[bool]
+	folderNameSig      *mygo.Signal[string]
+	movingOpenSig      *mygo.Signal[bool]
+	movingRevSig       *mygo.Signal[uint64]
+	moveToSig          *mygo.Signal[string]
+	deletingOpenSig    *mygo.Signal[bool]
+	deletingRevSig     *mygo.Signal[uint64]
+	treeRevSig         *mygo.Signal[uint64]
+	collectionRevSig   *mygo.Signal[uint64]
+	noticesRevSig      *mygo.Signal[uint64]
 }
 
-func (g *gallery) palette(c *mygo.Context) *token.Theme {
-	switch g.look {
+func (g *gallery) isSearchOpen() bool {
+	return g.searchOpenSig.Peek()
+}
+
+func (g *gallery) bumpTree() {
+	g.treeRevSig.Set(g.treeRevSig.Peek() + 1)
+}
+
+func (g *gallery) bumpCollection() {
+	g.collectionRevSig.Set(g.collectionRevSig.Peek() + 1)
+}
+
+func (g *gallery) bumpLibrary() {
+	g.bumpTree()
+	g.bumpCollection()
+}
+
+func (g *gallery) addNotice(msg string) {
+	g.notices = append(g.notices, msg)
+	g.noticesRevSig.Set(g.noticesRevSig.Peek() + 1)
+}
+
+func (g *gallery) setSideHidden(v bool) {
+	g.sideHidden = v
+	g.sideHiddenSig.Set(v)
+}
+
+func (g *gallery) setSideWidth(w float32) {
+	g.sideWidth = w
+	g.sideWidthSig.Set(w)
+}
+
+func (g *gallery) setCraftCodeBlocks(v bool) {
+	g.craftCodeBlocks = v
+	g.craftCodeBlocksSig.Set(v)
+}
+
+func (g *gallery) paletteFor(c *mygo.Context) *token.Theme {
+	switch g.lookSig.Get() {
 	case lookSystem:
-		return theme.Current(c)
+		if c != nil && c.Theme().Dark {
+			return preset.Dark()
+		}
+		return preset.Light()
 	case lookDark:
 		return preset.Dark()
 	default:
@@ -153,96 +207,142 @@ func (g *gallery) palette(c *mygo.Context) *token.Theme {
 
 func (g *gallery) appearance(which appearance) {
 	g.look = which
+	g.lookSig.Set(which)
 	if g.setNativeLook != nil {
 		g.setNativeLook(which)
 	}
 }
 
-func (g *gallery) view(c *mygo.Context) {
-	t := g.palette(c)
-	theme.Apply(c, t)
+func (g *gallery) view() {
+	c := mygo.Current()
+	// Keep the window tracking system dark/light so explicit light/dark choices
+	// do not discard OS or Tester.SetDark updates while overridden.
+	theme.ApplyThemes(preset.Light(), preset.Dark())
 	c.SetMenuPresentation(mygo.PopoverMenus)
-	width, _ := c.Size()
-	compact := width < sideMin+480
-	g.compact = compact
-	showSide := !g.sideHidden && !compact
-	if c.Shortcut(mygo.Cmd, mygo.KeyK) || c.Shortcut(mygo.Cmd, mygo.KeyJ) {
-		g.startSearch()
-	}
-	if c.Shortcut(mygo.Cmd, mygo.KeyBracketLeft) {
-		g.travel(-1)
-	}
-	if c.Shortcut(mygo.Cmd, mygo.KeyBracketRight) {
-		g.travel(1)
-	}
-	library := &g.library
-	if c.Shortcut(mygo.Cmd, mygo.KeyN) {
-		g.draftDocument(g.route().folderID, false)
-	}
-	for _, notice := range g.notices {
-		c.Toast(notice)
-	}
-	g.notices = nil
-	base := theme.Color(t.Colors.Sidebar)
-	if c.Vibrancy() && !c.Preferences().ReduceTransparency {
-		base = mygo.Transparent
-	}
-	c.Root().Background(base)
-	mygo.Row(c).Fill().AlignItems(mygo.Stretch).Children(func() {
-		if showSide {
-			g.sideWidth = clampSide(g.sideWidth, width)
-			side := mygo.Column(c.Key("navigation")).Width(g.sideWidth).Shrink(0).MinHeight(0)
-			side.Children(func() {
-				g.sideHeader(c)
-				g.navigation(c)
-				g.sideFooter(c)
-			})
-		}
-		pane := mygo.Column(c.Key("page")).Grow(1).MinWidth(0).MinHeight(0).Background(theme.Color(t.Colors.Background))
-		theme.ApplyShadow(pane, t.Shadows.Plane)
-		pane.Children(func() {
-			g.header(c, library, showSide, compact)
-			g.contents(c)
-		})
+
+	winSize := c.Size()
+	vibrancy := c.Vibrancy()
+	isCompact := func() bool { return winSize.Get().Width < sideMin+480 }
+	showSide := func() bool { return !g.sideHiddenSig.Get() && !isCompact() }
+	palette := func() *token.Theme { return g.paletteFor(c) }
+
+	mygo.Effect(func() {
+		g.compact = isCompact()
 	})
-	if compact && g.compactNav {
-		ui.Dialog(c, &g.compactNav, "浏览组件库", ui.DialogProps{Width: 380, Body: func() {
-			g.navigation(c).Height(350).Shrink(1)
-		}})
-		if !g.compactNav {
-			g.renamingRow = ""
+	mygo.Effect(func() {
+		g.noticesRevSig.Get()
+		if len(g.notices) == 0 {
+			return
 		}
-	}
-	if showSide {
-		g.sideResizer(c, width)
-	}
-	g.search(c)
-	g.folderDialog(c, library)
-	g.moveDialog(c)
-	g.deleteDialog(c)
-	library.editDialog(c, g.openFolder)
+		for _, notice := range g.notices {
+			c.Toast(notice)
+		}
+		g.notices = nil
+	})
+	mygo.Watch(g.compactNavSig.Get, func(open, _ bool) {
+		if !open && g.renamingRow != "" {
+			g.renamingRow, g.renamingItem = "", folder.Item{}
+			g.bumpTree()
+		}
+	})
+
+	mygo.Shortcut(mygo.Cmd, mygo.KeyK, g.startSearch)
+	mygo.Shortcut(mygo.Cmd, mygo.KeyJ, g.startSearch)
+	mygo.Shortcut(mygo.Cmd, mygo.KeyBracketLeft, func() { g.travel(-1) })
+	mygo.Shortcut(mygo.Cmd, mygo.KeyBracketRight, func() { g.travel(1) })
+	library := &g.library
+	mygo.Shortcut(mygo.Cmd, mygo.KeyN, func() { g.draftDocument(g.routePeek().folderID, false) })
+
+	c.Root().Style(s.Background(func() s.Color {
+		if vibrancy.Get() && !c.Preferences().ReduceTransparency {
+			return s.Transparent
+		}
+		return theme.Color(palette().Colors.Sidebar)
+	}))
+
+	rootScope := theme.ScopedFunc(palette, func() {
+		mygo.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			mygo.Show(showSide, func() {
+				theme.WithScope(palette, func() {
+					side := mygo.Column().Key("navigation").Style(
+						s.Width(func() s.Length { return s.Px(clampSide(g.sideWidthSig.Get(), winSize.Get().Width)) }),
+						s.NoShrink(true),
+						s.MinHeight(0),
+					)
+					side.Children(func() {
+						g.sideHeader()
+						g.navigation()
+						g.sideFooter()
+					})
+				})
+			})
+			pane := mygo.Column().Key("page").Style(
+				s.Grow(1), s.MinWidth(0), s.MinHeight(0),
+				s.Dynamic(func() s.Attr {
+					t := palette()
+					return s.Of(
+						s.Background(theme.Color(t.Colors.Background)),
+						theme.ShadowAttr(t.Shadows.Plane),
+					)
+				}),
+			)
+			pane.Children(func() {
+				mygo.Dynamic(func() {
+					theme.WithScope(palette, func() {
+						g.header(library, showSide(), isCompact())
+					})
+				})
+				g.contents(palette)
+			})
+		})
+
+		mygo.Show(isCompact, func() {
+			theme.WithScope(palette, func() {
+				ui.Dialog(g.compactNavSig, "浏览组件库", ui.DialogProps{Width: 380, Body: func() {
+					g.navigation().Style(s.Height(350), s.Shrink(1))
+				}})
+			})
+		})
+		mygo.Show(showSide, func() {
+			theme.WithScope(palette, func() {
+				g.sideResizer(winSize)
+			})
+		})
+		g.search()
+		g.folderDialog(library)
+		g.moveDialog()
+		g.deleteDialog()
+		library.editDialog(g.openFolder, g.bumpLibrary)
+	})
+	rootScope.Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Transparent))
 }
 
-func (g *gallery) contents(c *mygo.Context) {
-	row := mygo.Row(c).Grow(1).MinHeight(0).FillWidth().AlignItems(mygo.Stretch)
-	w, _ := c.Size()
-	if g.look == lookPair && w < 820 {
-		row.Column()
-	}
+func (g *gallery) contents(palette func() *token.Theme) {
+	c := mygo.Current()
+	winSize := c.Size()
+	row := mygo.Row().Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch),
+		s.Direction(func() s.Axis {
+			if g.lookSig.Get() == lookPair && winSize.Get().Width < 820 {
+				return s.Vertical
+			}
+			return s.Horizontal
+		}),
+	)
 	row.Children(func() {
-		if g.look == lookPair {
-			g.scene(c, preset.Light(), "浅色")
-			g.scene(c, preset.Dark(), "深色")
-		} else {
-			g.scene(c, theme.Current(c), "")
-		}
+		mygo.Show(func() bool { return g.lookSig.Get() == lookPair }, func() {
+			g.scene(func() *token.Theme { return preset.Light() }, "浅色")
+			g.scene(func() *token.Theme { return preset.Dark() }, "深色")
+		}, func() {
+			g.scene(palette, "")
+		})
 	})
 }
 
 // Each pane starts with its own appearance. Cache the code-block overlay by
 // base theme so system changes and paired panes both use the right palette.
 func (g *gallery) sceneTheme(base *token.Theme) *token.Theme {
-	if g.craftCodeBlocks {
+	if g.craftCodeBlocksSig.Get() {
 		return base
 	}
 	if t := g.feishuThemes[base]; t != nil {
@@ -256,41 +356,71 @@ func (g *gallery) sceneTheme(base *token.Theme) *token.Theme {
 	return t
 }
 
-func (g *gallery) scene(c *mygo.Context, t *token.Theme, label string) {
-	id := g.current()
-	t = g.sceneTheme(t)
-	scope := theme.Scoped(c.Key("pane-"+label), t).Grow(1).Basis(0).MinHeight(0).MinWidth(0).Clip()
+type pageMountKey struct {
+	id       string
+	folderID string
+}
+
+func (g *gallery) pageKey() pageMountKey {
+	r := g.route()
+	if r.pageID == homeID {
+		return pageMountKey{id: r.pageID, folderID: r.folderID}
+	}
+	return pageMountKey{id: r.pageID}
+}
+
+func (g *gallery) scene(baseFn func() *token.Theme, label string) {
+	sceneThemeFn := func() *token.Theme {
+		return g.sceneTheme(baseFn())
+	}
+	var scopeSize mygo.Reader[mygo.Size]
+	scope := theme.ScopedFunc(sceneThemeFn, nil)
+	scope.Key("pane-"+label).Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.MinWidth(0), s.Overflow(s.Clip))
+	scopeSize = scope.Size()
 	scope.Children(func() {
-		if label != "" {
-			mygo.Text(c, label).FontSize(12).Padding(6, 20).TextColor(theme.Color(t.Colors.MutedForeground))
-		}
-		ui.ScrollArea(c.Key("scroll-"+id), nil, func() {
-			switch id {
-			case homeID:
-				g.folderHome(c)
-				return
-			case settingsID:
-				g.settings(c)
-				return
+		theme.WithScope(sceneThemeFn, func() {
+			if label != "" {
+				mygo.Text(label).Style(
+					s.FontSize(12), s.Padding(6, 20),
+					s.TextColor(func() s.Color { return theme.Color(sceneThemeFn().Colors.MutedForeground) }),
+				)
 			}
-			page, ok := g.byID[id]
-			if ok && page.Group == "文档" {
-				page.Draw(c)
-				return
-			}
-			if !ok && g.section(id) == nil {
-				g.folderHome(c)
-				return
-			}
-			body := mygo.Column(c.Key(id)).FillWidth().MinWidth(0).AlignItems(mygo.Stretch).Padding(20, 24, 36).Gap(20)
-			body.Children(func() {
-				mygo.Text(c, g.title(id)).FontSize(26).FontWeight(600).FixedLineHeight(34).Role(mygo.RoleHeading).Level(1)
-				if group := g.section(id); group != nil {
-					g.sectionIndex(c, group)
-					return
-				}
-				page.Draw(c)
+			mygo.DynamicOn(g.pageKey, func(k pageMountKey) {
+				id := k.id
+				theme.WithScope(sceneThemeFn, func() {
+					ui.ScrollArea(nil, func() {
+						switch id {
+						case homeID:
+							g.folderHome(k.folderID, scopeSize)
+							return
+						case settingsID:
+							g.settings()
+							return
+						}
+						page, ok := g.byID[id]
+						if ok && page.Group == "文档" {
+							page.Draw()
+							return
+						}
+						if !ok && g.section(id) == nil {
+							g.folderHome(k.folderID, scopeSize)
+							return
+						}
+						body := mygo.Column().Key(id).Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Stretch), s.Gap(20), s.Padding(20, 24, 36))
+						body.Children(func() {
+							mygo.Text(func() string {
+								g.treeRevSig.Get()
+								return g.title(id)
+							}).Style(s.FontSize(26), s.FontWeight(600), s.FixedLineHeight(34)).Role(mygo.RoleHeading).Level(1)
+							if group := g.section(id); group != nil {
+								g.sectionIndex(group)
+								return
+							}
+							page.Draw()
+						})
+					}, ui.ScrollAreaProps{AriaLabel: "当前页面"}).Key("scroll-"+id).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+				})
 			})
-		}, ui.ScrollAreaProps{AriaLabel: "当前页面"}).FillWidth().Grow(1).MinHeight(0)
+		})
 	})
 }

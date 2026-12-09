@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -19,13 +20,17 @@ func TestLoadingWaitCoverProgressAndHandoff(t *testing.T) {
 	var load LoadingState
 	var clicks int
 	load.Begin(start, false)
-	props := LoadingProps{Read: 3214, Total: 15000}
-	v := mygo.NewTesterWith(func(c *mygo.Context) {
-		mygo.Column(c).Fill().Background(mygo.RGB(120, 16, 70)).Children(func() {
-			if ui.Button(c, "打开文档").Clicked() {
+	props := mygo.NewSignal(LoadingProps{Read: 3214, Total: 15000})
+	var ctx *mygo.Context
+	v := mygo.NewTesterWith(func() {
+		ctx = mygo.Current()
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(120, 16, 70))).Children(func() {
+			ui.Button("打开文档").OnClick(func() {
 				clicks++
-			}
-			LoadingVeil(c, &load, props)
+			})
+			mygo.Dynamic(func() {
+				LoadingVeil(&load, props.Get())
+			})
 		})
 	}, 270, 170, mygo.TesterOptions{Now: start})
 	covered := func() bool { _, ok := v.AccessByRole(mygo.RoleGroup, "文档库载入层"); return ok }
@@ -35,7 +40,7 @@ func TestLoadingWaitCoverProgressAndHandoff(t *testing.T) {
 		if !ok {
 			t.Fatal("underlying document is missing")
 		}
-		v.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		v.ClickAt(mygo.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	}
 	if !covered() || v.HasText("正在载入文档库") || v.Image().RGBAAt(260, 160) != (color.RGBA{255, 255, 255, 255}) {
 		t.Fatal("startup must show only the page-colored cover")
@@ -44,8 +49,8 @@ func TestLoadingWaitCoverProgressAndHandoff(t *testing.T) {
 	if clicks != 0 {
 		t.Fatal("covered page took a pointer click")
 	}
-	v.Advance(299 * time.Millisecond)
-	load.Complete(v.Now())
+	advanceTo(v, ctx, start.Add(299*time.Millisecond))
+	load.Complete(ctx.Now())
 	v.Frame()
 	if covered() || v.HasText("正在载入文档库") {
 		t.Fatal("a quick listing flashed its indicator or faded out")
@@ -55,17 +60,16 @@ func TestLoadingWaitCoverProgressAndHandoff(t *testing.T) {
 		t.Fatal("completed page still occludes the pointer")
 	}
 
-	start = v.Now()
+	start = ctx.Now()
 	load.Begin(start, true)
 	v.Frame()
-	v.Advance(299 * time.Millisecond)
-	clickDoc()
+	advanceTo(v, ctx, start.Add(283*time.Millisecond))
+	clickDoc() // advances 16 ms -> start + 299ms
 	if covered() || clicks != 2 {
 		t.Fatal("adding a folder hid the existing page before the show threshold")
 	}
-	v.Advance(111 * time.Millisecond)
-	v.Frame()
-	p := load.phase(v.Now())
+	advanceTo(v, ctx, start.Add(410*time.Millisecond)) // 300ms threshold + 110ms (halfway of 220ms fade-in)
+	p := load.phase(ctx.Now())
 	if !covered() || p.cover != .5 || p.content != .5 || !v.HasText("正在载入 3,214 / 15,000 篇") {
 		t.Fatalf("halfway into added-folder veil: %+v, texts %q", p, v.Texts())
 	}
@@ -79,44 +83,43 @@ func TestLoadingWaitCoverProgressAndHandoff(t *testing.T) {
 	}
 	// Finishing freezes the partially shown content. The second actual
 	// draw with the result starts the exit, even if commit/layout took 600 ms.
-	load.Complete(v.Now())
+	completeAt := start.Add(410 * time.Millisecond)
+	load.Complete(completeAt)
 	if load.Active() {
 		t.Fatal("results remained busy while fading")
 	}
-	at := v.Now().Add(600 * time.Millisecond)
-	props.Motion.At = at
-	props.Read = 15000
-	v.Frame()
+	at := completeAt.Add(600 * time.Millisecond)
+	setProps := func(read int, sample time.Time) {
+		props.Set(LoadingProps{Read: read, Total: 15000, Motion: MotionOptions{At: sample}})
+		v.Frame()
+	}
+	setProps(15000, at)
 	if !v.HasText("马上就好…") || load.firstFrame != at || !load.fade.IsZero() || load.phase(at) != p {
 		t.Fatalf("first committed frame consumed the fade: %+v, phase %+v", load, load.phase(at))
 	}
 	at = at.Add(17 * time.Millisecond)
-	props.Motion.At = at
-	v.Frame()
+	setProps(15000, at)
 	if load.fade != at || load.phase(at) != p {
 		t.Fatal("the fade must start on the second result frame")
 	}
-	props.Motion.At = at.Add(210 * time.Millisecond)
-	v.Frame()
-	if got := load.phase(props.Motion.At); got.cover != .25 || got.content != .5 || !covered() {
+	setProps(15000, at.Add(210*time.Millisecond))
+	if got := load.phase(at.Add(210 * time.Millisecond)); got.cover != .25 || got.content != .5 || !covered() {
 		t.Fatalf("halfway out: %+v", got)
 	}
-	props.Motion.At = at.Add(420 * time.Millisecond)
-	v.Frame()
+	setProps(15000, at.Add(420*time.Millisecond))
 	if covered() || v.HasText("马上就好…") || v.Image().RGBAAt(260, 160) != (color.RGBA{120, 16, 70, 255}) {
 		t.Fatal("420 ms exit did not uncover the page")
 	}
 	// A folder returned just after the threshold can be below the painter's
 	// opacity cutoff. It still has to give the pointer back after handoff.
-	start = props.Motion.At
+	start = at.Add(420 * time.Millisecond)
 	load.Begin(start, true)
-	props.Motion.At = start.Add(301 * time.Millisecond)
-	load.Complete(props.Motion.At)
-	v.Frame()
-	props.Motion.At = props.Motion.At.Add(17 * time.Millisecond)
-	v.Frame()
-	props.Motion.At = props.Motion.At.Add(420 * time.Millisecond)
-	v.Frame()
+	t1 := start.Add(301 * time.Millisecond)
+	load.Complete(t1)
+	setProps(15000, t1)
+	t2 := t1.Add(17 * time.Millisecond)
+	setProps(15000, t2)
+	setProps(15000, t2.Add(420*time.Millisecond))
 	if covered() {
 		t.Fatal("nearly transparent veil kept the page covered")
 	}
@@ -128,16 +131,25 @@ func TestLoadingSpinnerAndRowsUseTheFrameClock(t *testing.T) {
 	look.Colors.Foreground = token.RGB(0, 0, 0)
 	var load LoadingState
 	load.Begin(start, false)
-	sample := MotionOptions{At: start.Add(time.Second)}
-	v := mygo.NewTesterWith(func(c *mygo.Context) {
-		theme.Apply(c, look)
-		mygo.Column(c).Fill().Background(mygo.RGB(255, 255, 255)).Children(func() {
-			Spinner(c, start, sample)
-			mygo.Column(c).FillWidth().Height(120).Children(func() { LoadingRows(c, &load, sample) })
+	sample := mygo.NewSignal(MotionOptions{At: start.Add(time.Second)})
+	v := mygo.NewTesterWith(func() {
+		theme.Apply(look)
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Children(func() {
+			mygo.Dynamic(func() {
+				Spinner(start, sample.Get())
+			})
+			mygo.Column().Style(s.Width(s.Fill), s.Height(120)).Children(func() {
+				mygo.Dynamic(func() {
+					LoadingRows(&load, sample.Get())
+				})
+			})
 		})
 	}, 165, 150, mygo.TesterOptions{Now: start})
-	sample.At = start.Add(800 * time.Millisecond)
-	v.Frame()
+	setSample := func(o MotionOptions) {
+		sample.Set(o)
+		v.Frame()
+	}
+	setSample(MotionOptions{At: start.Add(800 * time.Millisecond)})
 	r, ok := v.Find("正在载入")
 	if !ok || r.W != 15 || r.H != 14 {
 		t.Fatalf("spinner %+v", r)
@@ -155,20 +167,16 @@ func TestLoadingSpinnerAndRowsUseTheFrameClock(t *testing.T) {
 	}
 	checkBars(800 * time.Millisecond)
 	firstRow := v.Image().RGBAAt(18, 68)
-	sample.At = start.Add(time.Second)
-	v.Frame()
+	setSample(MotionOptions{At: start.Add(time.Second)})
 	checkBars(time.Second)
-	sample.At = sample.At.Add(633 * time.Millisecond)
-	v.Frame()
+	setSample(MotionOptions{At: start.Add(1633 * time.Millisecond)})
 	if next := v.Image().RGBAAt(18, 68); next == firstRow {
 		t.Fatalf("skeleton sweep never changed at its first document glyph (%+v)", next)
 	}
-	sample.ReducedMotion = true
-	v.Frame()
+	setSample(MotionOptions{At: start.Add(1633 * time.Millisecond), ReducedMotion: true})
 	checkBars(0)
 	still := bytes.Clone(v.Image().Pix)
-	sample.At = sample.At.Add(2 * time.Second)
-	v.Frame()
+	setSample(MotionOptions{At: start.Add(3633 * time.Millisecond), ReducedMotion: true})
 	if !bytes.Equal(still, v.Image().Pix) {
 		t.Fatal("reduced motion kept the skeleton or spinner moving")
 	}
@@ -181,30 +189,35 @@ func TestLoadingSpinnerAndRowsUseTheFrameClock(t *testing.T) {
 
 func TestUpdatePillDownloadWaveAndActivation(t *testing.T) {
 	start := time.Unix(100, 0)
-	props := UpdatePillProps{Stage: UpdateAvailable, Started: start, Progress: .5, Motion: MotionOptions{At: start}}
+	props := mygo.NewSignal(UpdatePillProps{Stage: UpdateAvailable, Started: start, Progress: .5, Motion: MotionOptions{At: start}})
 	var actions int
-	v := mygo.NewTesterWith(func(c *mygo.Context) {
-		mygo.Column(c).Fill().Background(mygo.RGB(255, 255, 255)).Padding(4).Children(func() {
-			if UpdatePill(c, props).Clicked() {
-				actions++
-			}
+	v := mygo.NewTesterWith(func() {
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255)), s.Padding(4)).Children(func() {
+			mygo.Dynamic(func() {
+				UpdatePill(props.Get()).OnClick(func() {
+					actions++
+				})
+			})
 		})
 	}, 120, 40, mygo.TesterOptions{Now: start})
 	if err := v.Click("更新"); err != nil {
 		t.Fatal(err)
 	}
-	props.Stage = UpdateDownloading
+	cur := props.Peek()
+	cur.Stage = UpdateDownloading
+	props.Set(cur)
 	v.Frame()
 	n, ok := v.AccessByRole(mygo.RoleProgress, "更新下载进度")
 	if !ok || n.Bounds.W != 56 || n.Bounds.H != 24 || n.Now != 50 || !v.HasText("50%") {
 		t.Fatalf("downloading pill %+v", n)
 	}
-	v.ClickAt(n.Bounds.X+12, n.Bounds.Y+12)
+	v.ClickAt(mygo.Point{X: n.Bounds.X + 12, Y: n.Bounds.Y + 12})
 	if actions != 1 {
 		t.Fatal("download in progress started another action")
 	}
 	first := bytes.Clone(v.Image().Pix)
-	props.Motion.At = start.Add(628 * time.Millisecond)
+	cur.Motion.At = start.Add(628 * time.Millisecond)
+	props.Set(cur)
 	v.Frame()
 	if bytes.Equal(first, v.Image().Pix) {
 		t.Fatal("the 2 point wave at fixed progress did not drift down the edge")
@@ -213,12 +226,14 @@ func TestUpdatePillDownloadWaveAndActivation(t *testing.T) {
 	if !bytes.Equal(first, v.Image().Pix) {
 		t.Fatal("the reduced-motion wave did not return to its resting pose")
 	}
-	props.Progress = 1
+	cur.Progress = 1
+	props.Set(cur)
 	v.Frame()
 	if !v.HasText("100%") {
 		t.Fatal("download did not reach its full capsule")
 	}
-	props.Stage = UpdateReady
+	cur.Stage = UpdateReady
+	props.Set(cur)
 	v.Frame()
 	if err := v.Click("重启更新"); err != nil {
 		t.Fatal(err)
@@ -227,12 +242,13 @@ func TestUpdatePillDownloadWaveAndActivation(t *testing.T) {
 	if actions != 3 {
 		t.Fatalf("pointer and keyboard restart activations, actions=%d", actions)
 	}
-	props.Stage = UpdateInstalling
+	cur.Stage = UpdateInstalling
+	props.Set(cur)
 	v.Frame()
 	if _, ok := v.AccessByRole(mygo.RoleStatus, "即将更新"); !ok {
 		t.Fatal("installation status missing")
 	}
-	v.ClickAt(n.Bounds.X+12, n.Bounds.Y+12)
+	v.ClickAt(mygo.Point{X: n.Bounds.X + 12, Y: n.Bounds.Y + 12})
 	if actions != 3 {
 		t.Fatal("installation accepted a second request")
 	}

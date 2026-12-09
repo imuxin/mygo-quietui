@@ -1,7 +1,7 @@
 package sample
 
 import (
-	mygo "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 	doc "github.com/imuxin/mygo-quietui/document"
 )
 
@@ -22,13 +22,13 @@ func tables() doc.Blocks {
 	t.At(1, 3).Blocks = doc.Blocks{doc.Line(&doc.Todo{Done: true}, "交互设计"), doc.Line(&doc.Todo{Done: true}, "视觉规范")}
 	t.At(2, 3).Blocks = doc.Blocks{doc.Line(&doc.Todo{Done: true}, "图标"), doc.Line(&doc.Todo{}, "插画")}
 	t.At(3, 3).Blocks = doc.Blocks{doc.Line(doc.Bullet{}, "客户端评审"), doc.Line(doc.Bullet{}, "服务端评审")}
-	t.At(1, 2).Background = mygo.RGBA(65, 182, 125, .16)
-	t.At(2, 2).Background = mygo.RGBA(236, 176, 54, .18)
-	t.At(3, 2).Background = mygo.RGBA(73, 135, 221, .15)
+	t.At(1, 2).Background = style.RGBA(65, 182, 125, .16)
+	t.At(2, 2).Background = style.RGBA(236, 176, 54, .18)
+	t.At(3, 2).Background = style.RGBA(73, 135, 221, .15)
 	t.Merge(1, 0, 2, 0)
-	t.At(1, 0).Vertical = mygo.Center
+	t.At(1, 0).Vertical = style.Center
 	t.Merge(4, 1, 4, 2)
-	t.At(4, 1).Blocks[0].Align = mygo.Center
+	t.At(4, 1).Blocks[0].Align = style.Center
 	t.ClearSelection()
 	mixed := doc.NewTable(3, 2)
 	mixed.SetColumnWidth(0, 150)
@@ -46,7 +46,7 @@ func columns() doc.Blocks {
 	col := func(ratio float32, children ...*doc.Block) *doc.Block {
 		return doc.New(doc.Column{Ratio: ratio}, children...)
 	}
-	call := func(emoji, title string, fill mygo.Color, items ...string) *doc.Block {
+	call := func(emoji, title string, fill style.Color, items ...string) *doc.Block {
 		children := doc.Blocks{doc.Rich(doc.Run{Text: title, Marks: doc.Marks{Bold: true}})}
 		for _, s := range items {
 			children = append(children, doc.Line(doc.Bullet{}, s))
@@ -54,7 +54,7 @@ func columns() doc.Blocks {
 		return doc.New(doc.Callout{Emoji: emoji, Fill: fill, Border: fill.Alpha(1.8)}, children...)
 	}
 	return doc.Blocks{
-		doc.H(2, "两栏回顾"), doc.New(doc.Grid{}, col(.5, call("✅", "做得好的地方", mygo.RGBA(66, 170, 116, .13), "本地文档，离线可用", "材料按章节归档")), col(.5, call("💡", "下次继续改进", mygo.RGBA(231, 159, 57, .14), "把备份安排到日历", "给发布说明补图"))),
+		doc.H(2, "两栏回顾"), doc.New(doc.Grid{}, col(.5, call("✅", "做得好的地方", style.RGBA(66, 170, 116, .13), "本地文档，离线可用", "材料按章节归档")), col(.5, call("💡", "下次继续改进", style.RGBA(231, 159, 57, .14), "把备份安排到日历", "给发布说明补图"))),
 		doc.H(2, "三栏梳理流程"), doc.New(doc.Grid{}, col(1, doc.H(3, "记录"), doc.P("把想法和原始资料记下来。")), col(1, doc.H(3, "整理"), doc.P("将相关页面归在一起。")), col(1, doc.H(3, "回顾"), doc.P("顺着引用，重新翻阅笔记。"))),
 		doc.New(doc.Divider{}), doc.H(2, "不同宽度的栏"), doc.New(doc.Grid{}, col(.3, doc.P("项目目标")), col(.7, doc.New(doc.Quote{}, doc.P("让笔记始终掌握在自己手里。"), doc.Line(doc.Bullet{}, "每周五回顾一次")))),
 	}
@@ -64,7 +64,7 @@ func codeAndMath() doc.Blocks {
 		return doc.New(&doc.Code{Language: lang, Caption: caption, Source: source, Wrap: wrap})
 	}
 	centered := doc.Rich(doc.Run{Object: doc.Equation(`x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`)})
-	centered.Align = mygo.Center
+	centered.Align = style.Center
 	return doc.Blocks{
 		doc.P("指向代码块，点左上角三角收起或展开。点击名称可以改名，点击源码即可编辑。收起后，指向标题栏仍可查看语言、复制完整源码。"),
 		code("python", "word_count.py", "from collections import Counter\n\ndef count_words(text: str):\n    # 统一大小写后再计数\n    return Counter(text.lower().split())", false),
@@ -81,7 +81,7 @@ func mediaBlocks(a assets, pdf *doc.File) doc.Blocks {
 	crop.Width = 430
 	crop.Caption = "同一张原图的中央区域"
 	first, second := doc.New(full), doc.New(&crop)
-	first.Align, second.Align = mygo.Center, mygo.Center
+	first.Align, second.Align = style.Center, style.Center
 	return doc.Blocks{
 		doc.P("这是 Quiet 指南使用的原图。点击图片可显示角上的缩放手柄，拖动即可等比调整大小。"), first,
 		doc.H(2, "裁剪区域"), second, doc.H(2, "附件卡片与预览"), doc.New(pdf),

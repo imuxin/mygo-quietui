@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -26,9 +27,9 @@ type galleryIcon struct {
 }
 
 type iconBrowser struct {
-	query, section string
-	page           int
-	selected       icon.Name
+	query, section *mygo.Signal[string]
+	page           *mygo.Signal[int]
+	selected       *mygo.Signal[icon.Name]
 }
 
 const allIconSections = "全部分类"
@@ -43,72 +44,126 @@ func iconStories() []story {
 			catalog = append(catalog, galleryIcon{item, shelf.section, string(item.name) + " " + item.label + " " + shelf.section})
 		}
 	}
-	return []story{{ID: "icons.catalog", Group: "图标", Title: "图标浏览器", Draw: func(c *mygo.Context) {
-		root := mygo.Column(c.Key("icons.catalog")).FillWidth().Gap(14)
-		browser := mygo.Local(c.Root(), "icons.browser", func() iconBrowser { return iconBrowser{section: allIconSections} })
-		root.Children(func() { browser.draw(c, catalog, sections) })
+	browser := &iconBrowser{
+		query:    mygo.NewSignal(""),
+		section:  mygo.NewSignal(allIconSections),
+		page:     mygo.NewSignal(0),
+		selected: mygo.NewSignal(icon.Name("")),
+	}
+	return []story{{ID: "icons.catalog", Group: "图标", Title: "图标浏览器", Draw: func() {
+		root := mygo.Column().Key("icons.catalog").Style(s.Width(s.Fill), s.Gap(14))
+		root.Children(func() {
+			browser.draw(catalog, sections)
+		})
 	}}}
 }
 
-func (b *iconBrowser) draw(c *mygo.Context, catalog []galleryIcon, sections []string) {
+func (b *iconBrowser) draw(catalog []galleryIcon, sections []string) {
 	const perPage = 18
-	colors := theme.Current(c).Colors
-	mygo.Row(c).Wrap().Gap(8).AlignItems(mygo.Center).Children(func() {
-		search := mygo.SearchField(c.Key("icons.search"), &b.query).Width(224).Label("搜索图标").Placeholder("搜索中文名称或英文标识")
-		section := mygo.Select(c.Key("icons.category"), &b.section, sections).Width(152).Label("图标分类")
-		if search.Changed() || section.Changed() {
-			b.page = 0
-		}
+	getTheme := theme.Bound()
+	mygo.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+		search := mygo.SearchField(b.query).Placeholder("搜索中文名称或英文标识").Key("icons.search").Style(s.Width(224)).Label("搜索图标")
+		section := mygo.Select(b.section, sections).Key("icons.category").Style(s.Width(152)).Label("图标分类")
+		search.OnChange(func() { b.page.Set(0) })
+		section.OnChange(func() { b.page.Set(0) })
 	})
-	found := b.filter(catalog)
-	if len(found) == 0 {
-		mygo.Text(c.Key("icons.status"), "没有找到匹配的图标").Role(mygo.RoleStatus).TextColor(theme.Color(colors.MutedForeground))
-		return
+	type iconPageSync struct {
+		page     int
+		selected icon.Name
 	}
-	pages := (len(found) + perPage - 1) / perPage
-	b.page = min(b.page, pages-1)
-	mygo.Row(c).Wrap().Gap(8).AlignItems(mygo.Center).Children(func() {
-		mygo.Text(c.Key("icons.status"), fmt.Sprintf("共 %d 项 · 第 %d / %d 页", len(found), b.page+1, pages)).
-			Role(mygo.RoleStatus).Grow(1).TextColor(theme.Color(colors.MutedForeground))
-		mygo.Button(c.Key("icons.prev"), "上一页").Disabled(b.page == 0).OnClick(func() { b.page-- })
-		mygo.Button(c.Key("icons.next"), "下一页").Disabled(b.page+1 == pages).OnClick(func() { b.page++ })
-	})
-	visible := found[b.page*perPage : min((b.page+1)*perPage, len(found))]
-	active := visible[0]
-	for _, item := range visible {
-		if item.name == b.selected {
-			active = item
-			break
+	mygo.Watch(func() iconPageSync {
+		found := b.filter(catalog, b.query.Get(), b.section.Get())
+		if len(found) == 0 {
+			return iconPageSync{page: 0, selected: b.selected.Peek()}
 		}
-	}
-	b.selected = active.name
-	drawIconPreview(c, active)
-	mygo.RadioGroup(c.Key("icons.grid"), func() {
-		for len(visible) > 0 {
-			section := visible[0].section
-			end := slices.IndexFunc(visible, func(item galleryIcon) bool { return item.section != section })
-			if end < 0 {
-				end = len(visible)
+		pages := (len(found) + perPage - 1) / perPage
+		page := min(b.page.Get(), pages-1)
+		visible := found[page*perPage : min((page+1)*perPage, len(found))]
+		sel := b.selected.Peek()
+		for _, item := range visible {
+			if item.name == sel {
+				return iconPageSync{page: page, selected: sel}
 			}
-			mygo.Text(c, section).Role(mygo.RoleHeading).Level(3).FontWeight(600).TextColor(theme.Color(colors.Foreground))
-			mygo.Row(c).Wrap().Gap(6).Children(func() {
-				for _, item := range visible[:end] {
-					b.tile(c, item)
-				}
-			})
-			visible = visible[end:]
 		}
-	}).Label("图标列表").Gap(8)
+		return iconPageSync{page: page, selected: visible[0].name}
+	}, func(want, _ iconPageSync) {
+		if want.page != b.page.Peek() {
+			b.page.Set(want.page)
+		}
+		if want.selected != b.selected.Peek() {
+			b.selected.Set(want.selected)
+		}
+	})
+	mygo.Dynamic(func() {
+		found := b.filter(catalog, b.query.Get(), b.section.Get())
+		if len(found) == 0 {
+			mygo.Text("没有找到匹配的图标").Key("icons.status").Role(mygo.RoleStatus).Style(
+				s.TextColor(func() s.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+			)
+			return
+		}
+		pages := (len(found) + perPage - 1) / perPage
+		page := min(b.page.Get(), pages-1)
+		mygo.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+			mygo.Textf("共 %d 项 · 第 %d / %d 页", len(found), page+1, pages).Key("icons.status").
+				Role(mygo.RoleStatus).Style(
+				s.Grow(1),
+				s.TextColor(func() s.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+			)
+			mygo.Button("上一页").Key("icons.prev").Disabled(page == 0).OnClick(func() { b.page.Set(max(0, b.page.Peek()-1)) })
+			mygo.Button("下一页").Key("icons.next").Disabled(page+1 == pages).OnClick(func() { b.page.Set(min(pages-1, b.page.Peek()+1)) })
+		})
+		visible := found[page*perPage : min((page+1)*perPage, len(found))]
+		active := visible[0]
+		sel := b.selected.Peek()
+		for _, item := range visible {
+			if item.name == sel {
+				active = item
+				break
+			}
+		}
+		mygo.Dynamic(func() {
+			cur := b.selected.Get()
+			shown := active
+			for _, item := range visible {
+				if item.name == cur {
+					shown = item
+					break
+				}
+			}
+			drawIconPreview(shown)
+		})
+		mygo.RadioGroup(func() {
+			rem := visible
+			for len(rem) > 0 {
+				section := rem[0].section
+				end := slices.IndexFunc(rem, func(item galleryIcon) bool { return item.section != section })
+				if end < 0 {
+					end = len(rem)
+				}
+				mygo.Text(section).Role(mygo.RoleHeading).Level(3).Style(
+					s.FontWeight(600),
+					s.TextColor(func() s.Color { return theme.Color(getTheme().Colors.Foreground) }),
+				)
+				mygo.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+					for _, item := range rem[:end] {
+						b.tile(item)
+					}
+				})
+				rem = rem[end:]
+			}
+		}).Key("icons.grid").Label("图标列表").Style(s.Gap(8))
+	})
 }
 
-func (b *iconBrowser) filter(catalog []galleryIcon) []galleryIcon {
-	words := strings.Fields(strings.ToLower(b.query))
-	if len(words) == 0 && b.section == allIconSections {
+func (b *iconBrowser) filter(catalog []galleryIcon, query, section string) []galleryIcon {
+	words := strings.Fields(strings.ToLower(query))
+	if len(words) == 0 && section == allIconSections {
 		return catalog
 	}
 	var found []galleryIcon
 	for _, item := range catalog {
-		if b.section != allIconSections && b.section != item.section {
+		if section != allIconSections && section != item.section {
 			continue
 		}
 		if !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(item.keywords, word) }) {
@@ -118,49 +173,70 @@ func (b *iconBrowser) filter(catalog []galleryIcon) []galleryIcon {
 	return found
 }
 
-func drawIconPreview(c *mygo.Context, item galleryIcon) {
-	colors := theme.Current(c).Colors
-	ink, muted := theme.Color(colors.Foreground), theme.Color(colors.MutedForeground)
-	mygo.Row(c.Key("icons.preview")).Role(mygo.RoleRegion).Label("图标预览").Wrap().Gap(16).AlignItems(mygo.Center).
-		Padding(12, 16).Radius(10).Background(theme.Color(colors.Card)).Border(1, theme.Color(colors.Border)).Children(func() {
-		mygo.Column(c).Grow(1).MinWidth(130).Gap(3).Children(func() {
-			mygo.Text(c, item.label).FontWeight(600).FontSize(16).TextColor(ink)
-			mygo.Text(c, string(item.name)).FontSize(12).TextColor(muted)
+func drawIconPreview(item galleryIcon) {
+	getTheme := theme.Bound()
+	inkFn := func() s.Color { return theme.Color(getTheme().Colors.Foreground) }
+	mutedFn := func() s.Color { return theme.Color(getTheme().Colors.MutedForeground) }
+	mygo.Row().Key("icons.preview").Role(mygo.RoleRegion).Label("图标预览").Style(
+		s.Wrap(true), s.Gap(16), s.Align(s.Center), s.Padding(12, 16), s.Radius(10),
+		s.Background(func() s.Color { return theme.Color(getTheme().Colors.Card) }),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color { return theme.Color(getTheme().Colors.Border) }),
+	).Children(func() {
+		mygo.Column().Style(s.Grow(1), s.MinWidth(130), s.Gap(3)).Children(func() {
+			mygo.Text(item.label).Style(s.FontWeight(600), s.FontSize(16), s.TextColor(inkFn))
+			mygo.Text(string(item.name)).Style(s.FontSize(12), s.TextColor(mutedFn))
 		})
 		for _, size := range []int{12, 16, 18, 32} {
-			mygo.Column(c).AlignItems(mygo.Center).Gap(3).Children(func() {
-				mygo.Box(c).Size(36, 32).Center().Children(func() {
-					icon.Glyph(c, item.name, float32(size), ink).Label(fmt.Sprintf("%s，%d 像素", item.label, size))
+			sz := size
+			mygo.Column().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+				mygo.Box().Style(s.Width(36), s.Height(32), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					icon.Glyph(item.name, float32(sz), s.Transparent).Style(s.TextColor(inkFn)).Label(fmt.Sprintf("%s，%d 像素", item.label, sz))
 				})
-				mygo.Text(c, fmt.Sprintf("%d px", size)).FontSize(10).TextColor(muted).AccessHidden(true)
+				mygo.Textf("%d px", sz).Style(s.FontSize(10), s.TextColor(mutedFn)).AccessHidden(true)
 			})
 		}
 	})
 }
 
-func (b *iconBrowser) tile(c *mygo.Context, item galleryIcon) {
-	colors := theme.Current(c).Colors
-	ink, muted := theme.Color(colors.Foreground), theme.Color(colors.MutedForeground)
+func (b *iconBrowser) tile(item galleryIcon) {
+	getTheme := theme.Bound()
 	name := string(item.name)
-	tile := mygo.RadioBase(c.Key("icons.item."+name), &b.selected, item.name).Label(item.label+" · "+name).
-		Column().Center().Size(122, 78).Gap(3).Padding(4).Radius(7).Cursor(mygo.CursorPointer).Tooltip(name)
-	switch {
-	case tile.FocusVisible():
-		tile.Background(theme.Color(colors.Accent)).Border(2, theme.Color(colors.Ring))
-		ink = theme.Color(colors.AccentForeground)
-	case b.selected == item.name:
-		tile.Background(theme.Color(colors.Accent)).Border(1, theme.Color(colors.Ring))
-		ink = theme.Color(colors.AccentForeground)
-	case tile.Hovered():
-		tile.Background(theme.Color(colors.RaisedHover))
-	default:
-		tile.Background(theme.Color(colors.Card)).Border(1, theme.Color(colors.Border))
+	hovered := mygo.NewSignal(false)
+	tile := mygo.RadioBase(b.selected, item.name).Key("icons.item."+name).Label(item.label+" · "+name).
+		Style(
+			s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center),
+			s.Gap(3), s.Padding(4), s.Radius(7), s.Cursor(s.CursorPointer),
+			s.Width(122), s.Height(78),
+		).Tooltip(name)
+	tile.OnHover(hovered.Set)
+
+	inkFn := func() s.Color {
+		colors := getTheme().Colors
+		if tile.FocusVisible() || b.selected.Get() == item.name {
+			return theme.Color(colors.AccentForeground)
+		}
+		return theme.Color(colors.Foreground)
 	}
+	mutedFn := func() s.Color { return theme.Color(getTheme().Colors.MutedForeground) }
+
+	tile.Style(s.Dynamic(func() s.Attr {
+		colors := getTheme().Colors
+		switch {
+		case tile.FocusVisible():
+			return s.Of(s.Background(theme.Color(colors.Accent)), s.BorderWidth(2), s.BorderColor(theme.Color(colors.Ring)))
+		case b.selected.Get() == item.name:
+			return s.Of(s.Background(theme.Color(colors.Accent)), s.BorderWidth(1), s.BorderColor(theme.Color(colors.Ring)))
+		case hovered.Get():
+			return s.Of(s.Background(theme.Color(colors.RaisedHover)), s.BorderWidth(0))
+		default:
+			return s.Of(s.Background(theme.Color(colors.Card)), s.BorderWidth(1), s.BorderColor(theme.Color(colors.Border)))
+		}
+	}))
 	tile.Children(func() {
-		icon.Glyph(c, item.name, 22, ink)
-		mygo.Text(c, item.label).FontSize(12).TextColor(ink).MaxLines(1).AccessHidden(true)
-		mygo.Text(c, strings.TrimPrefix(name, "excalidraw/")).FontSize(10).TextColor(muted).
-			AlignSelf(mygo.Stretch).TextAlign(mygo.Center).MaxLines(1).AccessHidden(true)
+		icon.Glyph(item.name, 22, s.Transparent).Style(s.TextColor(inkFn))
+		mygo.Text(item.label).Style(s.FontSize(12), s.TextColor(inkFn), s.MaxLines(1)).AccessHidden(true)
+		mygo.Text(strings.TrimPrefix(name, "excalidraw/")).Style(s.FontSize(10), s.TextColor(mutedFn), s.AlignSelf(s.Stretch), s.TextAlign(s.Center), s.MaxLines(1)).AccessHidden(true)
 	})
 }
 

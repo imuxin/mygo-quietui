@@ -1,10 +1,14 @@
 package folder
 
 import (
+	"fmt"
 	"slices"
+	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/token"
 )
 
 // CollectionProps binds one level of the caller's library. OnPlace enables
@@ -16,6 +20,7 @@ type CollectionProps struct {
 	FolderID                     string
 	List                         bool
 	Order                        Order
+	Width                        float32
 	OnOpenFolder, OnOpenDocument func(string)
 	OnPlace                      func(item Item, parent string, before Item) bool
 	OnMove                       func(documentID, folderID string) bool
@@ -45,6 +50,222 @@ func (p CollectionProps) open(item Item) {
 	}
 }
 
+type ghostState struct {
+	active bool
+	rect   mygo.Rect
+	origin mygo.Rect
+	chip   bool
+	entry  entry
+}
+
+type ghostKey struct {
+	active, chip bool
+	item         Item
+}
+
+type cardDates struct {
+	modified, created, visited time.Time
+}
+
+type cardState struct {
+	item      Item
+	el        mygo.Element
+	faceEl    mygo.Element
+	hovered   *mygo.Signal[bool]
+	box       *mygo.Signal[mygo.Rect]
+	title     *mygo.Signal[string]
+	itemCount *mygo.Signal[int]
+	lift      *mygo.Signal[float32]
+	reveal    *mygo.Signal[float32]
+	dates     *mygo.Signal[cardDates]
+	pages     []Document
+	doc       *Document
+	hotNow    bool
+}
+
+func newCardState(e entry, box mygo.Rect, order Order, tree tree, fx *folderMotion) *cardState {
+	cs := &cardState{
+		item:    e.Item,
+		hovered: mygo.NewSignal(false),
+		box:     mygo.NewSignal(box),
+		title:   mygo.NewSignal(e.title),
+		dates: mygo.NewSignal(cardDates{
+			modified: e.dates.modified,
+			created:  e.dates.created,
+			visited:  order.visited(e),
+		}),
+		doc: e.doc,
+	}
+	if e.IsFolder && fx != nil {
+		pages, count := tree.papers(e.ID, fx.front)
+		cs.pages = pages
+		cs.itemCount = mygo.NewSignal(count)
+		cs.lift = mygo.NewSignal(fx.lift())
+		cs.reveal = mygo.NewSignal(unit(fx.open.p - fx.mouth.p))
+	} else {
+		cs.itemCount = mygo.NewSignal(0)
+		cs.lift = mygo.NewSignal[float32](0)
+		cs.reveal = mygo.NewSignal[float32](0)
+	}
+	return cs
+}
+
+func (cs *cardState) isHot() bool {
+	return cs.hovered.Get() || cs.el.FocusVisible() || (cs.el.FocusWithin() && !cs.el.Focused())
+}
+
+func (cs *cardState) isHotNow() bool { return cs.hotNow }
+
+func (cs *cardState) peekBoxTitle() (mygo.Rect, string) { return cs.box.Peek(), cs.title.Peek() }
+
+func (cs *cardState) repaint() {
+	if cs.el.Valid() {
+		cs.el.Repaint()
+	}
+}
+
+func (cs *cardState) focus() bool {
+	if !cs.el.Valid() {
+		return false
+	}
+	cs.el.Focus()
+	return true
+}
+
+func (cs *cardState) sync(e entry, box mygo.Rect, order Order, tree tree, fx *folderMotion, stepPhysics bool) {
+	cs.box.Set(box)
+	cs.title.Set(e.title)
+	cs.doc = e.doc
+	cs.dates.Set(cardDates{
+		modified: e.dates.modified,
+		created:  e.dates.created,
+		visited:  order.visited(e),
+	})
+	if e.IsFolder && fx != nil {
+		pages, count := tree.papers(e.ID, fx.front)
+		cs.pages = pages
+		cs.itemCount.Set(count)
+		cs.lift.Set(fx.lift())
+		cs.reveal.Set(unit(fx.open.p - fx.mouth.p))
+		cs.repaint()
+	} else if !stepPhysics && cs.faceEl.Valid() {
+		cs.faceEl.Repaint()
+	}
+}
+
+func (cs *cardState) mount(
+	props CollectionProps,
+	th func() *token.Theme,
+	isHeld, isHeldPeek, isOver, isOverPeek func() bool,
+	dragging func() bool,
+	width mygo.Reader[float32],
+	fxFn func() *folderMotion,
+	onHotChange func(),
+	onMutate func(),
+	onDispose func(),
+) mygo.Element {
+	item := cs.item
+	el := mygo.ButtonBase().Key(item).Style(
+		style.MinWidth(0), style.Padding(0), style.NoShrink(true), style.Radius(18), style.Cursor(style.CursorPointer),
+		style.Position(style.Absolute),
+		style.Left(func() float32 { return cs.box.Get().X }),
+		style.Top(func() float32 { return cs.box.Get().Y }),
+		style.Width(func() float32 { return cs.box.Get().W }),
+		style.Height(func() float32 { return cs.box.Get().H }),
+	).Label(cs.title).FocusRing(true)
+	cs.el = el
+	el.OnHover(cs.hovered.Set)
+
+	mygo.OnCleanup(func() {
+		cs.el = mygo.Element{}
+		cs.faceEl = mygo.Element{}
+		onDispose()
+	})
+
+	mygo.Watch(cs.isHot, func(hot, prev bool) {
+		cs.hotNow = hot
+		if hot != prev {
+			if item.IsFolder {
+				onHotChange()
+			}
+			if props.List {
+				cs.repaint()
+			}
+		}
+	})
+
+	if props.List {
+		el.Style(
+			style.Direction(style.Horizontal),
+			style.Align(style.Center),
+			style.Justify(style.Start),
+			style.Gap(10),
+			style.PaddingX(12),
+			style.Radius(func() float32 { return th().Geo.RowRadius }),
+			style.Background(func() style.Color {
+				if isHeld() {
+					return style.Transparent
+				}
+				t := th()
+				if isOver() {
+					return theme.Color(t.Colors.Accent)
+				}
+				if cs.isHot() {
+					return materialOf(t).muted
+				}
+				return style.Transparent
+			}),
+		).Draw(func(p *mygo.Painter, r mygo.Rect) {
+			if isHeldPeek() || isOverPeek() || cs.hotNow {
+				return
+			}
+			m := materialOf(th())
+			p.Line(r.X, r.Y+r.H-.5, r.X+r.W, r.Y+r.H-.5, .5, m.tint.Alpha(.12))
+		})
+	} else if item.IsFolder {
+		el.Description(func() string {
+			return fmt.Sprintf("文件夹，%d 项", cs.itemCount.Get())
+		}).Draw(func(p *mygo.Painter, r mygo.Rect) {
+			if isHeldPeek() {
+				return
+			}
+			drawFolder(p, r, fxFn(), cs.pages, materialOf(th()))
+		})
+	}
+
+	el.Children(func() {
+		mygo.Show(isHeld, func() {
+			topFn := func() float32 {
+				if !props.List && item.IsFolder {
+					return .06 * cs.box.Get().H
+				}
+				return 0
+			}
+			radiusFn := func() float32 {
+				if props.List {
+					return th().Geo.RowRadius
+				}
+				return 32
+			}
+			placeholder := mygo.Box().Style(
+				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(topFn), style.Bottom(0),
+			).IgnoreInput(true)
+			theme.SurfaceFunc(placeholder, func() style.Color { return theme.Color(th().Colors.Muted) }, radiusFn)
+		}, func() {
+			switch {
+			case props.List:
+				cs.renderListFace(props, dragging, width, th, onMutate)
+			case item.IsFolder:
+				cs.renderFolderFace(props.Actions, dragging, th, onMutate)
+			default:
+				cs.renderDocumentFace(props.Actions, dragging, th, onMutate)
+			}
+		})
+	})
+
+	return el
+}
+
 type deskView struct {
 	folders   map[string]*folderMotion
 	held      *drag
@@ -55,38 +276,127 @@ type deskView struct {
 	focus     Item
 	notice    string
 	positions map[Item]*spring
+
+	props       CollectionProps
+	player      *Playback
+	root        mygo.Element
+	rootSize    mygo.Reader[mygo.Size]
+	winSize     mygo.Reader[mygo.Size]
+	loop        *mygo.FrameLoop
+	tree        tree
+	level       []entry
+	grid        layout
+	layoutSlots []slot
+	boxes       []mygo.Rect
+
+	itemsSig    *mygo.Signal[[]Item]
+	heightSig   *mygo.Signal[float32]
+	widthSig    *mygo.Signal[float32]
+	draggingSig *mygo.Signal[bool]
+	heldItemSig *mygo.Signal[Item]
+	overIDSig   *mygo.Signal[string]
+	ghostSig    *mygo.Signal[ghostState]
+
+	cards map[Item]*cardState
+}
+
+func (v *deskView) resetPhysics() {
+	v.folders = nil
+	v.held = nil
+	v.clock = clock{}
+	v.keyboard = false
+	v.suppress = Item{}
+	v.focus = Item{}
+	v.notice = ""
+	v.positions = nil
 }
 
 // Collection draws the root shelf or the children of FolderID. Enter opens
 // an item. Space picks it up. Arrows choose a folder, Shift+arrows choose a
 // manual gap, Enter or Space commits, and Escape cancels.
-func Collection(c *mygo.Context, p CollectionProps) mygo.Element {
-	root := mygo.Box(c).WidthPercent(100).MinWidth(0).Shrink(0)
-	if !root.Valid() || p.Library == nil {
-		return root
-	}
-	v := mygo.Local(root, p.FolderID, func() deskView { return deskView{} })
-	return v.show(c, root, p, nil)
+func Collection(p CollectionProps) mygo.Element {
+	el, _ := mountCollection(p)
+	return el
 }
 
-func (v *deskView) show(c *mygo.Context, root mygo.Element, props CollectionProps, player *Playback) mygo.Element {
-	t := theme.Current(c)
-	b := root.Bounds()
-	w := b.W
-	if w <= 0 {
-		w, _ = c.Size()
+func mountCollection(p CollectionProps) (mygo.Element, *deskView) {
+	root := mygo.Box().Style(style.Width(style.Percent(100)), style.MinWidth(0), style.NoShrink(true))
+	if !root.Valid() || p.Library == nil {
+		return root, nil
 	}
+	v := &deskView{}
+	return v.mount(root, p, nil), v
+}
+
+func (v *deskView) activeProps() CollectionProps {
+	p := v.props
+	if v.player != nil {
+		p.Library = &v.player.library
+		p.OnMove = v.player.library.Move
+		p.OnPlace = v.player.library.Place
+	}
+	return p
+}
+
+func (v *deskView) currentWidth(tracked bool) float32 {
+	var w float32
+	if tracked {
+		w = v.rootSize.Get().Width
+		if w <= 0 {
+			if v.props.Width > 0 {
+				return v.props.Width
+			}
+			w = v.winSize.Get().Width
+		}
+		return w
+	}
+	w = v.rootSize.Peek().Width
+	if w <= 0 {
+		if v.props.Width > 0 {
+			return v.props.Width
+		}
+		w = v.winSize.Peek().Width
+	}
+	return w
+}
+
+func (v *deskView) currentHoverID() string {
+	for _, e := range v.level {
+		if !e.IsFolder {
+			continue
+		}
+		if cs := v.cards[e.Item]; cs != nil && cs.isHotNow() {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+type deskSnapshot struct {
+	w        float32
+	height   float32
+	items    []Item
+	holding  bool
+	heldItem Item
+	overID   string
+	ghost    ghostState
+	moving   bool
+}
+
+func (v *deskView) computeSnapshot(now time.Time, stepPhysics bool) deskSnapshot {
+	w := v.currentWidth(false)
+	props := v.props
 	tree := props.Library.tree()
 	level := tree[props.FolderID]
 	grid := layoutIn(mygo.Rect{W: w}, slices.ContainsFunc(level, func(e entry) bool { return e.IsFolder }))
 	if props.List {
 		grid = layout{box: mygo.Rect{Y: 33, W: w}, w: w, h: 56, cols: 1, list: true}
 	}
-	if player != nil {
-		player.prepare(c, grid)
+	if v.player != nil {
+		v.player.prepare(grid, now)
 		// Input can take control on this very frame. Its commits always belong
 		// to the study's private library, including the first pickup after Seek.
-		props.Library, props.OnMove, props.OnPlace = &player.library, player.library.Move, player.library.Place
+		props.Library, props.OnMove, props.OnPlace = &v.player.library, v.player.library.Move, v.player.library.Place
 		tree = props.Library.tree()
 		level = tree[props.FolderID]
 	}
@@ -94,96 +404,285 @@ func (v *deskView) show(c *mygo.Context, root mygo.Element, props CollectionProp
 	if d := v.held; d != nil && (d.list != props.List || d.field != props.Order.Field || !slices.ContainsFunc(level, func(e entry) bool { return e.Item == d.Item })) {
 		v.held, v.keyboard = nil, false
 	}
-	root.Height(grid.height(len(level))).Draw(func(p *mygo.Painter, r mygo.Rect) {
-		if r.W > 0 && r.W != w {
-			c.Invalidate()
+	v.tree, v.level, v.grid = tree, level, grid
+
+	var dt float32
+	if stepPhysics {
+		dt = v.clock.seconds(now)
+	}
+	layoutSlots := make([]slot, len(level))
+	for i, e := range level {
+		layoutSlots[i] = slot{item: e.Item, box: grid.slot(i)}
+	}
+	v.layoutSlots = layoutSlots
+	boxes, moving := v.advanceSlots(layoutSlots, dt)
+	v.boxes = boxes
+
+	for i, e := range level {
+		v.held.trackFolder(e.Item, boxes[i])
+	}
+	if stepPhysics && (v.player == nil || v.player.live) {
+		moving = v.frame(dt, v.currentHoverID(), grid.w, grid.h) || moving
+	}
+
+	items := make([]Item, len(level))
+	for i, e := range level {
+		items[i] = e.Item
+	}
+	holding := v.held != nil && v.held.started
+	var heldItem Item
+	var overID string
+	var ghost ghostState
+	if holding {
+		heldItem = v.held.Item
+		overID = v.held.over.id
+		if i := slices.IndexFunc(level, func(e entry) bool { return e.Item == heldItem }); i >= 0 {
+			ghost = v.held.ghost(v.root.Bounds(), level[i])
 		}
+	}
+	return deskSnapshot{
+		w:        w,
+		height:   grid.height(len(level)),
+		items:    items,
+		holding:  holding,
+		heldItem: heldItem,
+		overID:   overID,
+		ghost:    ghost,
+		moving:   moving,
+	}
+}
+
+func (v *deskView) makeCardState(e entry, box mygo.Rect) *cardState {
+	var fx *folderMotion
+	if e.IsFolder {
+		fx = v.folder(e.ID)
+	}
+	cs := newCardState(e, box, v.props.Order, v.tree, fx)
+	v.cards[e.Item] = cs
+	return cs
+}
+
+func (v *deskView) reconcile(now time.Time, stepPhysics bool) bool {
+	prevHeld := v.heldItemSig.Peek()
+	prevOver := v.overIDSig.Peek()
+	snap := v.computeSnapshot(now, stepPhysics)
+
+	v.heightSig.Set(snap.height)
+	v.widthSig.Set(snap.w)
+	v.draggingSig.Set(snap.holding)
+	v.heldItemSig.Set(snap.heldItem)
+	v.overIDSig.Set(snap.overID)
+
+	for i, e := range v.level {
+		box := v.boxes[i]
+		cs := v.cards[e.Item]
+		if cs == nil {
+			v.makeCardState(e, box)
+			continue
+		}
+		var fx *folderMotion
+		if e.IsFolder {
+			fx = v.folder(e.ID)
+		}
+		cs.sync(e, box, v.props.Order, v.tree, fx, stepPhysics)
+		if v.focus == e.Item && cs.focus() {
+			v.focus = Item{}
+		}
+	}
+
+	if prevHeld != snap.heldItem {
+		for _, item := range [...]Item{prevHeld, snap.heldItem} {
+			if cs := v.cards[item]; cs != nil {
+				cs.repaint()
+			}
+		}
+	}
+	if v.props.List && prevOver != snap.overID {
+		for _, id := range [...]string{prevOver, snap.overID} {
+			if id == "" {
+				continue
+			}
+			if cs := v.cards[Item{ID: id, IsFolder: true}]; cs != nil {
+				cs.repaint()
+			}
+		}
+	}
+
+	v.itemsSig.Set(snap.items)
+	v.ghostSig.Set(snap.ghost)
+
+	if v.notice != "" {
+		mygo.Current().Announce(v.notice)
+		v.notice = ""
+	}
+	return snap.moving
+}
+
+func (v *deskView) startLoop() {
+	if v.loop != nil {
+		v.loop.Start()
+	}
+}
+
+func (v *deskView) onFrame(fr mygo.Frame) bool {
+	if v.player != nil && !v.player.live {
+		if !v.player.playing {
+			return false
+		}
+		v.reconcile(fr.Now, false)
+		v.player.notifyState()
+		return v.player.playing
+	}
+	return v.reconcile(fr.Now, true)
+}
+
+func (v *deskView) syncAfterInput(wantLoop bool) {
+	v.reconcile(mygo.Current().Now(), false)
+	if wantLoop {
+		v.startLoop()
+	}
+}
+
+func (v *deskView) onMutate() {
+	v.reconcile(mygo.Current().Now(), false)
+}
+
+func (v *deskView) mount(root mygo.Element, props CollectionProps, player *Playback) mygo.Element {
+	c := mygo.Current()
+	th := theme.Bound()
+
+	v.props = props
+	v.player = player
+	v.root = root
+	v.rootSize = root.Size()
+	v.winSize = c.Size()
+	v.cards = make(map[Item]*cardState)
+	v.clock.last = c.Now()
+
+	snap := v.computeSnapshot(c.Now(), false)
+	v.itemsSig = mygo.NewSignalFunc(snap.items, slices.Equal)
+	v.heightSig = mygo.NewSignal(snap.height)
+	v.widthSig = mygo.NewSignal(snap.w)
+	v.draggingSig = mygo.NewSignal(snap.holding)
+	v.heldItemSig = mygo.NewSignal(snap.heldItem)
+	v.overIDSig = mygo.NewSignal(snap.overID)
+	v.ghostSig = mygo.NewSignal(snap.ghost)
+	for i, e := range v.level {
+		v.makeCardState(e, v.boxes[i])
+	}
+
+	v.loop = mygo.OnFrame(v.onFrame)
+	if !snap.moving && (player == nil || !player.playing) {
+		v.loop.Stop()
+	}
+
+	mygo.Watch(func() float32 { return v.currentWidth(true) }, func(w, prev float32) {
+		if prev != 0 && w != prev {
+			v.reconcile(mygo.Current().Now(), false)
+		}
+	})
+	if player != nil {
+		mygo.Watch(player.cmdRev.Get, func(n, prev int) {
+			if n != prev {
+				v.reconcile(mygo.Current().Now(), false)
+				if player.playing {
+					v.startLoop()
+				}
+			}
+		})
+	}
+
+	root.Style(style.Height(v.heightSig)).Draw(func(p *mygo.Painter, r mygo.Rect) {
 		clip := p.Visible()
 		x, y := max(r.X, clip.X), max(r.Y, clip.Y)
 		// The rest of the pane below the final row is also a valid last gap.
 		v.clip = mygo.Rect{X: x - r.X, Y: y - r.Y, W: max(0, min(r.X+r.W, clip.X+clip.W)-x), H: max(0, clip.Y+clip.H-y)}
 	})
-	dt := v.clock.seconds(c.Now())
-	layoutSlots := make([]slot, len(level))
-	for i, e := range level {
-		layoutSlots[i] = slot{item: e.Item, box: grid.slot(i)}
-	}
-	boxes, moving := v.advanceSlots(layoutSlots, dt)
-	hover := ""
+
 	root.Children(func() {
-		if grid.list {
-			mygo.Row(c.Key("columns")).Absolute().Left(0).Right(0).Top(0).Height(33).PaddingX(12).Gap(10).AlignItems(mygo.Center).Children(func() {
-				ink := theme.Color(t.Colors.MutedForeground)
-				mygo.Text(c, "标题").MinWidth(0).Grow(1).SingleLine().FontSize(13).TextColor(ink)
-				listDates(c, w, "修改时间", "创建时间", "最近访问", ink)
-				mygo.Box(c).Width(actionRoom(props.Actions)).Shrink(0)
+		if props.List {
+			mygo.Row().Key("columns").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(33), style.Padding(0, 12, 0, 12), style.Gap(10), style.Align(style.Center)).Children(func() {
+				ink := func() style.Color { return theme.Color(th().Colors.MutedForeground) }
+				mygo.Text("标题").Style(style.MinWidth(0), style.Grow(1), style.SingleLine(true), style.FontSize(13), style.TextColor(ink))
+				listDates(v.widthSig, func() string { return "修改时间" }, func() string { return "创建时间" }, func() string { return "最近访问" }, ink)
+				mygo.Box().Style(style.Width(actionRoom(props.Actions)), style.NoShrink(true))
 			})
 		}
-		for i, e := range level {
-			box := boxes[i]
-			el := cardButton(c.Key(e.Item), e.title, box.W).Height(box.H).Absolute().Left(box.X).Top(box.Y)
-			holding := v.held != nil && v.held.started
-			over := v.held.trackFolder(e.Item, box)
-			held := holding && v.held.Item == e.Item
-			switch {
-			case held:
-				radius, top := float32(32), float32(0)
-				if grid.list {
-					radius = t.Geo.RowRadius
-				} else if e.IsFolder {
-					top = .06 * box.H
-				}
-				el.Children(func() {
-					theme.Surface(mygo.Box(c).Absolute().Left(0).Right(0).Top(top).Bottom(0).IgnoreInput(true), theme.Color(t.Colors.Muted), radius)
-				})
-			case grid.list:
-				listFace(c, el, e, props, holding, over, w, t)
-			case e.IsFolder:
-				fx := v.folder(e.ID)
-				pages, count := tree.papers(e.ID, fx.front)
-				folderFace(c, el, e, pages, count, fx, props.Actions, holding, materialOf(t))
-				if hotCard(el) {
-					hover = e.ID
-				}
-			default:
-				documentFace(c, el, e, props.Actions, holding, t)
-			}
-			if v.focus == e.Item {
-				el.Focus()
-				v.focus = Item{}
-			}
-			v.bind(el, e, box, layoutSlots, props, player)
-		}
+		mygo.For(v.itemsSig, func(item Item) Item { return item }, func(item Item) {
+			v.renderCard(item, th)
+		})
 	})
-	if v.notice != "" {
-		c.Announce(v.notice)
-		v.notice = ""
-	}
-	if player == nil || player.live {
-		if v.frame(dt, hover, grid.w, grid.h) || moving {
-			c.AnimationFrame()
+
+	mygo.DynamicOn(func() ghostKey {
+		g := v.ghostSig.Get()
+		return ghostKey{active: g.active, chip: g.chip, item: g.entry.Item}
+	}, func(k ghostKey) {
+		if !k.active {
+			return
 		}
-	}
-	if d := v.held; d != nil && d.started {
-		if i := slices.IndexFunc(level, func(e entry) bool { return e.Item == d.Item }); i >= 0 {
-			d.overlay(c, b, level[i])
-		}
-	}
+		g0 := v.ghostSig.Peek()
+		mygo.Overlay(func() {
+			ghost := mygo.Box().Style(
+				style.Position(style.Absolute),
+				style.Left(func() float32 { g := v.ghostSig.Get(); return g.origin.X + g.rect.X }),
+				style.Top(func() float32 { g := v.ghostSig.Get(); return g.origin.Y + g.rect.Y }),
+				style.Width(func() float32 { return v.ghostSig.Get().rect.W }),
+				style.Height(func() float32 { return v.ghostSig.Get().rect.H }),
+				style.Radius(10),
+				style.Dynamic(func() style.Attr { return theme.ShadowAttr(th().Shadows.Toast) }),
+			).IgnoreInput(true).AccessHidden(true)
+			if k.chip {
+				ghost.Style(
+					style.Direction(style.Horizontal),
+					style.Overflow(style.Clip),
+					style.Align(style.Center),
+					style.PaddingX(10),
+					style.Gap(10),
+					style.Background(func() style.Color { return materialOf(th()).paper }),
+				).Children(func() {
+					rowName(g0.entry.glyph(), func() string { return g0.entry.title }, th)
+				})
+			} else {
+				ghost.Draw(func(p *mygo.Painter, r mygo.Rect) {
+					drawPaper(p, sheetIn(r), k.item.ID, true, false, materialOf(th()))
+				})
+			}
+		})
+	})
+
 	return root
 }
 
-func (d *drag) overlay(c *mygo.Context, origin mygo.Rect, e entry) {
-	r, t := d.rect.rect(), theme.Current(c)
-	mygo.Overlay(c, func() {
-		ghost := mygo.Box(c).Absolute().Left(origin.X+r.X).Top(origin.Y+r.Y).Size(r.W, r.H).Radius(10).IgnoreInput(true).AccessHidden(true)
-		theme.ApplyShadow(ghost, t.Shadows.Toast)
-		m := materialOf(t)
-		if d.chip() {
-			ghost.Row().Clip().AlignItems(mygo.Center).PaddingX(10).Gap(10).Background(m.paper).Children(func() { rowName(c, e, m) })
-		} else {
-			ghost.Draw(func(p *mygo.Painter, r mygo.Rect) { drawPaper(p, sheetIn(r), d.ID, true, false, m) })
-		}
-	})
+func (v *deskView) renderCard(item Item, th func() *token.Theme) {
+	cs := v.cards[item]
+	if cs == nil {
+		cs = v.makeCardState(entry{Item: item}, mygo.Rect{})
+	}
+	isHeld := func() bool { return v.draggingSig.Get() && v.heldItemSig.Get() == item }
+	isHeldPeek := func() bool { return v.draggingSig.Peek() && v.heldItemSig.Peek() == item }
+	isOver := func() bool { return v.draggingSig.Get() && item.IsFolder && v.overIDSig.Get() == item.ID }
+	isOverPeek := func() bool { return v.draggingSig.Peek() && item.IsFolder && v.overIDSig.Peek() == item.ID }
+
+	el := cs.mount(
+		v.props,
+		th,
+		isHeld, isHeldPeek, isOver, isOverPeek,
+		v.draggingSig.Get,
+		v.widthSig,
+		func() *folderMotion { return v.folder(item.ID) },
+		v.startLoop,
+		v.onMutate,
+		func() {
+			if v.cards[item] == cs {
+				delete(v.cards, item)
+			}
+		},
+	)
+	if v.focus == item {
+		el.AutoFocus()
+		v.focus = Item{}
+	}
+	v.bind(el, item, cs.peekBoxTitle)
 }
 
 // Springs hold drawn coordinates. After a commit their targets become the

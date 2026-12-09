@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -21,18 +22,30 @@ func referenceEntries() []Entry {
 	return []Entry{{ID: "Alpha"}, {ID: "Beta"}, {ID: "Cedar"}}
 }
 
-func mountReferenceSidebar(h *sidebarFixture, look *token.Theme, paint func(*mygo.Painter)) *mygo.Tester {
-	return mygo.NewTesterWith(func(c *mygo.Context) {
-		theme.Apply(c, look)
-		mygo.Box(c).Fill().Background(theme.Color(look.Colors.Sidebar)).Children(func() {
-			mygo.Column(c).Absolute().Left(8).Top(8).Size(228, 196).Children(func() {
-				h.state = mygo.Local(Sidebar(c, h.entries, h.props), sidebarKey{}, newSidebarState)
+func mountReferenceSidebar(h *sidebarFixture, look *token.Theme, paint func(*mygo.Painter)) (*mygo.Tester, mygo.Element) {
+	h.rev = mygo.NewSignal(0)
+	h.clock = time.Unix(1, 0)
+	h.fixed = true
+	var swatch mygo.Element
+	tt := mygo.NewTesterWith(func() {
+		theme.Apply(look)
+		mygo.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Color(look.Colors.Sidebar))).Children(func() {
+			mygo.Column().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Width(228), style.Height(196)).Children(func() {
+				sidebarWithState(
+					func() []Entry { h.rev.Get(); return h.entries },
+					func() SidebarProps { h.rev.Get(); return h.props },
+					func(st *sidebarState) {
+						h.state = st
+						st.clockFn = func() time.Time { return h.clock }
+					},
+				)
 			})
 			if paint != nil {
-				mygo.Box(c).Absolute().Left(244).Top(0).Size(16, 220).IgnoreInput(true).Draw(func(p *mygo.Painter, _ mygo.Rect) { paint(p) })
+				swatch = mygo.Box().Style(style.Position(style.Absolute), style.Left(244), style.Top(0), style.Width(16), style.Height(220)).IgnoreInput(true).Draw(func(p *mygo.Painter, _ mygo.Rect) { paint(p) })
 			}
 		})
 	}, 270, 220, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	return tt, swatch
 }
 
 func sidebarReferenceValue(t *testing.T, frame quietref.Frame, key string, got float32) {
@@ -42,8 +55,11 @@ func sidebarReferenceValue(t *testing.T, frame quietref.Frame, key string, got f
 	}
 }
 
-func referenceTick(tt *mygo.Tester) {
-	tt.Advance(sidebarReferenceTick)
+func referenceTick(h *sidebarFixture, tt *mygo.Tester, swatch mygo.Element) {
+	h.clock = h.clock.Add(sidebarReferenceTick)
+	if swatch.Valid() {
+		swatch.Repaint()
+	}
 	tt.Frame() // A 64 Hz fixed display, including the settled frames of each trace.
 }
 
@@ -52,7 +68,7 @@ func TestQuietReferenceSidebarHoverAndSelection(t *testing.T) {
 		t.Run(look.ID+"/hover", func(t *testing.T) {
 			h := &sidebarFixture{entries: []Entry{{ID: "Group", Children: referenceEntries()}}}
 			var washes [2]float32
-			tt := mountReferenceSidebar(h, look, func(p *mygo.Painter) {
+			tt, swatch := mountReferenceSidebar(h, look, func(p *mygo.Painter) {
 				for i, wash := range washes {
 					p.Fill(mygo.Rect{X: 244, Y: float32(i * 20), W: 16, H: 16}, theme.Color(look.Colors.Foreground).Alpha(wash), 0)
 				}
@@ -61,13 +77,15 @@ func TestQuietReferenceSidebarHoverAndSelection(t *testing.T) {
 				washes = [2]float32{f.Number("alpha_wash"), f.Number("beta_wash")}
 				switch e := f.Text("event"); e {
 				case "leave":
-					tt.Move(265, 210)
+					tt.MoveTo(mygo.Point{X: 265, Y: 210})
 				case "Alpha", "Beta":
-					at := sidebarCenter(sidebarItem(t, tt, e).Bounds)
-					tt.Move(at.X, at.Y)
+					tt.MoveTo(sidebarCenter(sidebarItem(t, tt, e).Bounds))
 				}
 				if n > 0 {
-					referenceTick(tt)
+					referenceTick(h, tt, swatch)
+				} else if swatch.Valid() {
+					swatch.Repaint()
+					tt.Frame()
 				}
 				img := tt.Image()
 				for i, row := range []string{"Alpha", "Beta"} {
@@ -86,7 +104,7 @@ func TestQuietReferenceSidebarHoverAndSelection(t *testing.T) {
 			h := &sidebarFixture{entries: []Entry{{ID: "Group", Children: referenceEntries()}}, props: SidebarProps{Selected: "Alpha"}}
 			h.props.OnSelect = func(id string) { h.props.Selected = id }
 			var y, alpha float32
-			tt := mountReferenceSidebar(h, look, func(p *mygo.Painter) {
+			tt, swatch := mountReferenceSidebar(h, look, func(p *mygo.Painter) {
 				p.Fill(mygo.Rect{X: 244, Y: 8 + y, W: 16, H: 30}, theme.Color(look.Colors.Foreground).Alpha(alpha), 0)
 			})
 			for n, f := range quietref.Read(t, "selection", 81) {
@@ -95,11 +113,14 @@ func TestQuietReferenceSidebarHoverAndSelection(t *testing.T) {
 					if err := tt.Click(e); err != nil {
 						t.Fatal(err)
 					}
-					tt.Move(265, 210)
+					tt.MoveTo(mygo.Point{X: 265, Y: 210})
 				}
 				if n > 0 {
-					referenceTick(tt)
+					referenceTick(h, tt, swatch)
 				} else {
+					if swatch.Valid() {
+						swatch.Repaint()
+					}
 					tt.Frame()
 				}
 				pill := h.state.pill
@@ -124,7 +145,7 @@ func TestQuietReferenceSidebarDrawer(t *testing.T) {
 	for _, look := range preset.All() {
 		t.Run(look.ID, func(t *testing.T) {
 			h := &sidebarFixture{entries: []Entry{{ID: "Folder", Children: kids}, {ID: "Tail"}}, props: SidebarProps{Expanded: map[string]bool{}}}
-			tt := mountReferenceSidebar(h, look, nil)
+			tt, swatch := mountReferenceSidebar(h, look, nil)
 			for n, f := range quietref.Read(t, "drawer", 46) {
 				if event := f.Text("event"); event != "" {
 					label := "展开 Folder"
@@ -136,7 +157,7 @@ func TestQuietReferenceSidebarDrawer(t *testing.T) {
 					}
 				}
 				if n > 0 {
-					referenceTick(tt)
+					referenceTick(h, tt, swatch)
 				}
 				s := h.state
 				d := s.drawers["Folder"]
@@ -189,21 +210,22 @@ func TestQuietReferenceSidebarPins(t *testing.T) {
 				moves++
 				return true
 			}
-			tt := mountReferenceSidebar(h, look, nil)
+			tt, swatch := mountReferenceSidebar(h, look, nil)
 			start := sidebarCenter(sidebarItem(t, tt, "Alpha").Bounds)
-			tt.Advance(250 * time.Millisecond)
-			tt.Press(start.X, start.Y)
+			h.clock = h.clock.Add(250 * time.Millisecond)
+			tt.Frame()
+			tt.Press(start, 0)
 			for n, f := range quietref.Read(t, "pins", 62) {
 				switch f.Text("event") {
 				case "past-c":
-					tt.Move(start.X+45, start.Y+70)
+					tt.MoveTo(mygo.Point{X: start.X + 45, Y: start.Y + 70})
 				case "past-b":
-					tt.Move(start.X-25, start.Y+35)
+					tt.MoveTo(mygo.Point{X: start.X - 25, Y: start.Y + 35})
 				case "drop":
-					tt.Release(start.X+45, start.Y+70)
+					tt.Release(mygo.Point{X: start.X + 45, Y: start.Y + 70})
 				}
 				if n > 1 {
-					referenceTick(tt)
+					referenceTick(h, tt, swatch)
 				}
 				s := h.state
 				d := s.lifted()
@@ -246,7 +268,7 @@ func TestQuietReferenceSidebarGPUIPaint(t *testing.T) {
 		t.Run(look.ID, func(t *testing.T) {
 			h := &sidebarFixture{entries: []Entry{{ID: "Reference", Children: referenceEntries()}}, props: SidebarProps{Selected: "Alpha"}}
 			h.props.OnSelect = func(id string) { h.props.Selected = id }
-			tt := mountReferenceSidebar(h, look, nil)
+			tt, _ := mountReferenceSidebar(h, look, nil)
 			var scale int
 			name := "light"
 			if look.Mode == token.Dark {
@@ -272,15 +294,14 @@ func TestQuietReferenceSidebarGPUIPaint(t *testing.T) {
 			base := strip()
 			for _, state := range []string{"hover", "cedar"} {
 				if state == "hover" {
-					at := sidebarCenter(sidebarItem(t, tt, "Beta").Bounds)
-					tt.Move(at.X, at.Y)
+					tt.MoveTo(sidebarCenter(sidebarItem(t, tt, "Beta").Bounds))
 				} else {
 					if err := tt.Click("Cedar"); err != nil {
 						t.Fatal(err)
 					}
-					tt.Move(265, 210)
+					tt.MoveTo(mygo.Point{X: 265, Y: 210})
 				}
-				tt.Advance(time.Second)
+				h.step(tt, sidebarReferenceTick, 64)
 				for i, pixel := range strip() {
 					dy := i - 2*scale
 					want := slices.ContainsFunc(bands, func(f quietref.Frame) bool {

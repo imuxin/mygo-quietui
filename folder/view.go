@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -14,15 +15,16 @@ import (
 // TrackPage binds the padded page inside its scroll area. Each pane starts at
 // the top when shown or when a field or direction is chosen.
 func (o *Order) TrackPage(page mygo.Element) {
-	if !page.Valid() {
+	if o == nil || !page.Valid() {
 		return
 	}
-	seen := mygo.Local(page, "folder sort scroll", func() int { return -1 })
-	if *seen != o.scrollRequest {
-		page.ScrollIntoView(mygo.ScrollIntoViewOptions{Block: mygo.ScrollStart})
-		*seen = o.scrollRequest
+	if o.scrollSig == nil {
+		o.scrollSig = mygo.NewSignal(o.scrollRequest)
 	}
-	page.OnUnmount(o.RefreshVisits)
+	mygo.Watch(o.scrollSig.Get, func(int, int) {
+		page.ScrollIntoView(mygo.ScrollIntoViewOptions{Align: s.Start})
+	})
+	mygo.OnCleanup(o.RefreshVisits)
 }
 
 // MenuItems builds Quiet's sort choices for a page's display menu.
@@ -83,40 +85,55 @@ type DocumentProps struct {
 	Actions  CardActions
 }
 
-func cardButton(c *mygo.Context, title string, w float32) mygo.Element {
+func cardButton(title string, w float32) mygo.Element {
 	if w <= 0 {
 		w = 200
 	}
-	return mygo.ButtonBase(c).Size(w, w*(6.0/5)).MinWidth(0).Padding(0).Shrink(0).Radius(18).Label(title).Cursor(mygo.CursorPointer).FocusRing(true)
-}
-
-func hotCard(el mygo.Element) bool {
-	return el.Hovered() || el.FocusVisible() || (el.FocusWithin() && !el.Focused())
+	return mygo.ButtonBase().Style(s.Width(w), s.Height(w*6/5), s.MinWidth(0), s.Padding(0), s.NoShrink(true), s.Radius(18), s.Cursor(s.CursorPointer)).Label(title).FocusRing(true)
 }
 
 // FolderCard exposes the same live hover, press and front-page rendering as Collection.
-func FolderCard(c *mygo.Context, p FolderProps) mygo.Element {
-	el := cardButton(c, p.Folder.Title, p.Width)
+func FolderCard(p FolderProps) mygo.Element {
+	c := mygo.Current()
+	th := theme.Bound()
+	el := cardButton(p.Folder.Title, p.Width)
 	if !el.Valid() {
 		return el
 	}
-	f := mygo.Local(el, "folder motion", newMotion)
-	timer := mygo.Local(el, "clock", func() clock { return clock{} })
+	f := newMotion()
+	timer := clock{last: c.Now()}
 	w := p.Width
 	if w <= 0 {
 		w = 200
 	}
-	if f.step(timer.seconds(c.Now()), hotCard(el), false, w, w*1.2) {
-		c.AnimationFrame()
+	hovered := mygo.NewSignal(false)
+	el.OnHover(hovered.Set)
+	lift := mygo.NewSignal[float32](0)
+	reveal := mygo.NewSignal[float32](0)
+	hotNow := false
+	hot := func() bool {
+		return hovered.Get() || el.FocusVisible() || (el.FocusWithin() && !el.Focused())
 	}
-	el.HandleInput(func(e mygo.InputEvent) bool {
-		if e.Kind == mygo.InputPointerDown && e.Button == 0 {
-			f.press()
-			return true
-		}
-		return false
+	loop := mygo.OnFrame(func(fr mygo.Frame) bool {
+		moving := f.step(timer.seconds(fr.Now), hotNow, false, w, w*1.2)
+		lift.Set(f.lift())
+		reveal.Set(unit(f.open.p - f.mouth.p))
+		el.Repaint()
+		return moving
 	})
-	e := entry{Item: Item{ID: p.Folder.ID, IsFolder: true}, title: p.Folder.Title}
+	loop.Stop()
+	mygo.Watch(hot, func(v, prev bool) {
+		hotNow = v
+		if v != prev {
+			loop.Start()
+		}
+	})
+	el.OnPointer(func(e mygo.PointerEvent) {
+		if e.Kind == mygo.PointerPress && e.Button == 0 {
+			f.press()
+			loop.Start()
+		}
+	})
 	var pages []Document
 	for _, doc := range p.Documents {
 		pages = insertPaper(pages, doc, f.front)
@@ -125,53 +142,130 @@ func FolderCard(c *mygo.Context, p FolderProps) mygo.Element {
 	if p.ItemCount != nil {
 		itemCount = max(0, *p.ItemCount)
 	}
-	folderFace(c, el, e, pages, itemCount, f, p.Actions, false, materialOf(theme.Current(c)))
-	if el.Clicked() && p.OnOpen != nil {
-		p.OnOpen(p.Folder.ID)
+	caption := fmt.Sprintf("%d 项", itemCount)
+	el.Description("文件夹，" + caption).Draw(func(pr *mygo.Painter, r mygo.Rect) {
+		drawFolder(pr, r, &f, pages, materialOf(th()))
+	})
+	el.Children(func() {
+		folderFaceControls(
+			Item{ID: p.Folder.ID, IsFolder: true},
+			func() string { return p.Folder.Title },
+			func() string { return caption },
+			lift.Get,
+			reveal.Get,
+			p.Actions,
+			func() bool { return false },
+			th,
+			nil,
+		)
+	})
+	if p.OnOpen != nil {
+		el.OnClick(func() { p.OnOpen(p.Folder.ID) })
 	}
 	return el
 }
 
-func folderFace(c *mygo.Context, el mygo.Element, e entry, pages []Document, itemCount int, f *folderMotion, actions CardActions, dragging bool, m material) {
-	caption := fmt.Sprintf("%d 项", itemCount)
-	el.Description("文件夹，" + caption).Draw(func(p *mygo.Painter, r mygo.Rect) { drawFolder(p, r, f, pages, m) })
-	el.Children(func() {
-		bottom := 14 - f.lift()
-		tools := mygo.Row(c).Absolute().Right(14).Bottom(bottom).Gap(8).AlignItems(mygo.Center)
-		width := actionButtons(c, tools, e, actions, unit(f.open.p-f.mouth.p), dragging)
-		mygo.Column(c).Absolute().Left(16).Right(14 + width).Bottom(bottom).MinWidth(0).IgnoreInput(true).Children(func() {
-			mygo.Text(c, e.title).SingleLine().FontSize(15).FixedLineHeight(22).FontWeight(600).TextColor(m.ink)
-			mygo.Text(c, caption).SingleLine().FontSize(12).FixedLineHeight(18).TextColor(m.caption)
-		})
+func (cs *cardState) renderFolderFace(actions CardActions, dragging func() bool, th func() *token.Theme, onMutate func()) {
+	folderFaceControls(
+		cs.item,
+		cs.title.Get,
+		func() string { return fmt.Sprintf("%d 项", cs.itemCount.Get()) },
+		cs.lift.Get,
+		cs.reveal.Get,
+		actions,
+		dragging,
+		th,
+		onMutate,
+	)
+}
+
+func folderFaceControls(item Item, title, caption func() string, lift, reveal func() float32, actions CardActions, dragging func() bool, th func() *token.Theme, onMutate func()) {
+	bottom := func() float32 { return 14 - lift() }
+	tools := mygo.Row().Style(s.Position(s.Absolute), s.Right(14), s.Bottom(bottom), s.Gap(8), s.Align(s.Center))
+	widthFn := actionButtons(tools, item, title, actions, reveal, dragging, onMutate)
+	mygo.Column().Style(
+		s.Position(s.Absolute),
+		s.Left(16),
+		s.Right(func() float32 { return 14 + widthFn() }),
+		s.Bottom(bottom),
+		s.MinWidth(0),
+	).IgnoreInput(true).Children(func() {
+		mygo.Text(title).Style(s.SingleLine(true), s.FontSize(15), s.FixedLineHeight(22), s.FontWeight(600), s.TextColor(func() s.Color { return materialOf(th()).ink }))
+		mygo.Text(caption).Style(s.SingleLine(true), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(func() s.Color { return materialOf(th()).caption }))
 	})
 }
 
 // DocumentCard opens with a pointer, keyboard or assistive technology.
-func DocumentCard(c *mygo.Context, p DocumentProps) mygo.Element {
-	el := cardButton(c, p.Document.Title, p.Width)
+func DocumentCard(p DocumentProps) mygo.Element {
+	th := theme.Bound()
+	el := cardButton(p.Document.Title, p.Width)
 	if !el.Valid() {
 		return el
 	}
-	e := entry{Item: Item{ID: p.Document.ID}, title: p.Document.Title, doc: &p.Document}
-	documentFace(c, el, e, p.Actions, false, theme.Current(c))
-	if el.Clicked() && p.OnOpen != nil {
-		p.OnOpen(p.Document.ID)
+	hovered := mygo.NewSignal(false)
+	el.OnHover(hovered.Set)
+	hot := func() bool {
+		return hovered.Get() || el.FocusVisible() || (el.FocusWithin() && !el.Focused())
+	}
+	doc := p.Document
+	el.Children(func() {
+		documentFaceControls(
+			Item{ID: doc.ID},
+			func() string { return doc.Title },
+			func() *Document { return &doc },
+			nil,
+			hot,
+			p.Actions,
+			func() bool { return false },
+			th,
+			nil,
+		)
+	})
+	if p.OnOpen != nil {
+		el.OnClick(func() { p.OnOpen(p.Document.ID) })
 	}
 	return el
 }
 
-func documentFace(c *mygo.Context, el mygo.Element, e entry, actions CardActions, dragging bool, t *token.Theme) {
-	m := materialOf(t)
-	hot := hotCard(el)
-	el.Children(func() {
-		shadow := mygo.Box(c).Absolute().Left(6).Right(6).Top(10).Bottom(0).Radius(19.2).IgnoreInput(true)
-		theme.ApplyShadow(shadow, t.Shadows.Sheet)
-		face := mygo.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).IgnoreInput(true)
-		theme.Surface(face, m.base, 32).Border(.5, m.tint.Alpha(.14)).Draw(func(p *mygo.Painter, r mygo.Rect) { drawPreview(p, r, *e.doc, 18, 32, m) })
-		tools := mygo.Row(c).Absolute().Top(8).Right(8)
-		if actionButtons(c, tools, e, actions, visible(hot), dragging) > 0 || hot {
-			mygo.Box(c).Absolute().Left(-3).Right(-3).Top(-3).Bottom(-3).Radius(35).Border(3, m.tint.Alpha(.07)).IgnoreInput(true)
+func (cs *cardState) renderDocumentFace(actions CardActions, dragging func() bool, th func() *token.Theme, onMutate func()) {
+	documentFaceControls(
+		cs.item,
+		cs.title.Get,
+		func() *Document { return cs.doc },
+		&cs.faceEl,
+		cs.isHot,
+		actions,
+		dragging,
+		th,
+		onMutate,
+	)
+}
+
+func documentFaceControls(item Item, title func() string, docFn func() *Document, faceRef *mygo.Element, hot func() bool, actions CardActions, dragging func() bool, th func() *token.Theme, onMutate func()) {
+	mygo.Box().Style(
+		s.Position(s.Absolute), s.Left(6), s.Right(6), s.Top(10), s.Bottom(0), s.Radius(19.2),
+		s.Dynamic(func() s.Attr { return theme.ShadowAttr(th().Shadows.Sheet) }),
+	).IgnoreInput(true)
+	face := mygo.Box().Style(
+		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+		s.BorderWidth(.5), s.BorderColor(func() s.Color { return materialOf(th()).tint.Alpha(.14) }),
+	).IgnoreInput(true)
+	theme.SurfaceFunc(face, func() s.Color { return materialOf(th()).base }, func() float32 { return 32 })
+	face.Draw(func(p *mygo.Painter, r mygo.Rect) {
+		if doc := docFn(); doc != nil {
+			drawPreview(p, r, *doc, 18, 32, materialOf(th()))
 		}
+	})
+	if faceRef != nil {
+		*faceRef = face
+	}
+	tools := mygo.Row().Style(s.Position(s.Absolute), s.Top(8), s.Right(8))
+	widthFn := actionButtons(tools, item, title, actions, func() float32 { return visible(hot()) }, dragging, onMutate)
+	mygo.Show(func() bool { return widthFn() > 0 || hot() }, func() {
+		mygo.Box().Style(
+			s.Position(s.Absolute), s.Left(-3), s.Right(-3), s.Top(-3), s.Bottom(-3), s.Radius(35),
+			s.BorderWidth(3), s.BorderColor(func() s.Color { return materialOf(th()).tint.Alpha(.07) }),
+		).IgnoreInput(true)
 	})
 }
 
@@ -184,114 +278,176 @@ func visible(on bool) float32 {
 
 // The menu owns its open flag. Its trigger and the neighbouring plus stay
 // visible while the pointer is in the popup. At rest a press passes through.
-func actionButtons(c *mygo.Context, row mygo.Element, e entry, actions CardActions, reveal float32, dragging bool) float32 {
-	newDoc := e.IsFolder && actions.NewDocument != nil
+func actionButtons(row mygo.Element, item Item, title func() string, actions CardActions, reveal func() float32, dragging func() bool, onMutate func()) func() float32 {
+	c := mygo.Current()
+	th := theme.Bound()
+	newDoc := item.IsFolder && actions.NewDocument != nil
 	var commands []MenuAction
 	if actions.Menu != nil {
-		commands = actions.Menu(e.Item)
+		commands = actions.Menu(item)
 	}
 	if !newDoc && len(commands) == 0 {
-		return 0
+		return func() float32 { return 0 }
 	}
-	open := mygo.Local(row, "more", func() bool { return false })
-	if *open {
-		reveal = 1
-	}
-	t := theme.Current(c)
-	var width float32
-	button := func(el mygo.Element, glyph icon.Name, label string) {
-		el.Label(label).Tooltip(label).Size(26, 26).Padding(0).AlignItems(mygo.Center).Justify(mygo.Center).Radius(13).
-			Border(1, theme.Color(t.Colors.Border)).Background(theme.Color(t.Colors.Background)).FocusRing(true).
-			Cursor(mygo.CursorPointer).IgnoreInput(dragging || reveal <= 0).Opacity(reveal)
-		if el.Hovered() || *open && glyph == "ellipsis" {
-			el.Background(theme.Color(t.Colors.Muted))
+	open := mygo.NewSignal(false)
+	effReveal := func() float32 {
+		if open.Get() {
+			return 1
 		}
-		// The inner control receives its press ahead of the draggable card.
-		el.HandleInput(func(mygo.InputEvent) bool { return false })
-		el.Children(func() {
-			icon.Glyph(c, glyph, 16*(.7+.3*reveal), theme.Color(t.Colors.MutedForeground)).IgnoreInput(true)
-		})
-		width += 34 * reveal
+		return reveal()
 	}
+	count := 0
+	button := func(el mygo.Element, glyph icon.Name, label func() string) {
+		count++
+		btnHovered := mygo.NewSignal(false)
+		el.OnHover(btnHovered.Set)
+		el.Label(label).Tooltip(label).FocusRing(true).IgnoreInput(func() bool {
+			return dragging() || effReveal() <= 0
+		}).Style(
+			s.Width(26), s.Height(26), s.Padding(0), s.Align(s.Center), s.Justify(s.Center), s.Radius(13),
+			s.BorderWidth(1), s.BorderColor(func() s.Color { return theme.Color(th().Colors.Border) }),
+			s.Background(func() s.Color {
+				t := th()
+				if btnHovered.Get() || (glyph == "ellipsis" && open.Get()) {
+					return theme.Color(t.Colors.Muted)
+				}
+				return theme.Color(t.Colors.Background)
+			}),
+			s.Cursor(s.CursorPointer),
+			mygo.LiveOpacity(effReveal),
+		)
+		el.Children(func() {
+			icon.Glyph(glyph, 16, s.Transparent).Style(
+				s.TextColor(func() s.Color { return theme.Color(th().Colors.MutedForeground) }),
+				s.Scale(func() float32 { return .7 + .3*effReveal() }),
+			).IgnoreInput(true)
+		})
+	}
+	winSize := c.Size()
 	row.Children(func() {
 		if newDoc {
-			b := mygo.ButtonBase(c.Key("new"))
-			button(b, "plus", "在“"+e.title+"”中新建文档")
-			if b.Clicked() {
-				actions.NewDocument(e.ID)
-			}
+			b := mygo.ButtonBase().Key("new")
+			button(b, "plus", func() string { return "在“" + title() + "”中新建文档" })
+			b.OnClick(func() {
+				actions.NewDocument(item.ID)
+				if onMutate != nil {
+					onMutate()
+				}
+			})
 		}
 		if len(commands) == 0 {
 			return
 		}
-		menu := mygo.MenuBase(c.Key("more"), open)
-		button(menu.Trigger, "ellipsis", "“"+e.title+"”的更多操作")
+		menu := mygo.MenuBase(open)
+		menu.Trigger.Key("more")
+		button(menu.Trigger, "ellipsis", func() string { return "“" + title() + "”的更多操作" })
 		menu.Popup(func(panel mygo.Element) {
-			w, _ := c.Size()
-			panel.Column().Width(min(184, max(1, w-16))).Padding(4).Margin(4, 0, 0, 0).AttachEdgeMargin(8).
-				AttachTo(menu.Trigger, mygo.AnchorBottomEnd, mygo.AnchorTopEnd)
-			theme.Surface(panel, theme.Color(t.Colors.Popover), t.Geo.ControlRadius)
-			theme.ApplyShadow(panel, t.Shadows.Popover)
-			for _, action := range commands {
-				b := menu.Item().Label(action.Label).Disabled(action.Run == nil).Height(t.Geo.MenuRow).PaddingX(8).AlignItems(mygo.Center)
-				if b.Highlighted() {
-					theme.Surface(b, theme.Color(t.Colors.Accent), t.Geo.RowRadius)
-				}
+			panel.Style(
+				s.Direction(s.Vertical),
+				s.Width(func() float32 { return min(184, max(1, winSize.Get().Width-16)) }),
+				s.Dynamic(func() s.Attr {
+					t := th()
+					return s.Of(
+						s.Padding(t.Geo.ResolvedMenu().Padding),
+						theme.ShadowAttr(t.Shadows.Popover),
+					)
+				}),
+			)
+			theme.SurfaceFunc(
+				panel,
+				func() s.Color { return theme.Color(th().Colors.Popover) },
+				func() float32 { return th().Geo.ResolvedMenu().Radius },
+			)
+			cmds := commands
+			if actions.Menu != nil {
+				cmds = actions.Menu(item)
+			}
+			for _, action := range cmds {
+				b := menu.Item().Label(action.Label).Disabled(action.Run == nil).Style(
+					s.Align(s.Center),
+					s.Dynamic(func() s.Attr {
+						t := th()
+						mg := t.Geo.ResolvedMenu()
+						return s.Of(
+							s.Height(mg.RowHeight),
+							s.PaddingX(mg.PaddingX),
+							s.Radius(mg.RowRadius),
+							s.Focused(s.Background(theme.Color(t.Colors.Accent))),
+						)
+					}),
+				)
 				b.Children(func() {
-					mygo.Text(c, action.Label).SingleLine().FontSize(t.Geo.Body).TextColor(theme.Color(t.Colors.Foreground))
+					mygo.Text(action.Label).Style(
+						s.SingleLine(true),
+						s.Dynamic(func() s.Attr {
+							t := th()
+							mg := t.Geo.ResolvedMenu()
+							return s.Of(
+								s.FontSize(mg.FontSize),
+								s.FixedLineHeight(mg.LineHeight),
+								s.TextColor(theme.Color(t.Colors.Foreground)),
+							)
+						}),
+					)
 				})
-				if b.Clicked() && action.Run != nil {
-					action.Run()
+				if action.Run != nil {
+					run := action.Run
+					b.OnClick(func() {
+						run()
+						if onMutate != nil {
+							onMutate()
+						}
+					})
 				}
 			}
-		})
+		}, mygo.Placement{Side: mygo.SideBottom, Align: s.End, Offset: 4, EdgeMargin: 8})
 	})
-	return width
+	return func() float32 { return float32(count) * 34 * effReveal() }
 }
 
 func (e entry) glyph() icon.Name {
+	return glyphFor(e.Item, e.doc)
+}
+
+func glyphFor(item Item, doc *Document) icon.Name {
 	switch {
-	case e.IsFolder:
+	case item.IsFolder:
 		return "folder"
-	case e.doc.Kind == Database:
+	case doc != nil && doc.Kind == Database:
 		return "doc-table"
-	case e.doc.Kind == Board:
+	case doc != nil && doc.Kind == Board:
 		return "board"
 	default:
 		return "doc"
 	}
 }
 
-func rowName(c *mygo.Context, e entry, m material) {
-	icon.Glyph(c, e.glyph(), 20, m.caption).Shrink(0).IgnoreInput(true)
-	mygo.Text(c, e.title).MinWidth(0).Grow(1).SingleLine().FontSize(15).TextColor(m.ink).IgnoreInput(true)
+func rowName(glyph icon.Name, title func() string, th func() *token.Theme) {
+	icon.Glyph(glyph, 20, s.Transparent).Style(
+		s.TextColor(func() s.Color { return materialOf(th()).caption }),
+		s.NoShrink(true),
+	).IgnoreInput(true)
+	mygo.Text(title).Style(s.MinWidth(0), s.Grow(1), s.SingleLine(true), s.FontSize(15), s.TextColor(func() s.Color { return materialOf(th()).ink })).IgnoreInput(true)
 }
 
-func listFace(c *mygo.Context, el mygo.Element, e entry, props CollectionProps, dragging, over bool, width float32, t *token.Theme) {
-	m := materialOf(t)
-	hot := hotCard(el)
-	el.Row().AlignItems(mygo.Center).Gap(10).PaddingX(12).Radius(t.Geo.RowRadius)
-	if over {
-		el.Background(theme.Color(t.Colors.Accent))
-	} else if hot {
-		el.Background(m.muted)
-	} else {
-		el.Draw(func(p *mygo.Painter, r mygo.Rect) {
-			p.Line(r.X, r.Y+r.H-.5, r.X+r.W, r.Y+r.H-.5, .5, m.tint.Alpha(.12))
-		})
+func formatDate(at time.Time) string {
+	if at.IsZero() {
+		return "—"
 	}
-	el.Children(func() {
-		rowName(c, e, m)
-		date := func(at time.Time) string {
-			if at.IsZero() {
-				return "—"
-			}
-			return at.Format("2006-01-02")
-		}
-		listDates(c, width, date(e.dates.modified), date(e.dates.created), date(props.Order.visited(e)), m.caption)
-		tools := mygo.Row(c).Width(actionRoom(props.Actions)).Justify(mygo.End).Gap(8).Shrink(0)
-		actionButtons(c, tools, e, props.Actions, visible(hot), dragging)
-	})
+	return at.Format("2006-01-02")
+}
+
+func (cs *cardState) renderListFace(props CollectionProps, dragging func() bool, width mygo.Reader[float32], th func() *token.Theme, onMutate func()) {
+	rowName(glyphFor(cs.item, cs.doc), cs.title.Get, th)
+	listDates(
+		width,
+		func() string { return formatDate(cs.dates.Get().modified) },
+		func() string { return formatDate(cs.dates.Get().created) },
+		func() string { return formatDate(cs.dates.Get().visited) },
+		func() s.Color { return materialOf(th()).caption },
+	)
+	tools := mygo.Row().Style(s.Width(actionRoom(props.Actions)), s.Justify(s.End), s.Gap(8), s.NoShrink(true))
+	actionButtons(tools, cs.item, cs.title.Get, props.Actions, func() float32 { return visible(cs.isHot()) }, dragging, onMutate)
 }
 
 func actionRoom(actions CardActions) float32 {
@@ -305,13 +461,14 @@ func actionRoom(actions CardActions) float32 {
 	return room
 }
 
-func listDates(c *mygo.Context, width float32, modified, created, visited string, color mygo.Color) {
+func listDates(width mygo.Reader[float32], modified, created, visited func() string, color func() s.Color) {
 	for _, column := range [...]struct {
-		text     string
+		text     func() string
 		minWidth float32
 	}{{modified, 440}, {created, 760}, {visited, 600}} {
-		if width >= column.minWidth {
-			mygo.Text(c, column.text).Width(100).Shrink(0).SingleLine().FontSize(13).TextColor(color).IgnoreInput(true)
-		}
+		col := column
+		mygo.Show(func() bool { return width.Get() >= col.minWidth }, func() {
+			mygo.Text(col.text).Style(s.Width(100), s.NoShrink(true), s.SingleLine(true), s.FontSize(13), s.TextColor(color)).IgnoreInput(true)
+		})
 	}
 }

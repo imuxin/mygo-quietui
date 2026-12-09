@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/board"
 	"github.com/imuxin/mygo-quietui/board/boardexample"
@@ -15,29 +16,64 @@ import (
 )
 
 // folderHome is the content below the shell's single 48-point header.
-func (g *gallery) folderHome(c *mygo.Context) {
-	if !c.Valid() {
-		return
-	}
+func (g *gallery) folderHome(id string, paneSize mygo.Reader[mygo.Size]) {
+	c := mygo.Current()
+	getTheme := theme.Bound()
 	s := &g.library
-	id := g.route().folderID
-	root := mygo.Column(c.Key(id)).FillWidth().MinWidth(0).Gap(20).Padding(16, 24, 32).ContextMenu(s.viewMenu)
+	root := mygo.Column().Key(id).Style(
+		style.Width(style.Fill), style.MinWidth(0), style.Gap(20), style.Padding(16, 24, 32),
+	).ContextMenu(s.viewMenu)
 	s.order.TrackPage(root)
 	openItem := func(item folder.Item) { g.openItem(s, item, c.Now()) }
+	isEmpty := func() bool {
+		g.collectionRevSig.Get()
+		g.treeRevSig.Get()
+		s.orderRevSig.Get()
+		return len(s.library.Items(id)) == 0
+	}
 	root.Children(func() {
-		folder.Collection(c.Key("工作区文件"), folder.CollectionProps{
-			Library: &s.library, FolderID: id, List: s.list, Order: s.order, OnPlace: s.library.Place,
-			OnOpenFolder: func(id string) { openItem(folder.Item{ID: id, IsFolder: true}) }, OnOpenDocument: func(id string) { openItem(folder.Item{ID: id}) },
-			Actions: folder.CardActions{NewDocument: func(parent string) { s.newDocument(parent, false) }, Menu: func(item folder.Item) []folder.MenuAction { return g.itemMenu(id, item, openItem) }},
-		})
-		if len(s.library.Items(id)) == 0 {
-			mygo.Column(c).FillWidth().PaddingY(32).AlignItems(mygo.Center).Gap(12).Children(func() {
-				mygo.Text(c, "这个文件夹还是空的").FontSize(14).TextColor(theme.Color(theme.Current(c).Colors.MutedForeground))
-				if quiet.Button(c, "新建文档", quiet.ButtonProps{Icon: "plus", Variant: quiet.ButtonOutline, Size: quiet.SizeSM}).Clicked() {
-					s.newDocument(id, false)
+		mygo.Dynamic(func() {
+			list := s.listSig.Get()
+			s.orderRevSig.Get()
+			g.collectionRevSig.Get()
+			var initialWidth float32
+			if paneSize != nil {
+				if pw := paneSize.Peek().Width; pw > 48 {
+					initialWidth = pw - 48
 				}
+			}
+			folder.Collection(folder.CollectionProps{
+				Library:        &s.library,
+				FolderID:       id,
+				List:           list,
+				Order:          s.order,
+				Width:          initialWidth,
+				OnOpenFolder:   func(childID string) { openItem(folder.Item{ID: childID, IsFolder: true}) },
+				OnOpenDocument: func(docID string) { openItem(folder.Item{ID: docID}) },
+				OnPlace: func(item folder.Item, parent string, before folder.Item) bool {
+					if !s.library.Place(item, parent, before) {
+						return false
+					}
+					g.bumpTree()
+					return true
+				},
+				Actions: folder.CardActions{
+					NewDocument: func(parent string) { s.newDocument(parent, false) },
+					Menu:        func(item folder.Item) []folder.MenuAction { return g.itemMenu(id, item, openItem) },
+				},
+			}).Key("工作区文件")
+		})
+		mygo.Show(isEmpty, func() {
+			mygo.Column().Style(style.Width(style.Fill), style.Padding(32, 0, 32, 0), style.Align(style.Center), style.Gap(12)).Children(func() {
+				mygo.Text("这个文件夹还是空的").Style(
+					style.FontSize(14),
+					style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+				)
+				quiet.Button("新建文档", quiet.ButtonProps{Icon: "plus", Variant: quiet.ButtonOutline, Size: quiet.SizeSM}).OnClick(func() {
+					s.newDocument(id, false)
+				})
 			})
-		}
+		})
 	})
 }
 
@@ -50,6 +86,13 @@ type folderWorkspace struct {
 	order    folder.Order
 	draft    folderDraft
 	nextID   int
+
+	listSig       *mygo.Signal[bool]
+	orderRevSig   *mygo.Signal[uint64]
+	draftOpenSig  *mygo.Signal[bool]
+	draftTitleSig *mygo.Signal[string]
+	draftBodySig  *mygo.Signal[string]
+	draftRevSig   *mygo.Signal[uint64]
 }
 
 type folderDraft struct {
@@ -59,13 +102,27 @@ type folderDraft struct {
 	title, body    string
 }
 
+func (s *folderWorkspace) setList(v bool) {
+	s.list = v
+	s.listSig.Set(v)
+}
+
+func (s *folderWorkspace) bumpOrder() {
+	s.orderRevSig.Set(s.orderRevSig.Peek() + 1)
+}
+
+func (s *folderWorkspace) openDraft(d folderDraft) {
+	d.open = true
+	s.draft = d
+	s.draftTitleSig.Set(d.title)
+	s.draftBodySig.Set(d.body)
+	s.draftRevSig.Set(s.draftRevSig.Peek() + 1)
+	s.draftOpenSig.Set(true)
+}
+
 func (s *folderWorkspace) viewMenu(menu *mygo.Menu) {
-	if menu.Item("宫格").Radio(!s.list).Chosen() {
-		s.list = false
-	}
-	if menu.Item("列表").Radio(s.list).Chosen() {
-		s.list = true
-	}
+	menu.Item("宫格").Checked(!s.list).OnClick(func() { s.setList(false) })
+	menu.Item("列表").Checked(s.list).OnClick(func() { s.setList(true) })
 }
 
 func (s *folderWorkspace) folderTitle(id string) string {
@@ -95,12 +152,12 @@ func (g *gallery) openItemAt(s *folderWorkspace, item folder.Item, now time.Time
 			return
 		}
 		g.navigate(galleryRoute{pageID: homeID, folderID: doc.FolderID, row: row})
-		s.draft = folderDraft{open: true, item: item, title: doc.Title, body: strings.Join(doc.Lines, "\n")}
+		s.openDraft(folderDraft{item: item, title: doc.Title, body: strings.Join(doc.Lines, "\n")})
 	}
 }
 
 func (s *folderWorkspace) newDocument(parent string, markdown bool) {
-	s.draft = folderDraft{open: true, parent: parent, markdown: markdown}
+	s.openDraft(folderDraft{parent: parent, markdown: markdown})
 }
 
 func (g *gallery) itemMenu(folderID string, item folder.Item, open func(folder.Item)) []folder.MenuAction {
@@ -111,62 +168,94 @@ func (g *gallery) itemMenu(folderID string, item folder.Item, open func(folder.I
 	}
 	if folderID != "" {
 		_, parent := s.library.LookupFolder(folderID)
-		items = append(items, folder.MenuAction{Label: "移到“" + s.folderTitle(parent) + "”", Run: func() { s.library.Place(item, parent, folder.Item{}) }})
+		items = append(items, folder.MenuAction{Label: "移到“" + s.folderTitle(parent) + "”", Run: func() {
+			if s.library.Place(item, parent, folder.Item{}) {
+				g.bumpLibrary()
+			}
+		}})
 	}
 	return items
 }
 
-func (s *folderWorkspace) editDialog(c *mygo.Context, openFolder func(string)) {
-	d := &s.draft
-	if !d.open {
-		return
-	}
-	heading := "新建文档"
-	if d.markdown {
-		heading = "新建 Markdown"
-	}
-	if d.item.ID != "" {
-		heading = "编辑文档"
-	}
-	quiet.Dialog(c, &d.open, heading, quiet.DialogProps{
-		Body: func() {
-			quiet.Field(c, &d.title, quiet.FieldProps{AriaLabel: "标题", Placeholder: "标题"})
-			if note := s.library.LookupDocument(d.item.ID); note != nil && note.Image != nil {
-				w, h := note.Image.Size()
-				mygo.Image(c, note.Image).FillWidth().AspectRatio(float32(w) / float32(h)).MaxHeight(180).Fit(mygo.Contain).Label(note.Title)
-			}
-			quiet.Textarea(c, &d.body, quiet.FieldProps{AriaLabel: "正文", Placeholder: "正文"})
-		},
-		Footer: func() {
-			if quiet.Button(c, "取消", quiet.ButtonProps{Variant: quiet.ButtonGhost}).Clicked() {
-				d.open = false
-			}
-			if quiet.Button(c, "保存", quiet.ButtonProps{Disabled: strings.TrimSpace(d.title) == ""}).Clicked() {
-				s.saveDraft(c.Now(), openFolder)
-			}
-		},
+func (s *folderWorkspace) editDialog(openFolder func(string), onMutate func()) {
+	c := mygo.Current()
+	mygo.Watch(s.draftOpenSig.Get, func(open, _ bool) {
+		s.draft.open = open
+	})
+	mygo.DynamicOn(s.draftRevSig.Get, func(_ uint64) {
+		d := s.draft
+		if !d.open {
+			return
+		}
+		heading := "新建文档"
+		if d.markdown {
+			heading = "新建 Markdown"
+		}
+		if d.item.ID != "" {
+			heading = "编辑文档"
+		}
+		quiet.Dialog(s.draftOpenSig, heading, quiet.DialogProps{
+			Body: func() {
+				quiet.Field(s.draftTitleSig, quiet.FieldProps{AriaLabel: "标题", Placeholder: "标题"})
+				if note := s.library.LookupDocument(d.item.ID); note != nil && note.Image != nil {
+					w, h := note.Image.Size()
+					mygo.Image(note.Image).Fit(mygo.Contain).Style(
+						style.Width(style.Fill),
+						style.AspectRatio(float32(w)/float32(h)),
+						style.MaxHeight(180),
+					).Label(note.Title)
+				}
+				quiet.Textarea(s.draftBodySig, quiet.FieldProps{AriaLabel: "正文", Placeholder: "正文"})
+			},
+			Footer: func() {
+				quiet.Button("取消", quiet.ButtonProps{Variant: quiet.ButtonGhost}).OnClick(func() {
+					s.draftOpenSig.Set(false)
+				})
+				quiet.Button("保存", quiet.ButtonProps{
+					DisabledWhen: func() bool { return strings.TrimSpace(s.draftTitleSig.Get()) == "" },
+				}).OnClick(func() {
+					s.saveDraft(c.Now(), openFolder, onMutate)
+				})
+			},
+		})
 	})
 }
 
-func (s *folderWorkspace) saveDraft(now time.Time, openFolder func(string)) {
+func (s *folderWorkspace) saveDraft(now time.Time, openFolder func(string), onMutate func()) {
 	d := s.draft
 	s.draft.open = false
-	title := strings.TrimSpace(d.title)
-	lines := strings.Split(d.body, "\n")
+	s.draftOpenSig.Set(false)
+	title := strings.TrimSpace(s.draftTitleSig.Peek())
+	lines := strings.Split(s.draftBodySig.Peek(), "\n")
 	if doc := s.library.LookupDocument(d.item.ID); doc != nil {
 		doc.Title, doc.Modified, doc.Lines = title, now, lines
+		if onMutate != nil {
+			onMutate()
+		}
 		return
 	}
 	s.nextID++
 	id := fmt.Sprintf("note-%d", s.nextID)
 	if s.library.AddDocument(folder.Document{ID: id, FolderID: d.parent, Title: title, Lines: lines, Created: now, Modified: now}) {
 		s.markdown[id] = d.markdown
+		if onMutate != nil {
+			onMutate()
+		}
 		openFolder(d.parent)
 	}
 }
 
 func newFolderHome(guide, trip *board.State) folderWorkspace {
-	s := folderWorkspace{storyID: map[string]string{}, markdown: map[string]bool{}}
+	s := folderWorkspace{
+		storyID:       map[string]string{},
+		markdown:      map[string]bool{},
+		listSig:       mygo.NewSignal(false),
+		orderRevSig:   mygo.NewSignal[uint64](0),
+		draftOpenSig:  mygo.NewSignal(false),
+		draftTitleSig: mygo.NewSignal(""),
+		draftBodySig:  mygo.NewSignal(""),
+		draftRevSig:   mygo.NewSignal[uint64](0),
+	}
 	stamp := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	addFolder := func(id, title, parent string, daysAgo int) {
 		s.library.AddFolder(folder.Folder{ID: id, Title: title}, parent, stamp.AddDate(0, 0, -daysAgo))
@@ -226,83 +315,142 @@ func newFolderHome(guide, trip *board.State) folderWorkspace {
 func folderStories(home *folder.Library) []story {
 	journal, _ := home.LookupFolder("journal")
 	study := folder.Library{Folders: []folder.Folder{*journal}, Documents: append(home.Contents("journal"), *home.LookupDocument("loose-draft"))}
-	return []story{{ID: "folder-motion", Group: "动效", Title: "玻璃文件夹", Draw: func(c *mygo.Context) { folderMotionStory(c, &study) }}}
+	return []story{{ID: "folder-motion", Group: "动效", Title: "玻璃文件夹", Draw: func() { folderMotionStory(&study) }}}
 }
 
-type folderStudyState struct {
-	player   folder.Playback
-	selected int
-	current  string
-	detail   string
-}
-
-func folderMotionStory(c *mygo.Context, study *folder.Library) {
-	root := mygo.Column(c).FillWidth().MinWidth(0).Gap(14)
+func folderMotionStory(study *folder.Library) {
+	c := mygo.Current()
+	getTheme := theme.Bound()
+	root := mygo.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(14))
 	if !root.Valid() {
 		return
 	}
-	s := mygo.Local(root, "folder study", func() folderStudyState { return folderStudyState{} })
+	rootSize := root.Size()
+	player := &folder.Playback{}
+	selected := mygo.NewSignal(0)
+	selectedLabel := mygo.NewSignal("悬停与按压")
+	current := mygo.NewSignal("")
+	detail := mygo.NewSignal("")
+	sliderVal := mygo.NewSignal(0.0)
+
 	sequences := [...]folder.Sequence{folder.Hover, folder.Drop, folder.Return, folder.Reentry}
 	labels := []string{"悬停与按压", "拖入", "退回", "离开再进入"}
 	seek := func(n int) {
-		s.current, s.detail = "", ""
-		s.player.Seek(sequences[s.selected], n)
+		current.Set("")
+		detail.Set("")
+		player.Seek(sequences[selected.Peek()], n)
 	}
+	curFrame := func() (int, bool) {
+		_, f, playing := player.FrameAt(c.Now())
+		return f, playing
+	}
+	mygo.Watch(func() int {
+		f, _ := curFrame()
+		return f
+	}, func(f, _ int) {
+		sliderVal.Set(float64(f))
+	})
+
 	root.Children(func() {
-		if w := root.Bounds().W; w > 0 && w < 320 {
-			label := labels[s.selected]
-			if quiet.Select(c, &label, labels, quiet.FieldProps{AriaLabel: "动效片段"}).Changed() {
-				for i, value := range labels {
-					if value == label {
-						s.selected = i
+		narrow := func() bool {
+			w := rootSize.Get().Width
+			return w > 0 && w < 320
+		}
+		mygo.Show(narrow, func() {
+			quiet.Select(selectedLabel, labels, quiet.FieldProps{AriaLabel: "动效片段"}).OnChange(func() {
+				v := selectedLabel.Peek()
+				for i, label := range labels {
+					if label == v {
+						selected.Set(i)
+						break
 					}
 				}
 				seek(0)
-			}
-		} else if quiet.Segmented(c, &s.selected, []quiet.Segment{{Label: labels[0]}, {Label: labels[1]}, {Label: labels[2]}, {Label: labels[3]}}, quiet.ControlProps{AriaLabel: "动效片段"}).Changed() {
-			seek(0)
-		}
-		seq := sequences[s.selected]
-		_, frame, playing := s.player.FrameAt(c.Now())
-		mygo.Row(c).FillWidth().Wrap().AlignItems(mygo.Center).Gap(8).Children(func() {
-			if playing {
-				if quiet.Button(c, "暂停", quiet.ButtonProps{Icon: "pause", Variant: quiet.ButtonOutline, Size: quiet.SizeSM}).Clicked() {
-					seek(frame)
-				}
-			} else if quiet.Button(c, "重播", quiet.ButtonProps{Icon: "play", Variant: quiet.ButtonOutline, Size: quiet.SizeSM}).Clicked() {
-				s.current, s.detail = "", ""
-				s.player.Replay(seq)
-			}
-			if quiet.IconButton(c, "chevron-left", "上一帧", quiet.ButtonProps{Variant: quiet.ButtonGhost, Size: quiet.SizeSM, Disabled: frame <= 0}).Clicked() {
-				seek(frame - 1)
-			}
-			if quiet.IconButton(c, "chevron-right", "下一帧", quiet.ButtonProps{Variant: quiet.ButtonGhost, Size: quiet.SizeSM, Disabled: frame >= folder.LastFrame}).Clicked() {
-				seek(frame + 1)
-			}
-			value := float64(frame)
-			if mygo.Slider(c, &value, 0, folder.LastFrame).Step(1).Width(132).Label("动效帧").Changed() {
-				seek(int(value))
-			}
-			mygo.Text(c, fmt.Sprintf("%d / %d 帧", frame, folder.LastFrame)).FontSize(12).TextColor(theme.Color(theme.Current(c).Colors.MutedForeground))
-			if quiet.Button(c, "重置实操", quiet.ButtonProps{Variant: quiet.ButtonGhost, Size: quiet.SizeSM}).Clicked() {
-				s.player.Live()
-				s.current, s.detail = "", ""
-			}
+			})
+		}, func() {
+			quiet.Segmented(selected, []quiet.Segment{
+				{Label: labels[0]}, {Label: labels[1]}, {Label: labels[2]}, {Label: labels[3]},
+			}, quiet.ControlProps{AriaLabel: "动效片段"}).OnChange(func() {
+				selectedLabel.Set(labels[selected.Peek()])
+				seek(0)
+			})
 		})
-		mygo.Column(c).FillWidth().MinWidth(0).Padding(14, 12, 20).Gap(12).Children(func() {
-			if s.current != "" && quiet.Button(c, "返回上一级", quiet.ButtonProps{Icon: "chevron-left", Variant: quiet.ButtonGhost, Size: quiet.SizeSM}).Clicked() {
-				s.current, s.detail = "", ""
-			}
-			folder.MotionStudy(c, folder.CollectionProps{Library: study, FolderID: s.current,
-				OnOpenFolder: func(id string) { s.current, s.detail = id, "" }, OnOpenDocument: func(id string) {
-					if d := study.LookupDocument(id); d != nil {
-						s.detail = d.Title + "\n" + strings.Join(d.Lines, "\n")
-					}
-				},
-			}, &s.player)
+
+		mygo.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.Gap(8)).Children(func() {
+			mygo.Show(func() bool {
+				_, playing := curFrame()
+				return playing
+			}, func() {
+				quiet.Button("暂停", quiet.ButtonProps{Icon: "pause", Variant: quiet.ButtonOutline, Size: quiet.SizeSM}).OnClick(func() {
+					f, _ := curFrame()
+					seek(f)
+				})
+			}, func() {
+				quiet.Button("重播", quiet.ButtonProps{Icon: "play", Variant: quiet.ButtonOutline, Size: quiet.SizeSM}).OnClick(func() {
+					current.Set("")
+					detail.Set("")
+					player.Replay(sequences[selected.Peek()])
+				})
+			})
+			quiet.IconButton("chevron-left", "上一帧", quiet.ButtonProps{
+				Variant:      quiet.ButtonGhost,
+				Size:         quiet.SizeSM,
+				DisabledWhen: func() bool { f, _ := curFrame(); return f <= 0 },
+			}).OnClick(func() {
+				f, _ := curFrame()
+				seek(f - 1)
+			})
+			quiet.IconButton("chevron-right", "下一帧", quiet.ButtonProps{
+				Variant:      quiet.ButtonGhost,
+				Size:         quiet.SizeSM,
+				DisabledWhen: func() bool { f, _ := curFrame(); return f >= folder.LastFrame },
+			}).OnClick(func() {
+				f, _ := curFrame()
+				seek(f + 1)
+			})
+			mygo.StepSlider(sliderVal, 0, folder.LastFrame, 1).Style(style.Width(132)).Label("动效帧").OnChange(func() {
+				seek(int(sliderVal.Peek()))
+			})
+			mygo.Text(func() string {
+				f, _ := curFrame()
+				return fmt.Sprintf("%d / %d 帧", f, folder.LastFrame)
+			}).Style(
+				style.FontSize(12),
+				style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+			)
+			quiet.Button("重置实操", quiet.ButtonProps{Variant: quiet.ButtonGhost, Size: quiet.SizeSM}).OnClick(func() {
+				player.Live()
+				current.Set("")
+				detail.Set("")
+			})
 		})
-		if s.detail != "" {
-			mygo.Text(c, s.detail).FontSize(13)
-		}
+
+		mygo.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(12), style.Padding(14, 12, 20)).Children(func() {
+			mygo.Show(func() bool { return current.Get() != "" }, func() {
+				quiet.Button("返回上一级", quiet.ButtonProps{Icon: "chevron-left", Variant: quiet.ButtonGhost, Size: quiet.SizeSM}).OnClick(func() {
+					current.Set("")
+					detail.Set("")
+				})
+			})
+			mygo.DynamicOn(current.Get, func(folderID string) {
+				folder.MotionStudy(folder.CollectionProps{
+					Library:  study,
+					FolderID: folderID,
+					OnOpenFolder: func(id string) {
+						current.Set(id)
+						detail.Set("")
+					},
+					OnOpenDocument: func(id string) {
+						if d := study.LookupDocument(id); d != nil {
+							detail.Set(d.Title + "\n" + strings.Join(d.Lines, "\n"))
+						}
+					},
+				}, player)
+			})
+		})
+
+		mygo.Show(func() bool { return detail.Get() != "" }, func() {
+			mygo.Text(detail).Style(style.FontSize(13))
+		})
 	})
 }

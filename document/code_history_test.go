@@ -4,22 +4,26 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
 type codeHistoryWindow struct {
 	*mygo.Tester
-	panes int
+	panes *mygo.Signal[int]
 }
 
 func historyWindow(code *Code) *codeHistoryWindow {
-	w := &codeHistoryWindow{panes: 1}
+	w := &codeHistoryWindow{panes: mygo.NewSignal(1)}
 	block := New(code)
-	w.Tester = mygo.NewTester(func(c *mygo.Context) {
-		mygo.Row(c.Key(w.panes)).Fill().Children(func() {
-			for pane := range w.panes {
-				mygo.Column(c.Key(pane)).Width(400).Children(func() { block.View(c) })
-			}
+	w.Tester = mygo.NewTester(func() {
+		mygo.Dynamic(func() {
+			n := w.panes.Get()
+			mygo.Row().Key(n).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				for pane := range n {
+					mygo.Column().Key(pane).Style(s.Width(400)).Children(func() { block.View() })
+				}
+			})
 		})
 	}, 800, 420)
 	return w
@@ -39,14 +43,14 @@ func (w *codeHistoryWindow) field(t *testing.T, pane int, name string) mygo.Acce
 func (w *codeHistoryWindow) edit(t *testing.T, pane int, name string) {
 	t.Helper()
 	r := w.field(t, pane, name).Bounds
-	w.ClickAt(r.X+.25, r.Y+8)
+	w.ClickAt(pt(r.X+.25, r.Y+8))
 }
 
 func (w *codeHistoryWindow) action(t *testing.T, pane int, name string) {
 	t.Helper()
 	caption := w.field(t, pane, "代码块名称").Bounds
-	w.Move(caption.X+1, caption.Y+6)
-	w.ClickAt(center(w.field(t, pane, name).Bounds))
+	w.MoveTo(pt(caption.X+1, caption.Y+6))
+	w.ClickAt(centerPt(w.field(t, pane, name).Bounds))
 }
 
 func TestCodeHistoryAcrossPanesAndRemounts(t *testing.T) {
@@ -58,7 +62,7 @@ func TestCodeHistoryAcrossPanesAndRemounts(t *testing.T) {
 			t.Fatalf("model = (%q, %q, %q, %t), want (%q, %q, %q, %t)",
 				code.Source, code.Caption, code.Language, code.Wrap, source, caption, language, wrap)
 		}
-		for pane := range w.panes {
+		for pane := range w.panes.Peek() {
 			if got := w.field(t, pane, "代码内容").Value; got != source {
 				t.Fatalf("pane %d source = %q, want %q", pane, got, source)
 			}
@@ -82,7 +86,7 @@ func TestCodeHistoryAcrossPanesAndRemounts(t *testing.T) {
 	w.Command("undo")
 	check("x", "doc", "py", false)
 	w.Command("redo")
-	w.panes = 2 // The single pane is unmounted, as when comparing appearances.
+	w.panes.Set(2) // The single pane is unmounted, as when comparing appearances.
 	w.Frame()
 	w.edit(t, 1, "代码内容")
 	w.Type("R")
@@ -115,9 +119,9 @@ func TestCodeHistoryAcrossPanesAndRemounts(t *testing.T) {
 
 	w.action(t, 0, "折叠代码块")
 	w.action(t, 1, "展开代码块")
-	w.panes = 0 // Leave the page and return to a new input.
+	w.panes.Set(0) // Leave the page and return to a new input.
 	w.Frame()
-	w.panes = 1
+	w.panes.Set(1)
 	w.Frame()
 	w.edit(t, 0, "代码块名称")
 	w.Command("undo")
@@ -148,8 +152,8 @@ func TestCodeHistoryCaptionIntent(t *testing.T) {
 	w := historyWindow(code)
 	prompt := func(want string) {
 		t.Helper()
-		w.ClickAt(798, 400)
-		for pane := range w.panes {
+		w.ClickAt(pt(798, 400))
+		for pane := range w.panes.Peek() {
 			n := w.field(t, pane, "代码块名称")
 			if n.Value != "" || n.Placeholder != want {
 				t.Fatalf("pane %d caption = %q, placeholder = %q, want empty with %q", pane, n.Value, n.Placeholder, want)
@@ -162,7 +166,7 @@ func TestCodeHistoryCaptionIntent(t *testing.T) {
 	w.Command("selectAll")
 	w.Key(0, mygo.KeyBackspace)
 	prompt("请输入代码块名称")
-	w.panes = 2
+	w.panes.Set(2)
 	w.Frame()
 	prompt("请输入代码块名称")
 	w.edit(t, 1, "代码内容")
@@ -181,7 +185,7 @@ func TestCodeHistoryCaptionIntent(t *testing.T) {
 func TestCodeHistoryCompositionAndHostValues(t *testing.T) {
 	code := &Code{Source: "old"}
 	w := historyWindow(code)
-	w.panes = 2
+	w.panes.Set(2)
 	w.Frame()
 	w.edit(t, 1, "代码内容")
 	w.Key(mygo.Cmd, mygo.KeyA)
@@ -212,8 +216,9 @@ func TestCodeHistoryCompositionAndHostValues(t *testing.T) {
 		t.Fatalf("canceled composition left value %q, selection %q", code.Source, w.Clipboard())
 	}
 	code.Source, code.Caption = "host text", "host title"
+	code.syncHistory()
 	w.Frame()
-	for pane := range w.panes {
+	for pane := range w.panes.Peek() {
 		if w.field(t, pane, "代码内容").Value != code.Source || w.field(t, pane, "代码块名称").Value != code.Caption {
 			t.Fatalf("pane %d missed host update", pane)
 		}

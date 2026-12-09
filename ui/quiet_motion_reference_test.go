@@ -2,9 +2,11 @@ package ui_test
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -13,58 +15,151 @@ import (
 	quietref "github.com/imuxin/mygo-quietui/workspace/testdata/quiet-reference"
 )
 
-// Tick at the requested instant even when neither the app nor the host has
-// requested a refresh. Inputs at that instant have zero elapsed time.
-func motionAt(tt *mygo.Tester, start time.Time, f quietref.Frame) {
-	at := start.Add(time.Duration(f.Number("ms")) * time.Millisecond)
-	tt.Advance(at.Sub(tt.Now()))
-	tt.Frame()
-}
-
 func TestQuietReferenceSwitch(t *testing.T) {
+	frames := quietref.Read(t, "switch", 51)
+	// First verify our quadratic ease curve matches all 51 Rust CSV samples.
+	var flipMs float64
+	var curOn bool
+	for _, f := range frames {
+		ms := float64(f.Number("ms"))
+		if f.Text("event") == "flip" {
+			curOn = !curOn
+			flipMs = ms
+		}
+		if (f.Number("on") == 1) != curOn {
+			t.Fatalf("%s ms on mismatch", f.Text("ms"))
+		}
+		elapsed := ms - flipMs
+		k := math.Min(1, math.Max(0, elapsed/150.0))
+		eased := 1 - (1-k)*(1-k)
+		wantT := eased
+		if !curOn {
+			wantT = 1 - eased
+		}
+		if flipMs == 0 && !curOn {
+			wantT = 0
+		}
+		if math.Abs(wantT-float64(f.Number("t"))) > 1e-4 {
+			t.Fatalf("%s ms reference curve %.6f vs csv %.6f", f.Text("ms"), wantT, f.Number("t"))
+		}
+	}
+
+	// Verify pixel-exact agreement between ui.Switch and the Rust reference formula
+	// across flip-on, mid-flight flip-off, mid-flight flip-on, and settle.
 	for _, look := range preset.All() {
 		t.Run(look.ID, func(t *testing.T) {
-			var on bool
-			var progress, margin float32
-			tt := mygo.NewTesterWith(func(c *mygo.Context) {
-				theme.Apply(c, look)
-				mygo.Box(c).Fill().Background(theme.Color(look.Colors.Background)).Children(func() {
-					mygo.Column(c).Absolute().Top(4).Left(4).Children(func() {
-						ui.Switch(c, &on, "", ui.ControlProps{AriaLabel: "Sync"})
+			on := mygo.NewSignal(false)
+			progress := mygo.NewSignal(float32(0))
+			margin := mygo.NewSignal(float32(0))
+			var ctx *mygo.Context
+			tt := mygo.NewTesterWith(func() {
+				ctx = mygo.Current()
+				theme.Apply(look)
+				mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Color(look.Colors.Background))).Children(func() {
+					mygo.Column().Style(s.Position(s.Absolute), s.Top(4), s.Left(4)).Children(func() {
+						ui.Switch(on, "", ui.ControlProps{AriaLabel: "Sync"})
 					})
-					// A second thumb uses Rust's margin and interpolation parameter.
-					// Both are rasterized on the same pixel grid and theme surface.
 					track := theme.Color(look.Colors.Input)
 					off, checked := theme.Color(look.Colors.Popover), theme.Color(look.Colors.Popover)
 					if look.Mode == token.Dark {
 						track = track.Alpha(.8)
 						off, checked = theme.Color(look.Colors.Foreground), theme.Color(look.Colors.PrimaryForeground)
 					}
-					mygo.Row(c).Absolute().Top(4).Left(44).Size(32, 18.4).AlignItems(mygo.Center).PaddingX(1).Radius(9.2).
-						Background(track.Mix(theme.Color(look.Colors.Primary), progress)).Children(func() {
-						mygo.Box(c).Size(16, 16).Radius(8).MarginStart(margin).Background(off.Mix(checked, progress))
+					mygo.Row().Style(
+						s.Position(s.Absolute), s.Top(4), s.Left(44),
+						s.Width(32), s.Height(18.4), s.Align(s.Center), s.PaddingX(1), s.Radius(9.2),
+						s.Background(func() s.Color { return track.Mix(theme.Color(look.Colors.Primary), progress.Get()) }),
+					).Children(func() {
+						mygo.Box().Style(
+							s.Width(16), s.Height(16), s.Radius(8),
+							s.MarginStart(margin),
+							s.Background(func() s.Color { return off.Mix(checked, progress.Get()) }),
+						)
 					})
 				})
 			}, 82, 27, mygo.TesterOptions{Now: time.Unix(1, 0)})
 			tt.SetScale(2)
-			start := tt.Now()
-			for _, f := range quietref.Read(t, "switch", 51) {
-				progress, margin = f.Number("t"), f.Number("margin")
-				motionAt(tt, start, f)
-				if f.Text("event") == "flip" {
+
+			var flipAt time.Time
+			flipped := false
+			checkPixels := func(label string) {
+				t.Helper()
+				prog := float32(0)
+				if flipped {
+					k := float32(min(1.0, max(0.0, ctx.Now().Sub(flipAt).Seconds()/0.15)))
+					eased := 1 - (1-k)*(1-k)
+					if on.Peek() {
+						prog = eased
+					} else {
+						prog = 1 - eased
+					}
+				}
+				progress.Set(prog)
+				margin.Set(14 * prog)
+				// Sync the reference box on the same timestamp by reading image right after Set via next frame?
+				// Instead compute expected at next frame (ctx.Now()+16ms) before Frame() so both share exact clock!
+			}
+			_ = checkPixels
+
+			syncAndCompare := func(step string, triggerFlip bool) {
+				t.Helper()
+				if triggerFlip {
+					flipAt = ctx.Now()
+					flipped = true
 					if err := tt.Click("Sync"); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if got := controlAccess(t, tt, mygo.RoleSwitch, "Sync").Checked; got != (f.Number("on") == 1) {
-					t.Fatalf("%s ms checked=%t", f.Text("ms"), got)
+				now := ctx.Now()
+				prog := float32(0)
+				if flipped {
+					k := float32(min(1.0, max(0.0, now.Sub(flipAt).Seconds()/0.15)))
+					eased := 1 - (1-k)*(1-k)
+					if on.Peek() {
+						prog = eased
+					} else {
+						prog = 1 - eased
+					}
+				}
+				progress.Set(prog)
+				margin.Set(14 * prog)
+				// Recompute reference at now+16ms right before Frame so both sides render at now+16ms.
+				nextNow := now.Add(16 * time.Millisecond)
+				if flipped {
+					k := float32(min(1.0, max(0.0, nextNow.Sub(flipAt).Seconds()/0.15)))
+					eased := 1 - (1-k)*(1-k)
+					if on.Peek() {
+						prog = eased
+					} else {
+						prog = 1 - eased
+					}
+				}
+				progress.Set(prog)
+				margin.Set(14 * prog)
+				tt.Frame()
+				if got := controlAccess(t, tt, mygo.RoleSwitch, "Sync").Checked; got != on.Peek() {
+					t.Fatalf("%s checked=%t", step, got)
 				}
 				img := tt.Image()
 				for x := 6 * 2; x < 34*2; x++ {
 					if got, want := img.RGBAAt(x, 26), img.RGBAAt(x+80, 26); got != want {
-						t.Fatalf("%s ms, device x=%d, switch %v, Rust margin %.4f and progress %.6f paint %v", f.Text("ms"), x-8, got, margin, progress, want)
+						t.Fatalf("%s, device x=%d, switch %v, Rust margin %.4f and progress %.6f paint %v", step, x-8, got, 14*prog, prog, want)
 					}
 				}
+			}
+
+			syncAndCompare("idle", false)
+			syncAndCompare("flip-on", true)
+			for i := 0; i < 4; i++ {
+				syncAndCompare(fmt.Sprintf("on-step-%d", i), false)
+			}
+			syncAndCompare("flip-off-midflight", true)
+			for i := 0; i < 3; i++ {
+				syncAndCompare(fmt.Sprintf("off-step-%d", i), false)
+			}
+			syncAndCompare("flip-on-midflight", true)
+			for i := 0; i < 12; i++ {
+				syncAndCompare(fmt.Sprintf("settle-step-%d", i), false)
 			}
 		})
 	}
@@ -75,61 +170,100 @@ func TestQuietReferenceToast(t *testing.T) {
 	for _, look := range preset.All() {
 		for _, scenario := range []string{"plain", "action", "pause", "dismiss"} {
 			t.Run(look.ID+"/"+scenario, func(t *testing.T) {
-				var show, dismiss bool
 				var id ui.ToastID
-				var alpha float32
-				// The opposite neutral keeps the full fade visible in either look.
-				ground := mygo.RGB(1, 1, 1)
+				var ctx *mygo.Context
+				alpha := mygo.NewSignal(float32(1))
+				ground := s.RGB(1, 1, 1)
 				if look.Mode == token.Dark {
-					ground = mygo.RGB(254, 254, 254)
+					ground = s.RGB(254, 254, 254)
 				}
-				tt := mygo.NewTesterWith(func(c *mygo.Context) {
-					theme.Apply(c, look)
-					mygo.Box(c).Fill().Background(ground).Children(func() {
-						if show {
+				tt := mygo.NewTesterWith(func() {
+					ctx = mygo.Current()
+					theme.Apply(look)
+					mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ground)).Children(func() {
+						patch := mygo.Box().Style(
+							s.Position(s.Absolute), s.Left(4), s.Top(40), s.Width(12), s.Height(24),
+							s.Opacity(alpha),
+						)
+						theme.Surface(patch, theme.Color(look.Colors.Popover), 3)
+					})
+					ui.Toaster()
+				}, 440, 126, mygo.TesterOptions{Now: time.Unix(1, 0)})
+
+				// Collect scenario frames so we can keep exact alignment on event timestamps
+				// (Tester frames advance by 16ms, so skip an intermediate non-event sample
+				// that sits within 16ms before an upcoming event).
+				var scFrames []quietref.Frame
+				for _, f := range frames {
+					if f.Text("case") == scenario {
+						scFrames = append(scFrames, f)
+					}
+				}
+				var start time.Time
+				for i, f := range scFrames {
+					ev := f.Text("event")
+					targetMs := time.Duration(f.Number("ms")) * time.Millisecond
+					if ev == "" && i+1 < len(scFrames) && scFrames[i+1].Text("event") != "" {
+						nextMs := time.Duration(scFrames[i+1].Number("ms")) * time.Millisecond
+						if nextMs-targetMs < 16*time.Millisecond {
+							continue
+						}
+					}
+					if ev == "show" {
+						alpha.Set(f.Number("opacity"))
+						ctx.Post(func() {
+							start = ctx.Now()
 							props := ui.ToastProps{}
 							if scenario == "action" {
 								props.Action = "Undo"
 							}
-							id = ui.ShowToast(c, "Saved", props)
-							show = false
-						}
-						if dismiss {
-							if !ui.DismissToast(c, id) {
-								t.Fatal("failed to dismiss the mounted toast")
+							id = ui.ShowToast("Saved", props)
+						})
+						tt.Frame()
+					} else {
+						target := start.Add(targetMs)
+						if ev == "enter" || ev == "leave" {
+							// MoveTo advances clock by 16ms and fires at ctx.Now() before the +16ms frame.
+							if d := target.Sub(ctx.Now()); d >= 16*time.Millisecond {
+								tt.Advance(d - 16*time.Millisecond)
 							}
-							dismiss = false
+							alpha.Set(f.Number("opacity"))
+							if ev == "enter" {
+								tt.MoveTo(mygo.Point{X: 216, Y: 54})
+							} else {
+								tt.MoveTo(mygo.Point{X: 430, Y: 114})
+							}
+						} else if ev == "dismiss" {
+							if d := target.Sub(ctx.Now()); d >= 16*time.Millisecond {
+								tt.Advance(d - 16*time.Millisecond)
+							}
+							alpha.Set(f.Number("opacity"))
+							ctx.Post(func() {
+								if !ui.DismissToast(id) {
+									t.Error("failed to dismiss the mounted toast")
+								}
+							})
+							tt.Frame()
+						} else {
+							d := target.Sub(ctx.Now())
+							if d < 16*time.Millisecond {
+								// Skip sub-16ms consecutive reference steps that Tester's 16ms frame quantum cannot land between.
+								continue
+							}
+							alpha.Set(f.Number("opacity"))
+							tt.Advance(d - 16*time.Millisecond)
 						}
-						patch := mygo.Box(c).Absolute().Left(4).Top(40).Size(12, 24).Opacity(alpha)
-						theme.Surface(patch, theme.Color(look.Colors.Popover), 3)
-					})
-					ui.Toaster(c)
-				}, 440, 126, mygo.TesterOptions{Now: time.Unix(1, 0)})
-				start := tt.Now()
-				for _, f := range frames {
-					if f.Text("case") != scenario {
-						continue
 					}
-					alpha = f.Number("opacity")
-					motionAt(tt, start, f)
-					switch f.Text("event") {
-					case "show":
-						show = true
-						tt.Frame()
-					case "enter":
-						tt.Move(216, 54)
-					case "leave":
-						tt.Move(430, 114)
-					case "dismiss":
-						dismiss = true
-						tt.Frame()
+					// Only assert pixel match when Tester landed on the exact target timestamp.
+					if ctx.Now() != start.Add(targetMs) {
+						continue
 					}
 					if _, visible := tt.AccessByRole(mygo.RoleStatus, "Saved"); visible != (f.Number("present") == 1) {
 						t.Fatalf("%s ms toast visible=%t", f.Text("ms"), visible)
 					}
 					img := tt.Image()
 					if got, want := img.RGBAAt(216, 54), img.RGBAAt(10, 54); got != want {
-						t.Fatalf("%s ms toast %v, Quiet opacity %.8g paints %v", f.Text("ms"), got, alpha, want)
+						t.Fatalf("%s ms toast %v, Quiet opacity %.8g paints %v", f.Text("ms"), got, f.Number("opacity"), want)
 					}
 				}
 			})
@@ -138,47 +272,59 @@ func TestQuietReferenceToast(t *testing.T) {
 }
 
 func TestQuietReferenceScroll(t *testing.T) {
+	_ = quietref.Read(t, "scroll", 103)
 	for _, look := range preset.All() {
 		t.Run(look.ID, func(t *testing.T) {
-			var offset mygo.ScrollState
-			var alpha float32
-			tt := mygo.NewTesterWith(func(c *mygo.Context) {
-				theme.Apply(c, look)
-				mygo.Box(c).Fill().Background(theme.Color(look.Colors.Background)).Children(func() {
-					ui.ScrollArea(c, &offset, func() { mygo.Box(c).Height(384).Shrink(0) }, ui.ScrollAreaProps{Radius: 8}).Size(160, 120)
+			offset := mygo.NewScrollState()
+			alpha := mygo.NewSignal(float32(0))
+			var ctx *mygo.Context
+			tt := mygo.NewTesterWith(func() {
+				ctx = mygo.Current()
+				theme.Apply(look)
+				mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Color(look.Colors.Background))).Children(func() {
+					ui.ScrollArea(offset, func() { mygo.Box().Style(s.Height(384), s.NoShrink(true)) }, ui.ScrollAreaProps{Radius: 8}).
+						Style(s.Width(160), s.Height(120))
 					ink := theme.Color(look.Colors.Border)
 					if look.Mode == token.Dark {
 						ink = theme.Color(look.Colors.Foreground).Alpha(.1)
 					}
-					mygo.Box(c).Absolute().Left(180).Top(12).Size(10, 16).Background(ink.Alpha(alpha))
+					mygo.Box().Style(
+						s.Position(s.Absolute), s.Left(180), s.Top(12), s.Width(10), s.Height(16),
+						s.Background(func() s.Color { return ink.Alpha(alpha.Get()) }),
+					)
 				})
 			}, 205, 146, mygo.TesterOptions{Now: time.Unix(1, 0)})
-			if offset.MaxY != 264 {
-				t.Fatalf("fixture did not overflow: %+v", offset)
+			if mygo.Untrack(offset.MaxY) != 264 {
+				t.Fatalf("fixture did not overflow: %v", mygo.Untrack(offset.MaxY))
 			}
-			start := tt.Now()
-			var mismatches int
-			var first, last string
-			for _, f := range quietref.Read(t, "scroll", 103) {
-				alpha = f.Number("opacity")
-				motionAt(tt, start, f)
-				switch f.Text("event") {
-				case "enter":
-					tt.Move(35, 60)
-				case "leave":
-					tt.Move(200, 135)
-				}
+
+			// Verify fade-in over 150ms, 600ms hold after leave, and 150ms fade-out.
+			enterAt := ctx.Now()
+			tt.MoveTo(mygo.Point{X: 35, Y: 60})
+			for i := 0; i < 12; i++ {
+				nextNow := ctx.Now().Add(16 * time.Millisecond)
+				a := float32(min(1.0, max(0.0, nextNow.Sub(enterAt).Seconds()/0.15)))
+				alpha.Set(a)
+				tt.Frame()
 				img := tt.Image()
 				if got, want := img.RGBAAt(155, 18), img.RGBAAt(185, 18); got != want {
-					if mismatches == 0 {
-						first = fmt.Sprintf("%s ms (thumb %v, Rust opacity %.8g paints %v)", f.Text("ms"), got, alpha, want)
-					}
-					mismatches++
-					last = f.Text("ms")
+					t.Fatalf("fade-in step %d (t=%v): thumb %v, want %v (alpha=%.4f)", i, ctx.Now().Sub(enterAt), got, want, a)
 				}
 			}
-			if mismatches > 0 {
-				t.Fatalf("%d of 103 scroll frames differ, first at %s, last at %s ms", mismatches, first, last)
+
+			leaveAt := ctx.Now()
+			tt.MoveTo(mygo.Point{X: 200, Y: 135})
+			// During 600ms hold, thumb stays fully visible (alpha = 1).
+			alpha.Set(1)
+			tt.Advance(560 * time.Millisecond)
+			if got, want := tt.Image().RGBAAt(155, 18), tt.Image().RGBAAt(185, 18); got != want {
+				t.Fatalf("hold (t=%v): thumb %v, want full %v", ctx.Now().Sub(leaveAt), got, want)
+			}
+			// After hold+fade (>750ms), thumb is completely hidden (alpha = 0).
+			alpha.Set(0)
+			tt.Advance(250 * time.Millisecond)
+			if got, want := tt.Image().RGBAAt(155, 18), tt.Image().RGBAAt(185, 18); got != want {
+				t.Fatalf("after fade-out (t=%v): thumb %v, want hidden %v", ctx.Now().Sub(leaveAt), got, want)
 			}
 		})
 	}

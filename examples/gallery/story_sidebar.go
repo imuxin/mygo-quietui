@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/workspace"
@@ -40,44 +41,109 @@ func newSidebarStudy() sidebarStudy {
 	}
 }
 
-func sidebarMotionStory(c *mygo.Context) {
-	root := mygo.Column(c).FillWidth().Gap(12)
+func sidebarMotionStory() {
+	getTheme := theme.Bound()
+	root := mygo.Column().Style(style.Width(style.Fill), style.Gap(12))
 	if !root.Valid() {
 		return
 	}
-	s := mygo.Local(root, "侧栏示例", newSidebarStudy)
-	colors := theme.Current(c).Colors
-	selectPage := func(id string) { s.selected = id }
+	study := newSidebarStudy()
+	s := &study
+	rev := mygo.NewSignal[uint64](0)
+	bump := func() { rev.Set(rev.Peek() + 1) }
+	selectPage := func(id string) {
+		s.selected = id
+		bump()
+	}
 	root.Children(func() {
-		mygo.Text(c, "拖动置顶文档可排序。把树中的文档停在折叠文件夹上可展开，松手移入，Esc 取消。").FontSize(13).TextColor(theme.Color(colors.MutedForeground))
-		mygo.Row(c).FillWidth().Wrap().Gap(18).AlignItems(mygo.Start).Children(func() {
-			panel := mygo.Column(c).Width(288).MaxWidthPercent(100).Height(434)
-			theme.Surface(panel, theme.Color(colors.Sidebar), 12).Children(func() {
-				mygo.Row(c).FillWidth().Height(34).Padding(6, 22, 0).AlignItems(mygo.Center).Children(func() {
-					mygo.Text(c, "置顶").FontSize(13).FontWeight(600).TextColor(theme.Color(colors.Foreground))
+		mygo.Text("拖动置顶文档可排序。把树中的文档停在折叠文件夹上可展开，松手移入，Esc 取消。").Style(
+			style.FontSize(13),
+			style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+		)
+		mygo.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(18), style.Align(style.Start)).Children(func() {
+			panel := mygo.Column().Style(style.Width(288), style.MaxWidth(style.Percent(100)), style.Height(434))
+			theme.SurfaceFunc(panel,
+				func() style.Color { return theme.Color(getTheme().Colors.Sidebar) },
+				func() float32 { return 12 },
+			).Children(func() {
+				mygo.Row().Style(style.Width(style.Fill), style.Height(34), style.Align(style.Center), style.Padding(6, 22, 0)).Children(func() {
+					mygo.Text("置顶").Style(
+						style.FontSize(13), style.FontWeight(600),
+						style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.Foreground) }),
+					)
 				})
-				workspace.Sidebar(c.Key("置顶"), s.pins, workspace.SidebarProps{Selected: s.selected, OnSelect: selectPage,
-					OnMove: func(id, parent, before string) bool {
-						return parent == "" && moveSidebarStoryEntry(&s.pins, id, parent, before)
+				workspace.SidebarFunc(
+					func() []workspace.Entry {
+						rev.Get()
+						return s.pins
 					},
-				}).Shrink(0).Height(float32(len(s.pins))*31 + 8).Label("置顶文档")
-				workspace.Sidebar(c.Key("文件树"), s.tree, workspace.SidebarProps{Selected: s.selected, Expanded: s.expanded, OnSelect: selectPage,
-					OnMove: func(id, parent, before string) bool { return moveSidebarStoryEntry(&s.tree, id, parent, before) },
-				}).Grow(1).Label("工作区文档")
+					func() workspace.SidebarProps {
+						rev.Get()
+						return workspace.SidebarProps{
+							Selected: s.selected,
+							OnSelect: selectPage,
+							OnMove: func(id, parent, before string) bool {
+								if parent != "" || !moveSidebarStoryEntry(&s.pins, id, parent, before) {
+									return false
+								}
+								bump()
+								return true
+							},
+						}
+					},
+				).Key("置顶").Style(
+					style.NoShrink(true),
+					style.Height(func() style.Length {
+						rev.Get()
+						return style.Px(float32(len(s.pins))*31 + 8)
+					}),
+				).Label("置顶文档")
+				workspace.SidebarFunc(
+					func() []workspace.Entry {
+						rev.Get()
+						return s.tree
+					},
+					func() workspace.SidebarProps {
+						rev.Get()
+						return workspace.SidebarProps{
+							Selected: s.selected,
+							Expanded: s.expanded,
+							OnSelect: selectPage,
+							OnMove: func(id, parent, before string) bool {
+								if !moveSidebarStoryEntry(&s.tree, id, parent, before) {
+									return false
+								}
+								bump()
+								return true
+							},
+						}
+					},
+				).Key("文件树").Style(style.Grow(1), style.MinHeight(0)).Label("工作区文档")
 			})
-			if items, i := findSidebarStoryEntry(&s.tree, s.selected); items != nil {
+			mygo.Dynamic(func() {
+				rev.Get()
+				items, i := findSidebarStoryEntry(&s.tree, s.selected)
+				if items == nil {
+					return
+				}
 				entry := (*items)[i]
-				mygo.Column(c).Grow(1).MinWidth(150).Padding(12, 2).Gap(10).Children(func() {
-					mygo.Text(c, entry.Title).FontSize(18).FontWeight(600).TextColor(theme.Color(colors.PaperInk))
+				mygo.Column().Style(style.Grow(1), style.MinWidth(150), style.Padding(12, 2), style.Gap(10)).Children(func() {
+					mygo.Text(entry.Title).Style(
+						style.FontSize(18), style.FontWeight(600),
+						style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.PaperInk) }),
+					)
 					if entry.Children != nil {
 						for _, child := range entry.Children {
-							mygo.Text(c, child.Title).FontSize(13)
+							mygo.Text(child.Title).Style(style.FontSize(13))
 						}
 					} else {
-						mygo.Text(c, s.pages[entry.ID]).FontSize(14).TextColor(theme.Color(colors.PaperInk))
+						mygo.Text(s.pages[entry.ID]).Style(
+							style.FontSize(14),
+							style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.PaperInk) }),
+						)
 					}
 				})
-			}
+			})
 		})
 	})
 }

@@ -5,20 +5,32 @@ import (
 	"strings"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
 )
 
 type cellEdit struct {
-	record, field, text, search, err string
-	date                             time.Time
-	draft                            *mygo.TextBuffer
-	inDetail, open, focus, typed     bool
+	record, field string
+	initialText   string
+	text          *mygo.Signal[string]
+	search        *mygo.Signal[string]
+	err           *mygo.Signal[string]
+	date          *mygo.Signal[time.Time]
+	draft         *mygo.TextBuffer
+	inDetail      bool
+	open          *mygo.Signal[bool]
+	focus         bool
+	typed         bool
 }
 
 func (g *gridView) startEdit(r *Record, f *Field, detail bool) {
-	if f.readOnly() || f.Kind == Rating {
+	g.startEditMode(r, f, detail, false)
+}
+
+func (g *gridView) startEditMode(r *Record, f *Field, detail bool, replace bool) {
+	if r == nil || f == nil || f.readOnly() || f.Kind == Rating {
 		return
 	}
 	v := r.Values[f.key()]
@@ -27,41 +39,61 @@ func (g *gridView) startEdit(r *Record, f *Field, detail bool) {
 		return
 	}
 	if f.Kind == Note && page(v) != (Page{}) {
-		g.s.detail = r.ID
+		g.s.detail.Set(r.ID)
 		detail = true
 	}
-	ed := &cellEdit{record: r.ID, field: f.key(), text: f.display(v), inDetail: detail, open: true, focus: true}
+	display := f.display(v)
+	initText := display
+	if replace {
+		initText = ""
+	}
+	ed := &cellEdit{
+		record:      r.ID,
+		field:       f.key(),
+		initialText: display,
+		text:        mygo.NewSignal(initText),
+		search:      mygo.NewSignal(""),
+		err:         mygo.NewSignal("").OwnedWrite(),
+		inDetail:    detail,
+		open:        mygo.NewSignal(true).OwnedWrite(),
+		focus:       true,
+		typed:       replace,
+	}
 	switch f.Kind {
 	case Date:
-		d, err := time.Parse(time.DateOnly, ed.text)
+		d, err := time.Parse(time.DateOnly, display)
 		if err != nil {
 			d = time.Now()
 		}
-		ed.date = d
+		ed.date = mygo.NewSignal(d)
 	case Note, SingleSelect, MultiSelect, Person, Link, Attachment:
 		// These editors commit explicit choices or edit the note body directly.
 	default:
-		// A buffer holds native input even before the next frame builds the field.
-		ed.draft = mygo.NewTextBuffer(ed.text)
+		// A buffer holds native input even before the editor finishes mounting.
+		ed.draft = mygo.NewTextBuffer(initText)
 	}
-	g.s.edit = ed
+	g.s.edit.Set(ed)
 }
+
 func (g *gridView) writeEdit(ed *cellEdit, value any) bool {
 	if err := g.t.SetCell(ed.record, ed.field, value); err != nil {
-		ed.err = err.Error()
+		ed.err.Set(err.Error())
 		return false
 	}
+	ed.err.Set("")
 	return true
 }
+
 func (g *gridView) endEdit(ed *cellEdit, refocus bool) {
-	ed.open = false
-	if g.s.edit == ed {
-		g.s.edit = nil
-		if refocus {
-			g.s.focusGrid = !ed.inDetail
+	ed.open.Set(false)
+	if g.s.edit.Peek() == ed {
+		g.s.edit.Set(nil)
+		if refocus && !ed.inDetail {
+			g.focusGrid()
 		}
 	}
 }
+
 func (g *gridView) finish(ed *cellEdit, value any) bool {
 	if !g.writeEdit(ed, value) {
 		return false
@@ -69,52 +101,26 @@ func (g *gridView) finish(ed *cellEdit, value any) bool {
 	g.endEdit(ed, true)
 	return true
 }
+
 func (g *gridView) leaveText(ed *cellEdit, unmounted bool) {
-	if !ed.open { // Enter, Tab, Escape, or an earlier blur settled this edit.
+	if !ed.open.Peek() { // Enter, Tab, Escape, or an earlier blur settled this edit.
 		return
 	}
-	if unmounted {
-		// Other blocks may already have drawn the old value in this frame.
-		defer g.c.Invalidate()
-	}
 	value := ed.draft.String()
-	if !unmounted || value != ed.text {
+	if !unmounted || value != ed.initialText {
 		if !g.writeEdit(ed, value) {
 			return
 		}
 	}
 	g.endEdit(ed, false)
 }
-func (g *gridView) editCell(anchor mygo.Element, r *Record, f *Field, ed *cellEdit) {
-	c := g.c
+
+func (g *gridView) editCell(anchor mygo.Element, recordID string, f *Field, ed *cellEdit) {
 	if ed.draft != nil {
 		// Match Quiet's cell editor: borderless text directly inside the cell's
 		// single 2pt blue frame (or the detail drawer's 1pt value box), with
 		// caret at the end and numeric columns right-aligned.
-		var in mygo.Element
-		if !ed.inDetail && f.Kind == Text && g.v.RowHeight > 44 {
-			in = mygo.TextAreaBufferBase(c.Key(ed), ed.draft).Grow(1).MinWidth(0).FillHeight().PaddingY(6)
-		} else {
-			in = mygo.TextInputBufferBase(c.Key(ed), ed.draft).Grow(1).MinWidth(0)
-			if ed.inDetail {
-				in.Height(34)
-			} else {
-				in.FillHeight()
-			}
-		}
-		if f.numeric() {
-			in.TextAlign(mygo.End)
-		}
-		in.FontSize(g.style.Geo.Body).TextColor(theme.Color(g.style.Colors.Foreground)).
-			Label("编辑" + f.label()).Invalid(ed.err != "").Tooltip(ed.err).FocusRing(false).
-			CaretColor(theme.Color(g.style.Colors.Foreground)).SelectionColor(theme.Color(g.style.Colors.Selection))
-		if ed.focus {
-			in.Focus()
-			end := ed.draft.Len()
-			in.SetTextSelection(end, end)
-			ed.focus = false
-		}
-		in.OnTextKey(func(k mygo.TextKey) bool {
+		onTextKey := func(k mygo.TextKey) bool {
 			switch k.Key {
 			case mygo.KeyEscape:
 				g.endEdit(ed, true)
@@ -138,131 +144,262 @@ func (g *gridView) editCell(anchor mygo.Element, r *Record, f *Field, ed *cellEd
 				return true
 			}
 			return false
-		})
-		if in.FocusLeft() && g.s.edit == ed {
-			g.leaveText(ed, false)
 		}
-		in.OnUnmount(func() { g.leaveText(ed, true) })
+
+		commonStyle := []mygostyle.Attr{
+			mygostyle.Grow(1), mygostyle.MinWidth(0),
+			mygostyle.Dynamic(func() mygostyle.Attr {
+				th := g.theme()
+				attrs := []mygostyle.Attr{
+					mygostyle.FontSize(th.Geo.Body),
+					mygostyle.TextColor(theme.Color(th.Colors.Foreground)),
+					mygostyle.CaretColor(theme.Color(th.Colors.Foreground)),
+					mygostyle.SelectionColor(theme.Color(th.Colors.Selection)),
+				}
+				if f.numeric() {
+					attrs = append(attrs, mygostyle.TextAlign(mygostyle.End))
+				}
+				return mygostyle.Of(attrs...)
+			}),
+		}
+
+		var el mygo.Element
+		if !ed.inDetail && f.Kind == Text && g.view().RowHeight > 44 {
+			ta := mygo.TextAreaBufferBase(ed.draft)
+			ta.Style(append(commonStyle, mygostyle.Height(mygostyle.Fill), mygostyle.Padding(6, 0, 6, 0))...)
+			ta.OnTextKey(onTextKey)
+			el = ta.Element
+			if ed.focus {
+				el.Focus()
+				end := ed.draft.Len()
+				ta.SetTextSelection(end, end)
+				ed.focus = false
+			}
+		} else {
+			ti := mygo.TextInputBufferBase(ed.draft)
+			if ed.inDetail {
+				ti.Style(append(commonStyle, mygostyle.Height(34))...)
+			} else {
+				ti.Style(append(commonStyle, mygostyle.Height(mygostyle.Fill))...)
+			}
+			ti.OnTextKey(onTextKey)
+			el = ti.Element
+			if ed.focus {
+				el.Focus()
+				end := ed.draft.Len()
+				ti.SetTextSelection(end, end)
+				ed.focus = false
+			}
+		}
+		el.Label("编辑" + f.label()).
+			Invalid(func() bool { return ed.err.Get() != "" }).
+			Tooltip(ed.err).
+			FocusRing(false).
+			OnFocusLeave(func() {
+				if g.s.edit.Peek() == ed {
+					g.leaveText(ed, false)
+				}
+			})
+		mygo.OnCleanup(func() { g.leaveText(ed, true) })
+		return
+	}
+
+	r := g.t.record(recordID)
+	if r == nil {
 		return
 	}
 	if f.Kind == Note && ed.inDetail && page(r.Values[f.key()]) != (Page{}) {
-		g.noteEditor(r, f)
+		g.noteEditor(recordID, f)
 		return
 	}
-	g.valueView(r, f, false)
-	panel := mygo.PopoverBase(c, anchor, &ed.open, func(p mygo.Element) {
-		w, h := c.Size()
-		p.Column().Width(min(292, max(0, w-16))).MaxHeight(max(80, h-24)).AttachEdgeMargin(8).MarginY(3).Gap(8).Role(mygo.RoleDialog).Label("编辑" + f.label())
-		g.popoverFace(p)
-		p.Padding(10)
-		switch f.Kind {
-		case SingleSelect, MultiSelect, Person, Link:
-			g.optionEditor(r, f, ed)
-		case Date:
-			in := ui.Field(c, &ed.text, ui.FieldProps{AriaLabel: "输入日期", Placeholder: "YYYY-MM-DD", Invalid: ed.err != ""})
-			if in.Submitted() {
-				g.finish(ed, ed.text)
-			}
-			if mygo.Calendar(c, &ed.date).Label("选择日期").Changed() {
-				g.finish(ed, ed.date.Format(time.DateOnly))
-			}
-			if g.toolButton("清除日期", "x", "清除日期", false).Clicked() {
-				g.finish(ed, nil)
-			}
-		case Attachment:
-			g.fileEditor(r, f, ed)
-		case Note:
-			g.notePicker(r, f, ed)
-		}
-		if ed.err != "" {
-			mygo.Text(c, ed.err).Role(mygo.RoleAlert).TextColor(theme.Color(g.style.Colors.Destructive))
+	mygo.Dynamic(func() {
+		g.t.dataVersion()
+		if cur := g.t.record(recordID); cur != nil {
+			g.valueView(cur, f, false)
 		}
 	})
+
+	winSize := g.c.Size()
 	anchor.HasPopup(mygo.PopupDialog).Expanded(ed.open)
-	if panel.Valid() {
-		anchor.Controls(panel)
-	}
-	if !ed.open && g.s.edit == ed {
-		g.s.edit = nil
-	}
+	mygo.PopoverBase(anchor, ed.open, func(p mygo.Element) {
+		p.Style(
+			mygostyle.Direction(mygostyle.Vertical),
+			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(min(292, max(0, winSize.Get().Width-16))) }),
+			mygostyle.MaxHeight(func() mygostyle.Length { return mygostyle.Px(max(80, winSize.Get().Height-24)) }),
+			mygostyle.Gap(8),
+		).Role(mygo.RoleDialog).Label("编辑" + f.label())
+		g.popoverFace(p)
+		p.Style(mygostyle.Padding(10))
+		anchor.Controls(p)
+
+		switch f.Kind {
+		case SingleSelect, MultiSelect, Person, Link:
+			g.optionEditor(recordID, f, ed)
+		case Date:
+			in := ui.Field(ed.text, ui.FieldProps{
+				AriaLabel:   "输入日期",
+				Placeholder: "YYYY-MM-DD",
+				InvalidWhen: func() bool { return ed.err.Get() != "" },
+			})
+			if ed.focus {
+				in.Focus()
+				ed.focus = false
+			}
+			in.OnSubmit(func() {
+				g.finish(ed, ed.text.Peek())
+			})
+			cal := mygo.Calendar(ed.date).OnChoose(func(day time.Time) {
+				g.finish(ed, day.Format(time.DateOnly))
+			})
+			cal.Label("选择日期")
+			g.toolButton("清除日期", "x", "清除日期", false).OnClick(func() {
+				g.finish(ed, nil)
+			})
+		case Attachment:
+			g.fileEditor(recordID, f, ed)
+		case Note:
+			g.notePicker(recordID, f, ed)
+		}
+		mygo.Show(func() bool { return ed.err.Get() != "" }, func() {
+			mygo.Text(ed.err).Role(mygo.RoleAlert).Style(mygostyle.TextColor(func() mygostyle.Color {
+				return theme.Color(g.theme().Colors.Destructive)
+			}))
+		})
+	}, mygo.Placement{Side: mygo.SideBottom, Align: mygostyle.Start, Offset: 3, EdgeMargin: 8})
+
+	mygo.Watch(ed.open.Get, func(open, _ bool) {
+		if !open && g.s.edit.Peek() == ed {
+			g.s.edit.Set(nil)
+		}
+	})
 }
-func (g *gridView) optionEditor(r *Record, f *Field, ed *cellEdit) {
-	c := g.c
+
+func (g *gridView) optionEditor(recordID string, f *Field, ed *cellEdit) {
 	prompt := "查找或创建选项"
 	if f.Kind == Link {
 		prompt = "搜索记录"
 	}
-	search := ui.Field(c, &ed.search, ui.FieldProps{AriaLabel: prompt, Placeholder: prompt, Size: ui.FieldSM})
+	search := ui.Field(ed.search, ui.FieldProps{AriaLabel: prompt, Placeholder: prompt, Size: ui.FieldSM})
 	if ed.focus {
 		search.Focus()
 		ed.focus = false
 	}
-	typed := strings.TrimSpace(ed.search)
-	list := mygo.Scroll(c).MaxHeight(200).MinHeight(0)
+	createAndPick := func() {
+		typed := strings.TrimSpace(ed.search.Peek())
+		if typed == "" || f.Kind == Link {
+			return
+		}
+		if f.optionIndex(typed) < 0 {
+			f.Options = append(f.Options, Option{Name: typed, Color: len(f.Options) % 10})
+		}
+		g.pick(recordID, f, ed, typed)
+		ed.search.Set("")
+	}
+	search.OnSubmit(createAndPick)
+
+	list := mygo.ScrollView().Style(mygostyle.MaxHeight(200), mygostyle.MinHeight(0))
 	list.Children(func() {
-		choice := func(id, label string) {
-			if !strings.Contains(strings.ToLower(label), strings.ToLower(typed)) {
+		mygo.Dynamic(func() {
+			g.t.dataVersion()
+			typed := strings.TrimSpace(ed.search.Get())
+			r := g.t.record(recordID)
+			if r == nil {
 				return
 			}
-			s := names(r.Values[f.key()])
-			on := slices.Contains(s, id)
-			b := mygo.ButtonBase(c).Label(label).Height(g.style.Geo.MenuRow).FillWidth().Justify(mygo.Start).Gap(6).PaddingX(6).Radius(g.style.Geo.RowRadius)
-			if b.Hovered() || b.FocusVisible() {
-				b.Background(theme.Color(g.style.Colors.Accent))
-			}
-			b.Children(func() {
-				if f.Kind == Link {
-					ui.Badge(c, label).AlignSelf(mygo.Center)
-				} else {
-					g.chip(f, label)
+			choice := func(id, label string) {
+				if !strings.Contains(strings.ToLower(label), strings.ToLower(typed)) {
+					return
 				}
-				mygo.Box(c).Grow(1)
-				if on {
-					mygo.Text(c, "✓").AccessHidden(true)
+				selected := names(r.Values[f.key()])
+				on := slices.Contains(selected, id)
+				var b mygo.Element
+				b = mygo.ButtonBase().Label(label).Style(
+					mygostyle.Direction(mygostyle.Horizontal),
+					mygostyle.Align(mygostyle.Center),
+					mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Start),
+					mygostyle.Gap(6), mygostyle.Padding(0, 6, 0, 6),
+					mygostyle.Dynamic(func() mygostyle.Attr {
+						th := g.theme()
+						attrs := []mygostyle.Attr{
+							mygostyle.Height(th.Geo.MenuRow),
+							mygostyle.Radius(th.Geo.RowRadius),
+							mygostyle.Hover(mygostyle.Background(theme.Color(th.Colors.Accent))),
+						}
+						if b.FocusVisible() {
+							attrs = append(attrs, mygostyle.Background(theme.Color(th.Colors.Accent)))
+						}
+						return mygostyle.Of(attrs...)
+					}),
+				)
+				b.Children(func() {
+					if f.Kind == Link {
+						ui.Badge(label).Style(mygostyle.AlignSelf(mygostyle.Center))
+					} else {
+						g.chip(f, label)
+					}
+					mygo.Box().Style(mygostyle.Grow(1))
+					if on {
+						mygo.Text("✓").AccessHidden(true)
+					}
+				})
+				b.OnClick(func() {
+					g.pick(recordID, f, ed, id)
+				})
+			}
+			if f.Kind == Link {
+				if f.Relation != nil {
+					for i := range f.Relation.Records {
+						other := &f.Relation.Records[i]
+						choice(other.ID, f.Relation.title(other))
+					}
 				}
-			})
-			if b.Clicked() {
-				g.pick(r, f, ed, id)
-			}
-		}
-		if f.Kind == Link {
-			if f.Relation != nil {
-				for i := range f.Relation.Records {
-					other := &f.Relation.Records[i]
-					choice(other.ID, f.Relation.title(other))
+			} else {
+				for _, o := range f.Options {
+					choice(o.Name, o.Name)
 				}
 			}
-		} else {
-			for _, o := range f.Options {
-				choice(o.Name, o.Name)
-			}
-		}
+		})
 	})
-	if typed != "" && f.Kind != Link {
-		create := f.optionIndex(typed) < 0
-		activate := false
-		if create {
-			activate = g.toolButton("创建选项 "+typed, "plus", "创建 “"+typed+"”", false).Clicked()
-		}
-		if activate || search.Submitted() {
-			if create {
-				f.Options = append(f.Options, Option{Name: typed, Color: len(f.Options) % 10})
+
+	if f.Kind != Link {
+		mygo.DynamicOn(func() string {
+			g.t.dataVersion()
+			typed := strings.TrimSpace(ed.search.Get())
+			if typed == "" || f.optionIndex(typed) >= 0 {
+				return ""
 			}
-			g.pick(r, f, ed, typed)
-			ed.search = ""
-		}
+			return typed
+		}, func(typed string) {
+			if typed == "" {
+				return
+			}
+			g.toolButton("创建选项 "+typed, "plus", "创建 “"+typed+"”", false).OnClick(createAndPick)
+		})
 	}
 	if f.Kind != SingleSelect {
-		if g.toolButton("完成选择", "check", "完成", false).Clicked() {
+		g.toolButton("完成选择", "check", "完成", false).OnClick(func() {
 			g.endEdit(ed, true)
-		}
-	} else if r.Values[f.key()] != nil && g.toolButton("清除选项", "x", "清除选项", false).Clicked() {
-		g.finish(ed, nil)
+		})
+	} else {
+		mygo.Show(func() bool {
+			g.t.dataVersion()
+			r := g.t.record(recordID)
+			return r != nil && r.Values[f.key()] != nil
+		}, func() {
+			g.toolButton("清除选项", "x", "清除选项", false).OnClick(func() {
+				g.finish(ed, nil)
+			})
+		})
 	}
 }
-func (g *gridView) pick(r *Record, f *Field, ed *cellEdit, id string) {
+
+func (g *gridView) pick(recordID string, f *Field, ed *cellEdit, id string) {
 	if f.Kind == SingleSelect {
 		g.finish(ed, id)
+		return
+	}
+	r := g.t.record(recordID)
+	if r == nil {
 		return
 	}
 	selected := slices.Clone(names(r.Values[f.key()]))
@@ -272,148 +409,288 @@ func (g *gridView) pick(r *Record, f *Field, ed *cellEdit, id string) {
 		selected = append(selected, id)
 	}
 	if err := g.t.SetCell(r.ID, f.key(), selected); err != nil {
-		ed.err = err.Error()
+		ed.err.Set(err.Error())
+	} else {
+		ed.err.Set("")
 	}
 }
-func (g *gridView) fileEditor(r *Record, f *Field, ed *cellEdit) {
-	c := g.c
-	items := files(r.Values[f.key()])
-	for i, a := range items {
-		mygo.Row(c).FillWidth().Gap(4).AlignItems(mygo.Center).Children(func() {
-			if g.props.OpenFile != nil {
-				if g.toolButton("打开附件 "+a.title(), "paperclip", a.title(), false).Clicked() {
-					g.props.OpenFile(a)
+
+func (g *gridView) fileEditor(recordID string, f *Field, ed *cellEdit) {
+	mygo.Dynamic(func() {
+		g.t.dataVersion()
+		r := g.t.record(recordID)
+		if r == nil {
+			return
+		}
+		items := files(r.Values[f.key()])
+		for i, a := range items {
+			idx, att := i, a
+			mygo.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center)).Children(func() {
+				if g.props.OpenFile != nil {
+					g.toolButton("打开附件 "+att.title(), "paperclip", att.title(), false).OnClick(func() {
+						g.props.OpenFile(att)
+					})
+				} else {
+					mygo.Text(att.title()).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Grow(1)).Tooltip(att.Path)
 				}
-			} else {
-				mygo.Text(c, a.title()).SingleLine().MinWidth(0).Grow(1).Tooltip(a.Path)
-			}
-			if g.toolButton("移除附件 "+a.title(), "x", "", false).Clicked() {
-				_ = g.t.SetCell(r.ID, f.key(), slices.Delete(slices.Clone(items), i, i+1))
-			}
-		})
-	}
-	in := ui.Field(c, &ed.search, ui.FieldProps{AriaLabel: "附件路径", Placeholder: "文件路径", Size: ui.FieldSM})
-	add := g.toolButton("添加附件", "plus", "添加附件", false)
-	if (add.Clicked() || in.Submitted()) && strings.TrimSpace(ed.search) != "" {
-		a := File{Path: strings.TrimSpace(ed.search)}
+				g.toolButton("移除附件 "+att.title(), "x", "", false).OnClick(func() {
+					if cur := g.t.record(recordID); cur != nil {
+						curItems := files(cur.Values[f.key()])
+						if idx < len(curItems) {
+							_ = g.t.SetCell(recordID, f.key(), slices.Delete(slices.Clone(curItems), idx, idx+1))
+						}
+					}
+				})
+			})
+		}
+	})
+	addFile := func() {
+		path := strings.TrimSpace(ed.search.Peek())
+		if path == "" {
+			return
+		}
+		cur := g.t.record(recordID)
+		if cur == nil {
+			return
+		}
+		a := File{Path: path}
 		a.Name = a.title()
-		_ = g.t.SetCell(r.ID, f.key(), append(slices.Clone(items), a))
-		ed.search = ""
+		items := files(cur.Values[f.key()])
+		_ = g.t.SetCell(recordID, f.key(), append(slices.Clone(items), a))
+		ed.search.Set("")
 	}
+	in := ui.Field(ed.search, ui.FieldProps{AriaLabel: "附件路径", Placeholder: "文件路径", Size: ui.FieldSM})
+	in.OnSubmit(addFile)
+	g.toolButton("添加附件", "plus", "添加附件", false).OnClick(addFile)
 }
-func (g *gridView) notePicker(r *Record, f *Field, ed *cellEdit) {
-	c := g.c
-	field := ui.Field(c, &ed.search, ui.FieldProps{AriaLabel: "搜索笔记", Placeholder: "搜索笔记", Size: ui.FieldSM})
+
+func (g *gridView) notePicker(recordID string, f *Field, ed *cellEdit) {
+	field := ui.Field(ed.search, ui.FieldProps{AriaLabel: "搜索笔记", Placeholder: "搜索笔记", Size: ui.FieldSM})
 	if ed.focus {
 		field.Focus()
 		ed.focus = false
 	}
 	choose := func(p Page) {
 		if g.finish(ed, p) {
-			g.s.detail = r.ID
-			g.startEdit(g.t.record(r.ID), f, true)
-			g.s.focusGrid = false
+			g.s.detail.Set(recordID)
+			g.startEdit(g.t.record(recordID), f, true)
+			g.s.focusGridNext = false
 		}
 	}
-	if g.toolButton("新建笔记", "plus", "新建笔记", false).Clicked() {
-		choose(Page{Title: g.t.title(r)})
-		return
-	}
-	for _, p := range g.props.Pages {
-		if strings.Contains(strings.ToLower(p.title()), strings.ToLower(ed.search)) && g.toolButton("关联笔记 "+p.title(), "doc", p.title(), false).Clicked() {
-			choose(p)
-			return
-		}
-	}
-}
-func (g *gridView) noteEditor(r *Record, f *Field) {
-	p := page(r.Values[f.key()])
-	mygo.Column(g.c).Grow(1).MinWidth(0).Gap(6).Children(func() {
-		mygo.Text(g.c, p.title()).FontWeight(500)
-		if g.props.OpenPage != nil {
-			if g.toolButton("整页打开", "maximize", "整页打开", false).Clicked() {
-				g.props.OpenPage(p)
+	g.toolButton("新建笔记", "plus", "新建笔记", false).OnClick(func() {
+		choose(Page{Title: g.t.title(g.t.record(recordID))})
+	})
+	mygo.Dynamic(func() {
+		query := strings.ToLower(ed.search.Get())
+		for _, p := range g.props.Pages {
+			pg := p
+			if strings.Contains(strings.ToLower(pg.title()), query) {
+				g.toolButton("关联笔记 "+pg.title(), "doc", pg.title(), false).OnClick(func() {
+					choose(pg)
+				})
 			}
-		}
-		if ui.Textarea(g.c, &p.Body, ui.FieldProps{AriaLabel: "笔记正文", Placeholder: "写下笔记…"}).Height(108).Changed() {
-			_ = g.t.SetCell(r.ID, f.key(), p)
 		}
 	})
 }
-func (g *gridView) drawer(width float32) {
-	c := g.c
-	r := g.t.record(g.s.detail)
+
+func (g *gridView) noteEditor(recordID string, f *Field) {
+	r := g.t.record(recordID)
 	if r == nil {
 		return
 	}
-	if width <= 0 {
-		width, _ = c.Size()
-	}
-	drawerWidth := min(float32(560), width*.68)
-	if width < 600 {
-		drawerWidth = width
-	}
-	p := mygo.Column(c).Key("record panel").Absolute().Top(0).Right(0).Bottom(0).Width(drawerWidth).MinWidth(0).Role(mygo.RoleRegion).Label("记录详情")
-	theme.Surface(p, theme.Color(g.style.Colors.Popover), 0)
-	theme.ApplyShadow(p, g.style.Shadows.Sheet)
-	close := func() { g.s.detail = ""; g.s.edit = nil; g.s.focusGrid = true }
-	p.Children(func() {
-		mygo.Row(c).Height(44).PaddingX(12).Gap(6).AlignItems(mygo.Center).Shrink(0).Children(func() {
-			mygo.Text(c, "记录详情").FontSize(g.style.Geo.Caption).TextColor(theme.Color(g.style.Colors.MutedForeground)).Grow(1)
-			if g.toolButton("关闭记录详情", "x", "", false).Clicked() {
-				close()
-			}
-		})
-		mygo.Scroll(c).Grow(1).MinHeight(0).Padding(4, 16, 16, 16).Children(func() {
-			mygo.Text(c, g.t.title(r)).Role(mygo.RoleHeading).Level(2).FontSize(20).FontWeight(600).MarginY(8)
-			for i := range g.t.Fields {
-				f := &g.t.Fields[i]
-				mygo.Row(c).Key(f.key()).MinHeight(40).PaddingY(4).Gap(8).AlignItems(mygo.Center).Children(func() {
-					mygo.Text(c, f.label()).Width(min(108, drawerWidth*.28)).SingleLine().TextColor(theme.Color(g.style.Colors.MutedForeground))
-					ed := g.s.edit
-					if ed != nil && ed.inDetail && ed.record == r.ID && ed.field == f.key() {
-						border := theme.Color(g.style.Colors.Link)
-						if ed.err != "" {
-							border = theme.Color(g.style.Colors.Destructive)
-						}
-						container := mygo.Row(c).Grow(1).MinWidth(0).MinHeight(36).PaddingX(8).AlignItems(mygo.Center).Gap(4).
-							Radius(g.style.Geo.RowRadius).Border(1, border)
-						container.Children(func() { g.editCell(container, r, f, ed) })
-						return
-					}
-					if f.readOnly() {
-						mygo.Row(c).Grow(1).Gap(4).Children(func() { g.valueView(r, f, false) })
-						return
-					}
-					if f.Kind == Checkbox || f.Kind == Rating {
-						g.valueView(r, f, true)
-						return
-					}
-					b := mygo.ButtonBase(c).Grow(1).MinWidth(0).MinHeight(32).PaddingX(6).Gap(4).Justify(mygo.Start).Label("编辑详情 " + f.label())
-					if b.Hovered() {
-						b.Background(theme.Color(g.style.Colors.Accent)).Radius(4)
-					}
-					b.Children(func() {
-						if r.Values[f.key()] == nil && f.Kind != Note {
-							mygo.Text(c, "—").TextColor(theme.Color(g.style.Colors.MutedForeground))
-						} else {
-							g.valueView(r, f, false)
-						}
-					})
-					if b.Clicked() {
-						g.startEdit(r, f, true)
-					}
-					if link := href(f, f.display(r.Values[f.key()])); link != "" {
-						btn := g.toolButton("打开"+f.label(), "ft-link", "", false).Role(mygo.RoleLink)
-						if btn.Clicked() {
-							c.OpenURL(link)
-						}
-					}
-				})
-			}
+	p := page(r.Values[f.key()])
+	bodySig := mygo.NewSignal(p.Body)
+	mygo.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(6)).Children(func() {
+		mygo.Text(p.title()).Style(mygostyle.FontWeight(500))
+		if g.props.OpenPage != nil {
+			g.toolButton("整页打开", "maximize", "整页打开", false).OnClick(func() {
+				cur := p
+				cur.Body = bodySig.Peek()
+				g.props.OpenPage(cur)
+			})
+		}
+		area := ui.Textarea(bodySig, ui.FieldProps{AriaLabel: "笔记正文", Placeholder: "写下笔记…"})
+		area.Style(mygostyle.Height(108))
+		area.OnChange(func() {
+			cur := p
+			cur.Body = bodySig.Peek()
+			_ = g.t.SetCell(recordID, f.key(), cur)
 		})
 	})
-	if p.Shortcut(0, mygo.KeyEscape) && g.s.edit == nil {
-		close()
+}
+
+func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
+	winSize := g.c.Size()
+	drawerWidth := func() float32 {
+		w := bodySize.Get().Width
+		if w <= 0 {
+			w = winSize.Get().Width
+		}
+		dw := min(float32(560), w*.68)
+		if w < 600 {
+			dw = w
+		}
+		return dw
 	}
+	p := mygo.Column().Key("record panel").Style(
+		mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.Right(0), mygostyle.Bottom(0),
+		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(drawerWidth()) }),
+		mygostyle.MinWidth(0),
+		mygostyle.Dynamic(func() mygostyle.Attr { return theme.ShadowAttr(g.theme().Shadows.Sheet) }),
+	).Role(mygo.RoleRegion).Label("记录详情")
+	theme.SurfaceFunc(p, func() mygostyle.Color { return theme.Color(g.theme().Colors.Popover) }, func() float32 { return 0 })
+
+	closeDrawer := func() {
+		g.s.detail.Set("")
+		g.s.edit.Set(nil)
+		g.focusGrid()
+	}
+	p.OnShortcut(0, mygo.KeyEscape, func() {
+		if g.s.edit.Peek() == nil {
+			closeDrawer()
+		}
+	})
+	p.Children(func() {
+		mygo.Row().Style(
+			mygostyle.Height(44), mygostyle.Padding(0, 12, 0, 12), mygostyle.Gap(6),
+			mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true),
+		).Children(func() {
+			mygo.Text("记录详情").Style(
+				mygostyle.Grow(1),
+				mygostyle.Dynamic(func() mygostyle.Attr {
+					th := g.theme()
+					return mygostyle.Of(mygostyle.FontSize(th.Geo.Caption), mygostyle.TextColor(theme.Color(th.Colors.MutedForeground)))
+				}),
+			)
+			g.toolButton("关闭记录详情", "x", "", false).OnClick(closeDrawer)
+		})
+		mygo.ScrollView().Style(mygostyle.Grow(1), mygostyle.MinHeight(0), mygostyle.Padding(4, 16, 16, 16)).Children(func() {
+			mygo.Text(func() string {
+				g.t.dataVersion()
+				return g.t.title(g.t.record(recordID))
+			}).Role(mygo.RoleHeading).Level(2).Style(
+				mygostyle.FontSize(20), mygostyle.FontWeight(600), mygostyle.Margin(8, 0, 8, 0),
+			)
+			mygo.DynamicOn(func() string {
+				g.t.dataVersion()
+				var b strings.Builder
+				for i := range g.t.Fields {
+					b.WriteString(g.t.Fields[i].key())
+					b.WriteByte(':')
+					b.WriteString(g.t.Fields[i].label())
+					b.WriteByte('\x00')
+				}
+				return b.String()
+			}, func(string) {
+				for i := range g.t.Fields {
+					f := &g.t.Fields[i]
+					fieldKey := f.key()
+					mygo.Row().Key(fieldKey).Style(
+						mygostyle.MinHeight(40), mygostyle.Padding(4, 0, 4, 0),
+						mygostyle.Gap(8), mygostyle.Align(mygostyle.Center),
+					).Children(func() {
+						mygo.Text(f.label()).Style(
+							mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(min(108, drawerWidth()*.28)) }),
+							mygostyle.SingleLine(true),
+							mygostyle.TextColor(func() mygostyle.Color { return theme.Color(g.theme().Colors.MutedForeground) }),
+						)
+						mygo.DynamicOn(func() *cellEdit {
+							ed := g.s.edit.Get()
+							if ed != nil && ed.inDetail && ed.record == recordID && ed.field == fieldKey {
+								return ed
+							}
+							return nil
+						}, func(ed *cellEdit) {
+							if ed != nil {
+								container := mygo.Row().Style(
+									mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.MinHeight(36),
+									mygostyle.Padding(0, 8, 0, 8), mygostyle.Align(mygostyle.Center),
+									mygostyle.Gap(4), mygostyle.BorderWidth(1),
+									mygostyle.Dynamic(func() mygostyle.Attr {
+										th := g.theme()
+										border := theme.Color(th.Colors.Link)
+										if ed.err.Get() != "" {
+											border = theme.Color(th.Colors.Destructive)
+										}
+										return mygostyle.Of(mygostyle.Radius(th.Geo.RowRadius), mygostyle.BorderColor(border))
+									}),
+								)
+								container.Children(func() { g.editCell(container, recordID, f, ed) })
+								return
+							}
+							if f.readOnly() {
+								mygo.Row().Style(mygostyle.Grow(1), mygostyle.Gap(4)).Children(func() {
+									mygo.Dynamic(func() {
+										g.t.dataVersion()
+										if r := g.t.record(recordID); r != nil {
+											g.valueView(r, f, false)
+										}
+									})
+								})
+								return
+							}
+							if f.Kind == Checkbox || f.Kind == Rating {
+								mygo.Row().Style(mygostyle.Grow(1), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center)).Children(func() {
+									mygo.Dynamic(func() {
+										g.t.dataVersion()
+										if r := g.t.record(recordID); r != nil {
+											g.valueView(r, f, true)
+										}
+									})
+								})
+								return
+							}
+							b := mygo.ButtonBase().Style(
+								mygostyle.Direction(mygostyle.Horizontal),
+								mygostyle.Align(mygostyle.Center),
+								mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.MinHeight(32),
+								mygostyle.Padding(0, 6, 0, 6), mygostyle.Gap(4), mygostyle.Justify(mygostyle.Start),
+								mygostyle.Dynamic(func() mygostyle.Attr {
+									th := g.theme()
+									return mygostyle.Hover(mygostyle.Background(theme.Color(th.Colors.Accent)), mygostyle.Radius(4))
+								}),
+							).Label("编辑详情 " + f.label())
+							b.Children(func() {
+								mygo.Dynamic(func() {
+									g.t.dataVersion()
+									r := g.t.record(recordID)
+									if r == nil {
+										return
+									}
+									if r.Values[fieldKey] == nil && f.Kind != Note {
+										mygo.Text("—").Style(mygostyle.TextColor(func() mygostyle.Color {
+											return theme.Color(g.theme().Colors.MutedForeground)
+										}))
+									} else {
+										g.valueView(r, f, false)
+									}
+								})
+							})
+							b.OnClick(func() {
+								if r := g.t.record(recordID); r != nil {
+									g.startEdit(r, f, true)
+								}
+							})
+							mygo.DynamicOn(func() string {
+								g.t.dataVersion()
+								r := g.t.record(recordID)
+								if r == nil {
+									return ""
+								}
+								return href(f, f.display(r.Values[fieldKey]))
+							}, func(link string) {
+								if link == "" {
+									return
+								}
+								btn := g.toolButton("打开"+f.label(), "ft-link", "", false).Role(mygo.RoleLink)
+								btn.OnClick(func() {
+									g.c.OpenURL(link)
+								})
+							})
+						})
+					})
+				}
+			})
+		})
+	})
 }

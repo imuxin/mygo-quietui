@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	doc "github.com/imuxin/mygo-quietui/document"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -117,14 +118,10 @@ func TestEveryStoryRendersInBothAppearances(t *testing.T) {
 		t.Run(ch.ID, func(t *testing.T) {
 			now := time.Unix(1700000000, 0)
 			page := Pages(now, nil, nil)[ch.ID]
-			dark := false
-			tt := mygo.NewTesterWith(func(c *mygo.Context) {
-				appearance := preset.Light()
-				if dark {
-					appearance = preset.Dark()
-				}
-				theme.Apply(c, appearance)
-				mygo.Scroll(c).Fill().Children(func() { page.View(c) })
+			tt := mygo.NewTesterWith(func() {
+				theme.Apply(preset.Light())
+				mygo.Current().SetThemes(theme.Project(preset.Light()), theme.Project(preset.Dark()))
+				mygo.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { page.View() })
 			}, 690, 480, mygo.TesterOptions{Now: now})
 			r, ok := tt.Find(page.Title.String())
 			if !ok || r.H < 32 || r.W < 100 {
@@ -134,7 +131,7 @@ func TestEveryStoryRendersInBothAppearances(t *testing.T) {
 			if page.Cover != nil {
 				light = tt.Image().RGBAAt(30, 330)
 			}
-			dark = true
+			tt.SetDark(true)
 			tt.Frame()
 			y := 230
 			if page.Cover != nil {

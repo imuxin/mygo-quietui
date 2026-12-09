@@ -4,8 +4,9 @@ import (
 	"slices"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
-	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/token"
 )
 
 type blockDrag struct {
@@ -37,11 +38,22 @@ type slotSpring struct {
 	fade   dragFade
 }
 
-func (s *slotSpring) bounds() mygo.Rect {
-	return mygo.Rect{X: s.axes[0].position, Y: s.axes[1].position, W: s.axes[2].position, H: s.axes[3].position}
+func (sp *slotSpring) bounds() mygo.Rect {
+	return mygo.Rect{X: sp.axes[0].position, Y: sp.axes[1].position, W: sp.axes[2].position, H: sp.axes[3].position}
 }
 
 type blockMotion struct {
+	rootPtr   *Blocks
+	fixedRoot bool
+	treeRev   *mygo.Signal[uint64]
+	getTheme  func() *token.Theme
+	inkColor  func() s.Color
+
+	list  mygo.Element
+	rows  map[*Block]*motionRow
+	flows map[*Block]mygo.Element
+	loop  *mygo.FrameLoop
+
 	drag    *blockDrag
 	moves   map[*Block]*rowSpring
 	slot    *slotSpring
@@ -50,157 +62,288 @@ type blockMotion struct {
 	flashed Blocks
 	flashAt time.Time
 
-	anchor, head, extendFrom, swallow *Block
-	extendBy                          int
-	selected                          Blocks
-	bodyPress                         bool
+	anchor, head, swallow *Block
+	selected              Blocks
+	bodyPress             bool
+	pointerWin            mygo.Point
+	pointerDown           bool
+
+	// Reactive visual state updated by stepFrame / pointer handlers.
+	frameRev          *mygo.Signal[uint64]
+	heldSig           *mygo.Signal[bool]
+	selRev            *mygo.Signal[uint64]
+	cancelFlashTimer  func()
+	rowShift          map[*Block]mygo.Point
+	gripShift         map[*Block]mygo.Point
+	rowZ              map[*Block]int
+	rowH              map[*Block]float32
+	rowExtra          map[*Block]float32
+	sheetW            map[*Block]float32
+	sheetIgnore       map[*Block]bool
+	contentClipBottom map[*Block]float32
+	flowPadBottom     map[*Block]float32
+	flowMinH          map[*Block]float32
+	paperBlock        *Block
+	paperW, paperH    float32
+	dropContainer     *Block
+	flashAlpha        float32
+	slotVis           bool
+	slotRect          mygo.Rect
+	slotAlpha         float32
+	spacerVis         bool
+	spacerRect        mygo.Rect
+	spacerAlpha       float32
+	imgLineVis        bool
+	imgLineRect       mygo.Rect
+	carriedVis        bool
+	carriedBlock      *Block
+	carriedPos        mygo.Point
 }
 
-func (m *blockMotion) held() bool { return m.drag != nil && m.drag.started }
-func (m *blockMotion) live() bool {
-	return m.drag != nil || len(m.moves) != 0 || m.slot != nil || len(m.flashed) != 0 || m.extendFrom != nil || len(m.selected) != 0
+func newBlockMotion(rootPtr *Blocks, fixedRoot bool, treeRev *mygo.Signal[uint64], getTheme func() *token.Theme, inkColor func() s.Color) *blockMotion {
+	return &blockMotion{
+		rootPtr:           rootPtr,
+		fixedRoot:         fixedRoot,
+		treeRev:           treeRev,
+		getTheme:          getTheme,
+		inkColor:          inkColor,
+		rows:              make(map[*Block]*motionRow),
+		flows:             make(map[*Block]mygo.Element),
+		frameRev:          mygo.NewSignal[uint64](0),
+		heldSig:           mygo.NewSignal(false),
+		selRev:            mygo.NewSignal[uint64](0),
+		rowShift:          make(map[*Block]mygo.Point),
+		gripShift:         make(map[*Block]mygo.Point),
+		rowZ:              make(map[*Block]int),
+		rowH:              make(map[*Block]float32),
+		rowExtra:          make(map[*Block]float32),
+		sheetW:            make(map[*Block]float32),
+		sheetIgnore:       make(map[*Block]bool),
+		contentClipBottom: make(map[*Block]float32),
+		flowPadBottom:     make(map[*Block]float32),
+		flowMinH:          make(map[*Block]float32),
+	}
+}
+
+func (m *blockMotion) attachRoot(list mygo.Element) {
+	m.list = list
+	list.ObserveInput(m.observePage)
+	list.Style(s.Cursor(func() s.CursorShape {
+		if m.heldSig.Get() {
+			return s.CursorGrabbing
+		}
+		return s.CursorDefault
+	}))
+
+	m.loop = mygo.OnFrame(func(_ mygo.Frame) bool {
+		return m.stepFrame()
+	})
+	m.loop.Stop()
+
+	// Cancel an active drag if the window loses focus (blur).
+	winActive := mygo.Current().WindowActive()
+	mygo.Watch(winActive.Get, func(active, _ bool) {
+		if !active && m.drag != nil {
+			m.finishDrag(m.pointerWin, true)
+		}
+	})
+
+	mygo.OnCleanup(func() {
+		if m.loop != nil {
+			m.loop.Stop()
+		}
+		if m.cancelFlashTimer != nil {
+			m.cancelFlashTimer()
+			m.cancelFlashTimer = nil
+		}
+	})
+}
+
+func (m *blockMotion) bumpFrame() { m.frameRev.Set(m.frameRev.Peek() + 1) }
+func (m *blockMotion) bumpSel()   { m.selRev.Set(m.selRev.Peek() + 1) }
+func (m *blockMotion) bumpTree() {
+	if m.treeRev != nil {
+		m.treeRev.Set(m.treeRev.Peek() + 1)
+	}
+}
+
+func (m *blockMotion) held() bool   { return m.drag != nil && m.drag.started }
+func (m *blockMotion) isHeld() bool { return m.heldSig.Get() }
+func (m *blockMotion) isHeldHandle(b *Block) bool {
+	return m.heldSig.Get() && m.drag != nil && m.drag.handle == b
+}
+func (m *blockMotion) isSelected(b *Block) bool {
+	m.selRev.Get()
+	return !m.heldSig.Get() && slices.Contains(m.selected, b)
+}
+
+func (m *blockMotion) registerRow(part *motionRow) {
+	m.rows[part.block] = part
+}
+
+func (m *blockMotion) unregisterRow(part *motionRow) {
+	if m.rows[part.block] == part {
+		delete(m.rows, part.block)
+	}
+}
+
+func (m *blockMotion) registerFlow(b *Block, list mygo.Element) {
+	m.flows[b] = list
+}
+
+func (m *blockMotion) unregisterFlow(b *Block, list mygo.Element) {
+	if m.flows[b] == list {
+		delete(m.flows, b)
+	}
+}
+
+func (m *blockMotion) newTree() dragTree {
+	return dragTree{root: m.rootPtr, fixedRoot: m.fixedRoot}
+}
+
+func (m *blockMotion) visibleOrder() Blocks {
+	var order Blocks
+	var walk func(Blocks)
+	walk = func(bs Blocks) {
+		for _, b := range bs {
+			if b == nil {
+				continue
+			}
+			_, mounted := m.rows[b]
+			if mounted && kindForDrag(b) != dragColumn {
+				order = append(order, b)
+			}
+			if mounted || kindForDrag(b) == dragColumn {
+				walk(b.Children)
+			}
+		}
+	}
+	walk(*m.rootPtr)
+	return order
 }
 
 func (m *blockMotion) observePage(e mygo.InputEvent) {
 	switch {
 	case e.Kind == mygo.InputPointerDown && e.Button == 0:
 		m.bodyPress = true // A grip further down the capture chain claims its press.
+		c := mygo.Current()
+		c.Post(func() {
+			if m.bodyPress {
+				m.bodyPress = false
+				if len(m.selected) > 0 || m.anchor != nil || m.head != nil {
+					m.anchor, m.head, m.selected = nil, nil, nil
+					m.bumpSel()
+				}
+			}
+		})
 	case e.Kind == mygo.InputKeyDown && e.Key == mygo.KeyEscape && e.Mods == 0:
 		if m.drag != nil {
-			m.drag.canceled = true
-		} else {
+			m.finishDrag(m.pointerWin, true)
+		} else if len(m.selected) > 0 || m.anchor != nil || m.head != nil {
 			m.anchor, m.head, m.selected = nil, nil, nil
+			m.bumpSel()
 		}
 	}
 }
 
 func (m *blockMotion) observeGrip(b *Block, e mygo.InputEvent) {
-	switch {
-	case e.Kind == mygo.InputPointerDown && e.Button == 0:
-		m.bodyPress, m.swallow = false, nil
-		m.drag = &blockDrag{handle: b, local: mygo.Point{X: e.X, Y: e.Y}, extend: e.Mods&mygo.Shift != 0}
-		if m.drag.extend {
-			m.swallow = b
-		}
-	case e.Kind == mygo.InputKeyDown && e.Mods == mygo.Shift && (e.Key == mygo.KeyUp || e.Key == mygo.KeyDown):
-		m.extendFrom, m.extendBy, m.swallow = b, -1, b
-		if e.Key == mygo.KeyDown {
-			m.extendBy = 1
-		}
-	case e.Kind == mygo.InputKeyDown && (e.Key == mygo.KeySpace || e.Key == mygo.KeyEnter):
+	if e.Kind == mygo.InputKeyDown && (e.Key == mygo.KeySpace || e.Key == mygo.KeyEnter) {
 		m.swallow = nil
 	}
 }
 
-// A frame owns these short-lived MyGo elements. Only block pointers, measured
-// geometry and springs persist to the next build.
-type dragFrame struct {
-	motion    *blockMotion
-	tree      dragTree
-	rows      map[*Block]motionRow
-	flows     map[*Block]mygo.Element
-	order     Blocks
-	keySource *Block
-	keyDrop   blockDrop
+func (m *blockMotion) extendSelection(b *Block, delta int) {
+	m.swallow = b
+	if m.anchor == nil {
+		m.anchor, m.head = b, b
+	}
+	order := m.visibleOrder()
+	tree := m.newTree()
+	if i := slices.Index(order, m.head); i >= 0 {
+		m.head = order[max(0, min(len(order)-1, i+delta))]
+		m.selected = tree.selection(order, m.anchor, m.head)
+		m.bumpSel()
+	}
 }
 
-func (f *dragFrame) addRow(row motionRow) {
-	if f.rows == nil {
-		f.rows = make(map[*Block]motionRow)
+func (m *blockMotion) moveByKey(b *Block, drop blockDrop) {
+	tree := m.newTree()
+	tree.index()
+	p := tree.places[b]
+	bs := *tree.children(p.parent)
+	if tree.move(bs[p.index:bs.sectionEnd(p.index)], drop) {
+		m.bumpTree()
 	}
-	f.rows[row.block] = row
 }
 
-func (f *dragFrame) addFlow(b *Block, list mygo.Element) {
-	if f.flows == nil {
-		f.flows = make(map[*Block]mygo.Element)
+func (m *blockMotion) onGripPointer(b *Block, grip mygo.Element, e mygo.PointerEvent) {
+	switch e.Kind {
+	case mygo.PointerPress:
+		if e.Button != 0 {
+			return
+		}
+		m.bodyPress, m.swallow = false, nil
+		d := &blockDrag{
+			handle: b,
+			local:  mygo.Point{X: e.X, Y: e.Y},
+			press:  e.Window,
+			extend: e.Mods&mygo.Shift != 0,
+		}
+		if d.extend {
+			m.swallow = b
+		}
+		m.drag = d
+		m.pointerWin = e.Window
+		m.pointerDown = true
+		m.prepare(d, grip)
+		if d.extend {
+			m.bumpSel()
+		}
+	case mygo.PointerMove:
+		d := m.drag
+		if d == nil || d.handle != b || !m.pointerDown {
+			return
+		}
+		m.pointerWin = e.Window
+		m.updateDragPointer(d, e.Window)
+	case mygo.PointerRelease:
+		if e.Button != 0 {
+			return
+		}
+		d := m.drag
+		if d == nil || d.handle != b {
+			return
+		}
+		m.pointerWin = e.Window
+		m.finishDrag(e.Window, d.canceled)
+	case mygo.PointerCancel:
+		d := m.drag
+		if d == nil || d.handle != b {
+			return
+		}
+		m.finishDrag(m.pointerWin, true)
 	}
-	f.flows[b] = list
 }
 
-func (f *dragFrame) finish(r renderer, list mygo.Element) {
-	m := f.motion
-	if f.keySource != nil {
-		f.tree.index()
-		p := f.tree.places[f.keySource]
-		bs := *f.tree.children(p.parent)
-		if f.tree.move(bs[p.index:bs.sectionEnd(p.index)], f.keyDrop) {
-			r.c.Invalidate()
-		}
-	}
-	if m.bodyPress {
-		m.bodyPress, m.anchor, m.head, m.selected = false, nil, nil, nil
-	}
-	if !m.live() {
-		return
-	}
-	if b := m.extendFrom; b != nil {
-		if m.anchor == nil {
-			m.anchor, m.head = b, b
-		}
-		if i := slices.Index(f.order, m.head); i >= 0 {
-			m.head = f.order[max(0, min(len(f.order)-1, i+m.extendBy))]
-			m.selected = f.tree.selection(f.order, m.anchor, m.head)
-		}
-		m.extendFrom = nil
-	}
-	moving := false
-	tick := dragTick{seconds: dragFrameSeconds(m.last, r.c.Now()), reduced: r.c.Preferences().ReduceMotion}
-	if d := m.drag; d != nil {
-		f.pointer(r, list, d)
-	}
-	if m.held() {
-		m.last = r.c.Now()
-		moving = f.preview(r, list, tick)
-	} else {
-		m.spacer = nil
-		moving = f.drawShifts(r, nil, tick)
-		if m.slot != nil {
-			if m.slot.fade.step(0, tick) {
-				moving = true
-			} else {
-				m.slot = nil
-			}
-		}
-		if moving {
-			m.last = r.c.Now()
-		} else {
-			m.last = time.Time{}
-		}
-	}
-	if moving {
-		r.c.AnimationFrame()
-	}
-	if !m.held() {
-		for _, b := range m.selected {
-			if row, ok := f.rows[b]; ok {
-				row.wash(r, "block selection", theme.Color(r.t.Colors.Link).Alpha(.14))
-				if row.grip.Valid() {
-					row.grip.Selected(true)
-				}
-			}
-		}
-	}
-	f.flash(r)
-}
-
-func (f *dragFrame) prepare(d *blockDrag, list mygo.Element, grip mygo.Element) {
-	m := f.motion
+func (m *blockMotion) prepare(d *blockDrag, grip mygo.Element) {
+	order := m.visibleOrder()
+	tree := m.newTree()
 	if d.extend {
 		if m.anchor == nil {
 			m.anchor = d.handle
 		}
 		m.head = d.handle
-		m.selected = f.tree.selection(f.order, m.anchor, m.head)
+		m.selected = tree.selection(order, m.anchor, m.head)
 	} else if !slices.Contains(m.selected, d.handle) {
 		m.anchor, m.head, m.selected = d.handle, d.handle, nil
+		m.bumpSel()
 	}
 	d.ids = m.selected
 	if len(d.ids) == 0 {
-		d.ids = f.tree.selection(f.order, d.handle, d.handle)
+		d.ids = tree.selection(order, d.handle, d.handle)
 	}
-	d.inclusiveMidpoint = f.tree.fixedRoot
-	d.layout = f.layout(list)
+	d.inclusiveMidpoint = tree.fixedRoot
+	d.layout = m.measureLayout(order)
 	var found bool
 	var cardBottom, below float32
 	d.cardTop = make(map[*Block]float32, len(d.ids))
@@ -209,38 +352,45 @@ func (f *dragFrame) prepare(d *blockDrag, list mygo.Element, grip mygo.Element) 
 		if !ok {
 			continue
 		} // A folded section carries its hidden blocks in the model.
-		row := f.rows[b]
+		row := m.rows[b]
+		meta := row.meta()
 		if found {
-			cardBottom += max(below, row.above)
+			cardBottom += max(below, meta.above)
 		}
 		d.cardTop[b] = cardBottom
 		cardBottom += r.span.H
-		below = row.below
+		below = meta.below
 		if !found {
 			d.origin, found = r.span, true
 			continue
 		}
 		left, top := min(d.origin.X, r.span.X), min(d.origin.Y, r.span.Y)
-		d.origin = mygo.Rect{X: left, Y: top, W: max(d.origin.X+d.origin.W, r.span.X+r.span.W) - left, H: max(d.origin.Y+d.origin.H, r.span.Y+r.span.H) - top}
+		d.origin = mygo.Rect{
+			X: left,
+			Y: top,
+			W: max(d.origin.X+d.origin.W, r.span.X+r.span.W) - left,
+			H: max(d.origin.Y+d.origin.H, r.span.Y+r.span.H) - top,
+		}
 	}
 	wx, wy := grip.LocalToWindow(d.local.X, d.local.Y)
 	d.press = mygo.Point{X: wx, Y: wy}
-	x, y, _ := list.WindowToLocal(wx, wy)
+	x, y, _ := m.list.WindowToLocal(wx, wy)
 	d.grab = mygo.Point{X: x - d.origin.X + chipPad, Y: y - d.origin.Y}
 	d.pitch = d.origin.H
 	if len(d.ids) == 0 {
 		return
 	}
-	d.from = f.tree.places[d.ids[0]]
+	tree.index()
+	d.from = tree.places[d.ids[0]]
 	d.oneFlow = true
 	for _, b := range d.ids {
-		p := f.tree.places[b]
+		p := tree.places[b]
 		d.oneFlow = d.oneFlow && p.parent == d.from.parent
 		d.end = max(d.end, p.index+1)
 	}
 	if d.oneFlow {
 		gap := d.layout.boxes[d.ids[0]].gap
-		for _, b := range (*f.tree.children(d.from.parent))[d.end:] {
+		for _, b := range (*tree.children(d.from.parent))[d.end:] {
 			if box, ok := d.layout.boxes[b]; ok {
 				gap = box.gap
 				break
@@ -250,52 +400,78 @@ func (f *dragFrame) prepare(d *blockDrag, list mygo.Element, grip mygo.Element) 
 	}
 }
 
-func (f *dragFrame) pointer(r renderer, list mygo.Element, d *blockDrag) {
-	m := f.motion
-	source, ok := f.rows[d.handle]
-	if !ok || !source.grip.Valid() {
-		m.drag = nil
-		return
-	}
-	if d.layout.boxes == nil {
-		f.prepare(d, list, source.grip)
-	}
-	from, dropped := mygo.Drop[*Block](list)
-	dropped = dropped && from == d.handle
-	from, nativeOver := mygo.DragOver[*Block](list)
-	x, y, inside := list.PointerPosition()
-	wx, wy := list.LocalToWindow(x, y)
-	dx, dy := wx-d.press.X, wy-d.press.Y
+func (m *blockMotion) updateDragPointer(d *blockDrag, win mygo.Point) {
+	dx, dy := win.X-d.press.X, win.Y-d.press.Y
 	distance2 := dx*dx + dy*dy
-	button, captured := source.grip.PressedButton()
-	pressed := captured && button == 0
-	const liftDistance, commitDistance = 2, 10
-	if !d.started && !d.canceled && (pressed || dropped) && distance2 > liftDistance*liftDistance {
+	const liftDistance = 2
+	if !d.started && !d.canceled && distance2 > liftDistance*liftDistance {
 		d.started, m.swallow = true, d.handle
 		m.moves, m.slot, m.spacer = nil, nil, nil
+		m.last = mygo.Current().Now()
+		m.heldSig.Set(true)
 	}
-	if d.started && !d.canceled && (pressed || dropped) {
-		d.card = mygo.Point{X: x - d.grab.X, Y: y - d.grab.Y}
-		probe := mygo.Point{X: d.card.X + chipPad, Y: d.card.Y + min(d.origin.H, chipMaxH)/2}
-		over := inside
-		if source.grip.Dragging() {
-			over = nativeOver && from == d.handle
-		}
-		sticky := d.zone
-		if m.spacer != nil && d.spacerAt.W > 0 {
-			sticky = d.spacerAt
-		}
-		if !over && !dropped {
-			d.drop, d.zone = blockDrop{}, mygo.Rect{}
-		} else if d.drop.target == nil || d.drop.side() || !sticky.Contains(probe.X, probe.Y) || !f.tree.accepts(d.ids, d.drop) {
-			d.drop, d.zone = d.findDrop(&f.tree, probe)
-		}
-	}
-	if pressed && !dropped && !d.canceled && !source.grip.PressCanceled() {
+	if !d.started || d.canceled {
 		return
 	}
+	x, y, _ := m.list.WindowToLocal(win.X, win.Y)
+	lb := m.list.LayoutBounds()
+	inside := x >= 0 && y >= 0 && x <= lb.W && y <= lb.H
+	d.card = mygo.Point{X: x - d.grab.X, Y: y - d.grab.Y}
+	probe := mygo.Point{X: d.card.X + chipPad, Y: d.card.Y + min(d.origin.H, chipMaxH)/2}
+	sticky := d.zone
+	if m.spacer != nil && d.spacerAt.W > 0 {
+		sticky = d.spacerAt
+	}
+	tree := m.newTree()
+	if !inside {
+		d.drop, d.zone = blockDrop{}, mygo.Rect{}
+	} else if d.drop.target == nil || d.drop.side() || !sticky.Contains(probe) || !tree.accepts(d.ids, d.drop) {
+		d.drop, d.zone = d.findDrop(&tree, probe)
+	}
+	// Apply card position and target immediately with dt=0 so the carried chip tracks
+	// the pointer synchronously without stepping neighbor springs prematurely.
+	m.applyFrame(dragTick{seconds: 0, reduced: mygo.Current().Preferences().ReduceMotion})
+	if m.loop != nil {
+		if !m.loop.Running() {
+			m.last = mygo.Current().Now()
+		}
+		m.loop.Start()
+	}
+}
+
+func (m *blockMotion) finishDrag(win mygo.Point, canceled bool) {
+	d := m.drag
+	if d == nil {
+		return
+	}
+	m.pointerDown = false
+	d.canceled = d.canceled || canceled
+	c := mygo.Current()
+
+	dx, dy := win.X-d.press.X, win.Y-d.press.Y
+	distance2 := dx*dx + dy*dy
+	x, y, _ := m.list.WindowToLocal(win.X, win.Y)
+	lb := m.list.LayoutBounds()
+	inside := x >= 0 && y >= 0 && x <= lb.W && y <= lb.H
+
+	const commitDistance = 10
 	if d.started {
-		committed := dropped && !d.canceled && distance2 > commitDistance*commitDistance && f.tree.move(d.ids, d.drop)
+		if !d.canceled && inside {
+			d.card = mygo.Point{X: x - d.grab.X, Y: y - d.grab.Y}
+			probe := mygo.Point{X: d.card.X + chipPad, Y: d.card.Y + min(d.origin.H, chipMaxH)/2}
+			sticky := d.zone
+			if m.spacer != nil && d.spacerAt.W > 0 {
+				sticky = d.spacerAt
+			}
+			tree := m.newTree()
+			if d.drop.target == nil || d.drop.side() || !sticky.Contains(probe) || !tree.accepts(d.ids, d.drop) {
+				d.drop, d.zone = d.findDrop(&tree, probe)
+			}
+		} else {
+			d.drop, d.zone = blockDrop{}, mygo.Rect{}
+		}
+		tree := m.newTree()
+		committed := inside && !d.canceled && distance2 > commitDistance*commitDistance && tree.move(d.ids, d.drop)
 		var by mygo.Point
 		if committed {
 			m.moves = nil
@@ -306,8 +482,10 @@ func (f *dragFrame) pointer(r renderer, list mygo.Element, d *blockDrag) {
 				slot = m.slot.bounds()
 			}
 			by = mygo.Point{X: d.card.X - slot.X, Y: d.card.Y - slot.Y}
-			m.slot, m.flashed, m.flashAt = nil, d.ids, r.c.Now()
+			m.slot, m.flashed, m.flashAt = nil, d.ids, c.Now()
 			m.selected, m.anchor, m.head = nil, nil, nil
+			m.bumpSel()
+			m.bumpTree()
 		}
 		if !committed || !d.drop.side() {
 			for _, b := range d.ids {
@@ -315,50 +493,125 @@ func (f *dragFrame) pointer(r renderer, list mygo.Element, d *blockDrag) {
 					if !committed {
 						by = mygo.Point{X: d.card.X + chipPad - box.span.X, Y: d.card.Y + d.cardTop[b] - box.span.Y}
 					}
-					s := m.spring(b)
-					*s = rowSpring{x: dragAxis{position: by.X}, y: dragAxis{position: by.Y}, glide: true}
+					sp := m.spring(b)
+					*sp = rowSpring{x: dragAxis{position: by.X}, y: dragAxis{position: by.Y}, glide: true}
 				}
 			}
 		}
-		r.c.Invalidate()
-	} else if !d.extend && !d.canceled {
-		m.anchor, m.head, m.selected = d.handle, d.handle, nil
+		m.drag = nil
+		m.heldSig.Set(false)
+		m.last = c.Now()
+		m.applyFrame(dragTick{seconds: 0, reduced: c.Preferences().ReduceMotion})
+		if m.loop != nil {
+			m.loop.Start()
+		}
+	} else {
+		if !d.extend && !d.canceled {
+			m.anchor, m.head, m.selected = d.handle, d.handle, nil
+			m.bumpSel()
+		}
+		m.drag = nil
+		m.heldSig.Set(false)
 	}
-	m.drag = nil
 }
 
 func (m *blockMotion) spring(b *Block) *rowSpring {
 	if m.moves == nil {
 		m.moves = make(map[*Block]*rowSpring)
 	}
-	s := m.moves[b]
-	if s == nil {
-		s = &rowSpring{}
-		m.moves[b] = s
+	sp := m.moves[b]
+	if sp == nil {
+		sp = &rowSpring{}
+		m.moves[b] = sp
 	}
-	return s
+	return sp
 }
 
-func (f *dragFrame) flash(r renderer) {
-	m := f.motion
-	if len(m.flashed) == 0 {
-		return
+func (m *blockMotion) stepFrame() bool {
+	c := mygo.Current()
+	now := c.Now()
+	tick := dragTick{seconds: dragFrameSeconds(m.last, now), reduced: c.Preferences().ReduceMotion}
+	moving := m.applyFrame(tick)
+	if m.held() || moving {
+		m.last = now
+	} else {
+		m.last = time.Time{}
 	}
-	elapsed := r.c.Now().Sub(m.flashAt)
+	return moving
+}
+
+func (m *blockMotion) clearVisualMaps() {
+	clear(m.rowShift)
+	clear(m.gripShift)
+	clear(m.rowZ)
+	clear(m.rowH)
+	clear(m.rowExtra)
+	clear(m.sheetW)
+	clear(m.sheetIgnore)
+	clear(m.contentClipBottom)
+	clear(m.flowPadBottom)
+	clear(m.flowMinH)
+	m.paperBlock, m.paperW, m.paperH = nil, 0, 0
+	m.dropContainer = nil
+	m.slotVis, m.spacerVis, m.imgLineVis, m.carriedVis = false, false, false, false
+	m.carriedBlock = nil
+	m.flashAlpha = 0
+}
+
+func (m *blockMotion) applyFrame(tick dragTick) bool {
+	m.clearVisualMaps()
+	var moving bool
+	if m.held() {
+		moving = m.preview(tick)
+	} else {
+		m.spacer = nil
+		moving = m.stepShifts(nil, tick)
+		if m.slot != nil {
+			if m.slot.fade.step(0, tick) {
+				moving = true
+				m.slotVis = true
+				m.slotRect = m.slot.bounds()
+				m.slotAlpha = m.slot.fade.position
+			} else {
+				m.slot = nil
+			}
+		}
+	}
+	if m.updateFlash() {
+		moving = true
+	}
+	m.bumpFrame()
+	return moving
+}
+
+func (m *blockMotion) updateFlash() bool {
+	if len(m.flashed) == 0 {
+		return false
+	}
+	c := mygo.Current()
+	elapsed := c.Now().Sub(m.flashAt)
 	const duration = 2 * time.Second
 	if elapsed >= duration {
 		m.flashed = nil
-		return
+		m.flashAlpha = 0
+		if m.cancelFlashTimer != nil {
+			m.cancelFlashTimer()
+			m.cancelFlashTimer = nil
+		}
+		return false
 	}
 	a := min(1, float32(elapsed)/float32(duration/5), float32(duration-elapsed)/float32(duration/5))
-	for _, b := range m.flashed {
-		if row, ok := f.rows[b]; ok {
-			row.wash(r, "drop highlight", theme.Color(r.t.Colors.Link).Alpha(.14*a))
-		}
-	}
+	m.flashAlpha = a
 	if elapsed >= duration/5 && elapsed < 4*duration/5 {
-		r.c.After(4*duration/5 - elapsed)
-	} else {
-		r.c.AnimationFrame()
+		if m.cancelFlashTimer == nil {
+			m.cancelFlashTimer = c.After(4*duration/5-elapsed, func() {
+				m.cancelFlashTimer = nil
+				if m.loop != nil {
+					m.loop.Start()
+				}
+			})
+		}
+		return false
 	}
+	return true
 }

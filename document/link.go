@@ -1,10 +1,13 @@
 package document
 
 import (
+	"runtime"
 	"strings"
+	"sync"
 	"time"
-	"unicode/utf8"
+	"weak"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
@@ -15,199 +18,454 @@ import (
 const linkDwell = time.Second
 
 type linkCard struct {
-	open, more, editing, suppressed bool
-	moreHover, focusURL             bool
-	deadline, moreDeadline          time.Time
-	text, url                       string
+	open        *mygo.Signal[bool]
+	more        *mygo.Signal[bool]
+	editing     *mygo.Signal[bool]
+	suppressed  *mygo.Signal[bool]
+	cardHovered *mygo.Signal[bool]
+	moreHovered *mygo.Signal[bool]
+	menuHovered *mygo.Signal[bool]
+	cardFocused *mygo.Signal[bool]
+	moreFocused *mygo.Signal[bool]
+	menuFocused *mygo.Signal[bool]
+	alpha       *mygo.Animated
+	textSig     *mygo.Signal[string]
+	urlSig      *mygo.Signal[string]
+	cancelOpen  func()
+	cancelLeave func()
+	cancelMore  func()
 }
 
-type linkCards struct{ pointer, showing *linkCard }
+type linkCards struct {
+	pointer *mygo.Signal[*linkCard]
+	showing *linkCard
+}
+
+var (
+	linkHostsMu sync.Mutex
+	linkHosts   = make(map[weak.Pointer[mygo.Context]]*linkCards)
+)
+
+func windowLinkCards() *linkCards {
+	c := mygo.Current()
+	if c == nil {
+		return &linkCards{pointer: mygo.NewSignal[*linkCard](nil)}
+	}
+	key := weak.Make(c)
+	linkHostsMu.Lock()
+	defer linkHostsMu.Unlock()
+	if h, ok := linkHosts[key]; ok {
+		return h
+	}
+	h := &linkCards{pointer: mygo.NewSignal[*linkCard](nil)}
+	linkHosts[key] = h
+	runtime.AddCleanup(c, func(k weak.Pointer[mygo.Context]) {
+		linkHostsMu.Lock()
+		delete(linkHosts, k)
+		linkHostsMu.Unlock()
+	}, key)
+	return h
+}
 
 func (h *linkCards) show(card *linkCard) {
 	if h.showing != nil && h.showing != card {
-		h.showing.open, h.showing.more = false, false
+		prev := h.showing
+		prev.cancelTimers()
+		prev.open.Set(false)
+		prev.more.Set(false)
+		prev.alpha.Jump(0)
 	}
-	h.showing, card.open = card, true
+	h.showing = card
+	card.cancelTimers()
+	card.alpha.Jump(0)
+	card.open.Set(true)
+	card.alpha.Set(1)
 }
 
-func (v *inlineView) link(runs RichText, cards bool) {
-	start := v.at
-	url := runs[0].Marks.Link
-	spans := make([]mygo.Span, len(runs))
-	for i, run := range runs {
-		spans[i] = markedSpan(v.renderer, run, v.size)
-		v.at += utf8.RuneCountInString(run.Text)
+func (s *linkCard) cancelTimers() {
+	if s.cancelOpen != nil {
+		s.cancelOpen()
+		s.cancelOpen = nil
 	}
-	anchor := mygo.RichText(v.c, spans...).Key(struct{ link int }{start}).Focusable().Role(mygo.RoleLink).Cursor(mygo.CursorPointer).Description(url)
-	if anchor.Clicked() || anchor.Shortcut(0, mygo.KeyEnter) {
-		v.c.OpenURL(url)
+	if s.cancelLeave != nil {
+		s.cancelLeave()
+		s.cancelLeave = nil
 	}
-	if !cards {
-		return
+	if s.cancelMore != nil {
+		s.cancelMore()
+		s.cancelMore = nil
 	}
-	s := mygo.Local(anchor, "link card", func() linkCard { return linkCard{} })
-	host := mygo.Local(v.c.Root(), linkCards{}, func() linkCards { return linkCards{} })
-	anchor.OnUnmount(func() {
-		if host.showing == s {
+}
+
+func newLinkCard() *linkCard {
+	return &linkCard{
+		open:        mygo.NewSignal(false),
+		more:        mygo.NewSignal(false),
+		editing:     mygo.NewSignal(false),
+		suppressed:  mygo.NewSignal(false),
+		cardHovered: mygo.NewSignal(false),
+		moreHovered: mygo.NewSignal(false),
+		menuHovered: mygo.NewSignal(false),
+		cardFocused: mygo.NewSignal(false),
+		moreFocused: mygo.NewSignal(false),
+		menuFocused: mygo.NewSignal(false),
+		alpha:       mygo.NewAnimated(0, mygo.Animation{Duration: 150 * time.Millisecond, Ease: mygo.Linear}),
+		textSig:     mygo.NewSignal(""),
+		urlSig:      mygo.NewSignal(""),
+	}
+}
+
+func (v *inlineView) link(runs RichText, start int, cardsEnabled func() bool) {
+	rev := v.state.rev
+	anchor := mygo.Box().Key(struct{ link int }{start}).
+		Focusable().Role(mygo.RoleLink).
+		Style(style.Cursor(style.CursorPointer)).
+		Label(func() string {
+			rev.Get()
+			return runs.String()
+		}).
+		Description(func() string {
+			rev.Get()
+			return runs[0].Marks.Link
+		})
+	anchor.Children(func() {
+		innerAttrs := []style.Attr{
+			style.FontSize(v.size),
+			style.TextColor(v.inkColor),
+		}
+		if v.height > 0 {
+			innerAttrs = append(innerAttrs, style.FixedLineHeight(v.height))
+		}
+		mygo.RichText(func() {
+			for j := range runs {
+				idx := j
+				mygo.Text(func() string {
+					rev.Get()
+					return runs[idx].Text
+				}).Style(markedRunAttr(v.renderer, &runs[idx], v.size, rev))
+			}
+		}).Style(innerAttrs...).IgnoreInput(true).AccessHidden(true)
+	})
+
+	openURL := func() {
+		if url := runs[0].Marks.Link; url != "" {
+			mygo.Current().OpenURL(url)
+		}
+	}
+	anchor.OnClick(openURL)
+	anchor.OnShortcut(0, mygo.KeyEnter, openURL)
+
+	host := v.linkHost
+	if host == nil {
+		host = windowLinkCards()
+	}
+	card := newLinkCard()
+
+	mygo.OnCleanup(func() {
+		card.cancelTimers()
+		if host.showing == card {
 			host.showing = nil
 		}
-		if host.pointer == s {
-			host.pointer = nil
+		if host.pointer.Peek() == card {
+			host.pointer.Set(nil)
 		}
 	})
-	if anchor.Hovered() {
-		host.pointer = s
-	} else if host.pointer == s {
-		host.pointer = nil
-	}
-	if anchor.Shortcut(mygo.Cmd, mygo.KeyK) {
-		s.edit(runs)
-	}
-	if s.editing {
-		s.form(v.renderer, anchor, runs)
-		return
-	}
-	hot := host.pointer == s || host.pointer == nil && anchor.FocusVisible()
-	if !hot {
-		s.suppressed = false
-	}
-	if anchor.Shortcut(0, mygo.KeyDown) {
-		host.show(s)
-		s.suppressed = false
-	}
-	if !s.open {
-		anchor.Jump("link appearance", 0)
-		if hot && !s.suppressed && linkDelay(v.c, &s.deadline, linkDwell) {
-			host.show(s)
-			v.c.Invalidate()
-		} else if !hot || s.suppressed {
-			s.deadline = time.Time{}
+
+	anchor.OnHover(func(in bool) {
+		if in {
+			host.pointer.Set(card)
+		} else if host.pointer.Peek() == card {
+			host.pointer.Set(nil)
 		}
+	})
+
+	anchor.OnShortcut(mygo.Cmd, mygo.KeyK, func() {
+		if cardsEnabled() {
+			card.edit(runs)
+		}
+	})
+
+	anchor.OnShortcut(0, mygo.KeyDown, func() {
+		if cardsEnabled() && !card.editing.Peek() {
+			card.suppressed.Set(false)
+			host.show(card)
+		}
+	})
+
+	anchor.Expanded(card.open)
+
+	// Dismissing the card externally (Escape / outside press) suppresses re-opening
+	// until the pointer leaves the anchor.
+	mygo.Watch(card.open.Get, func(open, prev bool) {
+		if !open && prev {
+			card.cancelTimers()
+			card.more.Set(false)
+			card.cardHovered.Set(false)
+			card.moreHovered.Set(false)
+			card.menuHovered.Set(false)
+			card.cardFocused.Set(false)
+			card.moreFocused.Set(false)
+			card.menuFocused.Set(false)
+			card.alpha.Jump(0)
+			if host.showing == card {
+				host.showing = nil
+			}
+			if !card.editing.Peek() {
+				card.suppressed.Set(true)
+			}
+		}
+	})
+
+	// Dwell arrival and departure state machine.
+	type dwellState struct {
+		enabled    bool
+		editing    bool
+		open       bool
+		hot        bool
+		suppressed bool
+		retained   bool
+		anyPointer bool
 	}
-	if !s.open {
-		return
-	}
-	panel, retained := s.card(v.renderer, anchor, runs)
-	switch {
-	case !s.open:
-		s.more, s.suppressed = false, true
-		s.deadline = time.Time{}
-	case hot || retained || host.pointer != nil:
+	ctx := mygo.Current()
+	mygo.Watch(func() dwellState {
+		ptr := host.pointer.Get()
+		hot := ptr == card || (ptr == nil && anchor.FocusVisible())
+		open := card.open.Get()
+		inCard := open && (card.cardHovered.Get() || card.cardFocused.Get())
+		inMenu := open && card.more.Get() && (card.menuHovered.Get() || card.menuFocused.Get())
+		return dwellState{
+			enabled:    cardsEnabled(),
+			editing:    card.editing.Get(),
+			open:       open,
+			hot:        hot,
+			suppressed: card.suppressed.Get(),
+			retained:   inCard || inMenu,
+			anyPointer: ptr != nil,
+		}
+	}, func(st, _ dwellState) {
+		if !st.enabled || st.editing {
+			card.cancelTimers()
+			if st.open {
+				card.open.Set(false)
+			}
+			return
+		}
+		if !st.hot && st.suppressed {
+			card.suppressed.Set(false)
+		}
+		if !st.open {
+			if card.cancelLeave != nil {
+				card.cancelLeave()
+				card.cancelLeave = nil
+			}
+			if st.hot && !st.suppressed {
+				if card.cancelOpen == nil {
+					card.cancelOpen = ctx.After(linkDwell, func() {
+						card.cancelOpen = nil
+						if !card.editing.Peek() && !card.suppressed.Peek() {
+							host.show(card)
+						}
+					})
+				}
+			} else if card.cancelOpen != nil {
+				card.cancelOpen()
+				card.cancelOpen = nil
+			}
+			return
+		}
+		// Card is open: cancel any arrival timer.
+		if card.cancelOpen != nil {
+			card.cancelOpen()
+			card.cancelOpen = nil
+		}
 		// A move to another link keeps the current card until the next
 		// target's full dwell expires, even over several successive links.
-		s.deadline = time.Time{}
-	case linkDelay(v.c, &s.deadline, linkDwell):
-		s.open, s.more = false, false
-		panel.Hidden(true)
-		v.c.Invalidate()
-	}
-}
-
-func linkDelay(c *mygo.Context, deadline *time.Time, delay time.Duration) bool {
-	now := c.Now()
-	if deadline.IsZero() {
-		*deadline = now.Add(delay)
-	}
-	if left := deadline.Sub(now); left > 0 {
-		c.After(left)
-		return false
-	}
-	*deadline = time.Time{}
-	return true
-}
-
-func (s *linkCard) card(r renderer, anchor mygo.Element, runs RichText) (mygo.Element, bool) {
-	c := r.c
-	var retained bool
-	alpha := anchor.AnimateTo("link appearance", 1, mygo.Animation{Duration: 150 * time.Millisecond, Ease: mygo.Linear})
-	panel := mygo.PopoverBase(c, anchor, &s.open, func(card mygo.Element) {
-		vw, _ := c.Size()
-		card.Row().Width(min(313, max(0, vw-16))).Height(40).PaddingX(8).Gap(8).AlignItems(mygo.Center).
-			AttachTo(anchor, mygo.AnchorTop, mygo.AnchorBottom).AttachEdgeMargin(8).Margin(0, 0, 7, 0).
-			Role(mygo.RoleDialog).Label("链接预览").Opacity(alpha)
-		theme.Surface(card, theme.Color(r.t.Colors.Popover), r.t.Geo.ControlRadius)
-		theme.ApplyShadow(card, r.t.Shadows.Popover)
-		url := runs[0].Marks.Link
-		mygo.Text(c, url).MinWidth(0).MaxWidth(184).Grow(1).PaddingX(6).SingleLine().FontSize(13).TextColor(theme.Color(r.t.Colors.MutedForeground))
-		button := ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS}
-		if ui.IconButton(c, "pen-line", "编辑链接", button).Clicked() {
-			s.edit(runs)
+		if st.hot || st.retained || st.anyPointer {
+			if card.cancelLeave != nil {
+				card.cancelLeave()
+				card.cancelLeave = nil
+			}
+		} else if card.cancelLeave == nil {
+			card.cancelLeave = ctx.After(linkDwell, func() {
+				card.cancelLeave = nil
+				card.more.Set(false)
+				card.open.Set(false)
+			})
 		}
-		if ui.IconButton(c, "unlink", "移除链接", button).Clicked() {
+	})
+
+	// Submenu 200ms leave timer.
+	mygo.Watch(func() bool {
+		if !card.more.Get() {
+			return false
+		}
+		inMenu := card.menuHovered.Get() || card.menuFocused.Get()
+		return !card.moreHovered.Get() && !card.moreFocused.Get() && !inMenu
+	}, func(shouldLeave, _ bool) {
+		if shouldLeave {
+			if card.cancelMore == nil {
+				card.cancelMore = ctx.After(200*time.Millisecond, func() {
+					card.cancelMore = nil
+					card.more.Set(false)
+				})
+			}
+		} else if card.cancelMore != nil {
+			card.cancelMore()
+			card.cancelMore = nil
+		}
+	})
+
+	card.mountCard(v.renderer, anchor, runs, rev)
+	card.mountForm(v.renderer, anchor, runs, rev)
+}
+
+func (s *linkCard) mountCard(r renderer, anchor mygo.Element, runs RichText, rev *mygo.Signal[uint64]) {
+	winSize := mygo.Current().Size()
+	mygo.PopoverBase(anchor, s.open, func(card mygo.Element) {
+		card.OnHover(s.cardHovered.Set)
+		mygo.Watch(card.FocusWithin, func(in, _ bool) { s.cardFocused.Set(in) })
+		mygo.OnCleanup(func() {
+			s.cardHovered.Set(false)
+			s.cardFocused.Set(false)
+			s.moreHovered.Set(false)
+			s.moreFocused.Set(false)
+		})
+		card.Style(
+			style.Direction(style.Horizontal),
+			style.Width(func() float32 { return min(313, max(0, winSize.Get().Width-16)) }),
+			style.Height(40),
+			style.PaddingX(8),
+			style.Gap(8),
+			style.Align(style.Center),
+			mygo.LiveOpacity(s.alpha),
+			style.Dynamic(func() style.Attr { return theme.ShadowAttr(r.theme().Shadows.Popover) }),
+		).Role(mygo.RoleDialog).Label("链接预览")
+		theme.SurfaceFunc(card,
+			func() style.Color { return theme.Color(r.theme().Colors.Popover) },
+			func() float32 { return r.theme().Geo.ControlRadius },
+		)
+		anchor.Controls(card)
+		mygo.Text(func() string {
+			rev.Get()
+			return runs[0].Marks.Link
+		}).Style(
+			style.MinWidth(0), style.MaxWidth(184), style.Grow(1),
+			style.Padding(0, 6, 0, 6), style.SingleLine(true), style.FontSize(13),
+			style.TextColor(func() style.Color { return theme.Color(r.theme().Colors.MutedForeground) }),
+		)
+		button := ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS}
+		ui.IconButton("pen-line", "编辑链接", button).OnClick(func() {
+			s.edit(runs)
+		})
+		ui.IconButton("unlink", "移除链接", button).OnClick(func() {
 			for i := range runs {
 				runs[i].Marks.Link = ""
 			}
-			s.open = false
-		}
-		mygo.Box(c).Size(1, 18).Background(theme.Color(r.t.Colors.Border)).AccessHidden(true)
-		more := ui.IconButton(c, "grid", "更多链接操作", button).HasPopup(mygo.PopupMenu)
-		hover := more.Hovered()
-		if hover && !s.moreHover || more.Clicked() || more.Shortcut(0, mygo.KeyDown) {
-			s.more = true
-		}
-		s.moreHover = hover
-		menu := mygo.PopoverBase(c, more, &s.more, func(menu mygo.Element) {
-			menu.Column().Width(min(200, max(0, vw-16))).Padding(4).AttachEdgeMargin(8).Margin(2, 0, 0, 0).Role(mygo.RoleMenu)
-			theme.Surface(menu, theme.Color(r.t.Colors.Popover), r.t.Geo.ControlRadius)
-			theme.ApplyShadow(menu, r.t.Shadows.Popover)
-			if ui.Button(c, "复制原始网页链接", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeSM, Icon: "globe"}).FillWidth().Role(mygo.RoleMenuItem).Clicked() {
-				c.WriteClipboard(url)
-				s.more = false
-			}
+			rev.Set(rev.Peek() + 1)
+			s.open.Set(false)
 		})
-		inMenu := menu.Valid() && (menu.Hovered() || menu.FocusWithin())
-		if !s.more || hover || more.FocusVisible() || inMenu {
-			s.moreDeadline = time.Time{}
-		} else if linkDelay(c, &s.moreDeadline, 200*time.Millisecond) {
-			s.more = false
-			menu.Hidden(true)
-			c.Invalidate()
-		}
-		more.Expanded(s.more)
-		retained = card.Hovered() || card.FocusWithin() || inMenu
-	})
-	anchor.Expanded(s.open)
-	if panel.Valid() {
-		anchor.Controls(panel)
-	}
-	return panel, retained
+		mygo.Box().Style(
+			style.Width(1), style.Height(18),
+			style.Background(func() style.Color { return theme.Color(r.theme().Colors.Border) }),
+		).AccessHidden(true)
+		more := ui.IconButton("grid", "更多链接操作", ui.ButtonProps{
+			Variant:  ui.ButtonGhost,
+			Size:     ui.SizeXS,
+			HasPopup: mygo.PopupMenu,
+		}).Expanded(s.more)
+		mygo.Watch(more.FocusVisible, func(in, _ bool) { s.moreFocused.Set(in) })
+		more.OnHover(func(in bool) {
+			s.moreHovered.Set(in)
+			if in {
+				s.more.Set(true)
+			}
+		}).OnClick(func() {
+			s.more.Set(true)
+		}).OnShortcut(0, mygo.KeyDown, func() {
+			s.more.Set(true)
+		})
+		mygo.PopoverBase(more, s.more, func(menu mygo.Element) {
+			menu.OnHover(s.menuHovered.Set)
+			mygo.Watch(menu.FocusWithin, func(in, _ bool) { s.menuFocused.Set(in) })
+			mygo.OnCleanup(func() {
+				s.menuHovered.Set(false)
+				s.menuFocused.Set(false)
+			})
+			menu.Style(
+				style.Direction(style.Vertical),
+				style.Width(func() float32 { return min(200, max(0, winSize.Get().Width-16)) }),
+				style.Padding(4),
+				style.Dynamic(func() style.Attr { return theme.ShadowAttr(r.theme().Shadows.Popover) }),
+			).Role(mygo.RoleMenu)
+			theme.SurfaceFunc(menu,
+				func() style.Color { return theme.Color(r.theme().Colors.Popover) },
+				func() float32 { return r.theme().Geo.ControlRadius },
+			)
+			ui.Button("复制原始网页链接", ui.ButtonProps{
+				Variant: ui.ButtonGhost, Size: ui.SizeSM, Icon: "globe",
+			}).Style(style.Width(style.Fill)).Role(mygo.RoleMenuItem).OnClick(func() {
+				mygo.Current().WriteClipboard(runs[0].Marks.Link)
+				s.more.Set(false)
+			})
+		}, mygo.Placement{Side: mygo.SideBottom, Offset: 2, EdgeMargin: 8})
+	}, mygo.Placement{Side: mygo.SideTop, Offset: 7, EdgeMargin: 8})
 }
 
 func (s *linkCard) edit(runs RichText) {
-	*s = linkCard{editing: true, focusURL: true, suppressed: true, text: runs.String(), url: runs[0].Marks.Link}
+	s.cancelTimers()
+	s.open.Set(false)
+	s.more.Set(false)
+	s.suppressed.Set(true)
+	s.textSig.Set(runs.String())
+	s.urlSig.Set(runs[0].Marks.Link)
+	s.editing.Set(true)
 }
 
-func (s *linkCard) form(r renderer, anchor mygo.Element, runs RichText) {
-	mygo.PopoverBase(r.c, anchor, &s.editing, func(form mygo.Element) {
-		width, _ := r.c.Size()
-		form.Column().Width(min(360, max(0, width-16))).Padding(12).Gap(8).AttachEdgeMargin(8).Role(mygo.RoleDialog).Label("编辑链接")
-		theme.Surface(form, theme.Color(r.t.Colors.Popover), r.t.Geo.ControlRadius)
-		theme.ApplyShadow(form, r.t.Shadows.Popover)
-		label := ui.Field(r.c, &s.text, ui.FieldProps{Size: ui.FieldSM, Placeholder: "文本", AriaLabel: "链接文本"})
-		field := ui.Field(r.c, &s.url, ui.FieldProps{Size: ui.FieldSM, Placeholder: "链接", AriaLabel: "链接地址"}).Keyboard(mygo.KeyboardURL)
-		if s.focusURL {
-			field.Focus()
-			s.focusURL = false
-		}
-		url := strings.TrimSpace(s.url)
-		save := ui.Button(r.c, "确认", ui.ButtonProps{Size: ui.SizeSM, Disabled: url == ""})
-		if url == "" || !(save.Clicked() || field.Submitted() || label.Submitted() || form.Shortcut(0, mygo.KeyEnter)) {
-			return
-		}
-		text := s.text
-		if text == "" {
-			text = url
-		}
-		if text != runs.String() {
-			runs[0].Text = text
-			for i := 1; i < len(runs); i++ {
-				runs[i].Text = ""
+func (s *linkCard) mountForm(r renderer, anchor mygo.Element, runs RichText, rev *mygo.Signal[uint64]) {
+	winSize := mygo.Current().Size()
+	mygo.PopoverBase(anchor, s.editing, func(form mygo.Element) {
+		form.Style(
+			style.Direction(style.Vertical),
+			style.Width(func() float32 { return min(360, max(0, winSize.Get().Width-16)) }),
+			style.Padding(12),
+			style.Gap(8),
+			style.Dynamic(func() style.Attr { return theme.ShadowAttr(r.theme().Shadows.Popover) }),
+		).Role(mygo.RoleDialog).Label("编辑链接")
+		theme.SurfaceFunc(form,
+			func() style.Color { return theme.Color(r.theme().Colors.Popover) },
+			func() float32 { return r.theme().Geo.ControlRadius },
+		)
+		commit := func() {
+			url := strings.TrimSpace(s.urlSig.Peek())
+			if url == "" {
+				return
 			}
+			text := s.textSig.Peek()
+			if text == "" {
+				text = url
+			}
+			if text != runs.String() {
+				runs[0].Text = text
+				for i := 1; i < len(runs); i++ {
+					runs[i].Text = ""
+				}
+			}
+			for i := range runs {
+				runs[i].Marks.Link = url
+			}
+			rev.Set(rev.Peek() + 1)
+			s.editing.Set(false)
+			anchor.Focus(mygo.FocusOptions{PreventScroll: true})
 		}
-		for i := range runs {
-			runs[i].Marks.Link = url
-		}
-		s.editing = false
-		anchor.Focus(mygo.FocusOptions{PreventScroll: true})
-	})
+		label := ui.Field(s.textSig, ui.FieldProps{Size: ui.FieldSM, Placeholder: "文本", AriaLabel: "链接文本"})
+		label.OnSubmit(commit)
+		field := ui.Field(s.urlSig, ui.FieldProps{Size: ui.FieldSM, Placeholder: "链接", AriaLabel: "链接地址"}).Keyboard(mygo.KeyboardURL)
+		field.OnSubmit(commit)
+		field.AutoFocus()
+		ui.Button("确认", ui.ButtonProps{
+			Size:         ui.SizeSM,
+			DisabledWhen: func() bool { return strings.TrimSpace(s.urlSig.Get()) == "" },
+		}).OnClick(commit)
+		form.OnShortcut(0, mygo.KeyEnter, commit)
+	}, mygo.Placement{EdgeMargin: 8})
 }

@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/board"
 )
@@ -28,18 +29,18 @@ func Trip() board.Scene {
 	return board.Scene{
 		{ID: "title", Kind: board.Text, Box: box(0, -60, 380, 35), Text: "山里的周末", FontSize: 28},
 		{ID: "photo", Kind: board.Image, Box: box(0, 0, 900, 180), ImageKey: TripPhoto},
-		{ID: "train", Kind: board.Rectangle, Box: box(0, 230, 180, 70), Text: "订火车票", Fill: mygo.Hex("#a5d8ff")},
-		{ID: "pack", Kind: board.Rectangle, Box: box(240, 230, 180, 70), Text: "周五收拾行李", Fill: mygo.Hex("#b2f2bb")},
+		{ID: "train", Kind: board.Rectangle, Box: box(0, 230, 180, 70), Text: "订火车票", Fill: s.Hex("#a5d8ff")},
+		{ID: "pack", Kind: board.Rectangle, Box: box(240, 230, 180, 70), Text: "周五收拾行李", Fill: s.Hex("#b2f2bb")},
 		{ID: "train-pack", Kind: board.Arrow, Box: box(184, 265, 52, 0), Start: "train", End: "pack"},
-		{ID: "hike", Kind: board.Rectangle, Box: box(480, 230, 180, 70), Text: "徒步去湖边", Fill: mygo.Hex("#ffec99")},
+		{ID: "hike", Kind: board.Rectangle, Box: box(480, 230, 180, 70), Text: "徒步去湖边", Fill: s.Hex("#ffec99")},
 		{ID: "pack-hike", Kind: board.Arrow, Box: box(424, 265, 52, 0), Start: "pack", End: "hike"},
-		{ID: "dinner", Kind: board.Rectangle, Box: box(720, 230, 180, 70), Text: "在村里\n吃晚饭", Fill: mygo.Hex("#ffc9c9")},
+		{ID: "dinner", Kind: board.Rectangle, Box: box(720, 230, 180, 70), Text: "在村里\n吃晚饭", Fill: s.Hex("#ffc9c9")},
 		{ID: "hike-dinner", Kind: board.Arrow, Box: box(664, 265, 52, 0), Start: "hike", End: "dinner"},
-		{ID: "coat", Kind: board.Sticky, Box: box(20, 400, 130, 130), Text: "雨衣", FontSize: 18, Fill: mygo.Hex("#a5d8ff"), FrameID: "packing"},
-		{ID: "map", Kind: board.Sticky, Box: box(170, 400, 130, 130), Text: "地图和\n指南针", FontSize: 18, Fill: mygo.Hex("#b2f2bb"), FrameID: "packing"},
-		{ID: "snacks", Kind: board.Sticky, Box: box(320, 400, 130, 130), Text: "零食", FontSize: 18, Fill: mygo.Hex("#ffd8a8"), FrameID: "packing"},
+		{ID: "coat", Kind: board.Sticky, Box: box(20, 400, 130, 130), Text: "雨衣", FontSize: 18, Fill: s.Hex("#a5d8ff"), FrameID: "packing"},
+		{ID: "map", Kind: board.Sticky, Box: box(170, 400, 130, 130), Text: "地图和\n指南针", FontSize: 18, Fill: s.Hex("#b2f2bb"), FrameID: "packing"},
+		{ID: "snacks", Kind: board.Sticky, Box: box(320, 400, 130, 130), Text: "零食", FontSize: 18, Fill: s.Hex("#ffd8a8"), FrameID: "packing"},
 		{ID: "weather", Kind: board.Sticky, Box: box(560, 370, 200, 190), Text: "周五晚上\n看一下\n天气预报"},
-		{ID: "packing", Kind: board.Frame, Box: box(0, 370, 480, 190), Text: "行李清单", Stroke: mygo.Hex("#bbb")},
+		{ID: "packing", Kind: board.Frame, Box: box(0, 370, 480, 190), Text: "行李清单", Stroke: s.Hex("#bbb")},
 	}
 }
 

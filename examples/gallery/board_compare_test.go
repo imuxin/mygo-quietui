@@ -32,51 +32,51 @@ func TestGalleryComparedBoardEditsInOriginatingPane(t *testing.T) {
 		}
 		field := fields[0]
 		r := field.Bounds
-		if !field.Focused || !canvas.Contains(r.X+r.W/2, r.Y+r.H/2) || field.Value != want {
+		if !field.Focused || !canvas.Contains(mygo.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}) || field.Value != want {
 			t.Fatalf("editor in %+v: bounds %+v, focused=%t, text=%q, want %q", canvas, r, field.Focused, field.Value, want)
 		}
 		return r
 	}
 	x, y := right.X+.73*right.W, right.Y+.73*right.H
 	lx, ly := left.X+.73*left.W, left.Y+.73*left.H
-	w.ClickAt(x-30, y-30)
+	w.ClickAt(mygo.Point{X: x - 30, Y: y - 30})
 	w.Key(0, mygo.KeyN)
-	w.ClickAt(x, y)
+	w.ClickAt(mygo.Point{X: x, Y: y})
 	field := label(right, "")
 	w.Type("右栏便签")
-	w.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	w.ClickAt(mygo.Point{X: field.X + field.W/2, Y: field.Y + field.H/2})
 	label(right, "右栏便签")
 	w.Key(mygo.Cmd, mygo.KeyA)
 	w.Type("键盘提交的便签")
 	w.Key(mygo.Cmd, mygo.KeyEnter)
 	w.absent(t, mygo.RoleTextField, "画板文字")
 
-	w.ClickAt(lx, ly)
+	w.ClickAt(mygo.Point{X: lx, Y: ly})
 	w.Key(0, mygo.KeyEnter)
 	label(left, "键盘提交的便签")
 	w.Key(mygo.Cmd, mygo.KeyEnter)
-	w.ClickAt(x, y)
-	w.ClickAt(x, y)
+	w.ClickAt(mygo.Point{X: x, Y: y})
+	w.ClickCount(mygo.Point{X: x, Y: y}, 2)
 	label(right, "键盘提交的便签")
 	w.Key(mygo.Cmd, mygo.KeyA)
 	w.Type("点击画布保存的修改")
-	w.ClickAt(right.X+.87*right.W, right.Y+.87*right.H)
+	w.ClickAt(mygo.Point{X: right.X + .87*right.W, Y: right.Y + .87*right.H})
 	w.absent(t, mygo.RoleTextField, "画板文字")
-	w.ClickAt(lx, ly)
+	w.ClickAt(mygo.Point{X: lx, Y: ly})
 	w.Key(0, mygo.KeyEnter)
 	label(left, "点击画布保存的修改")
 	w.Key(mygo.Cmd, mygo.KeyEnter)
 
 	// Cancel a new shape before releasing the pointer. Undo in this pane
 	// must now undo the preceding text change, which both canvases share.
-	w.ClickAt(right.X+.87*right.W, right.Y+.87*right.H)
+	w.ClickAt(mygo.Point{X: right.X + .87*right.W, Y: right.Y + .87*right.H})
 	w.Key(0, mygo.KeyR)
-	w.Press(x, y+48)
-	w.Move(x+26, y+70)
+	w.Press(mygo.Point{X: x, Y: y + 48}, 0)
+	w.MoveTo(mygo.Point{X: x + 26, Y: y + 70})
 	w.Key(0, mygo.KeyEscape)
-	w.Release(x+26, y+70)
+	w.Release(mygo.Point{X: x + 26, Y: y + 70})
 	w.Key(mygo.Cmd, mygo.KeyZ)
-	w.ClickAt(lx, ly)
+	w.ClickAt(mygo.Point{X: lx, Y: ly})
 	w.Key(0, mygo.KeyEnter)
 	label(left, "键盘提交的便签")
 }

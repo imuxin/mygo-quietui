@@ -111,6 +111,37 @@ func TestPartialCodeBlockExchange(t *testing.T) {
 	}
 }
 
+func TestMenuGeometryExchange(t *testing.T) {
+	stock := preset.Light()
+	stockDoc := token.ThemeToDocument(stock)
+	for path := range stockDoc.Sets[0].Tokens {
+		if strings.HasPrefix(path, "geo.menu.") {
+			t.Fatalf("stock preset exported unauthored menu dimension %q", path)
+		}
+	}
+	if got := stock.Geo.ResolvedMenu(); got.Width != 224 || got.RowHeight != 32 || got.FontSize != 14 || got.IconSize != 16 {
+		t.Fatalf("stock ResolvedMenu() = %+v", got)
+	}
+
+	compact := stock.Clone()
+	compact.Geo.Menu = token.MenuGeometry{
+		Width: 184, RowHeight: 25, LabelHeight: 22, Padding: 4, Radius: 10, RowRadius: 6,
+		FontSize: 12, LineHeight: 16, ShortcutSize: 11, IconSize: 13.5, Gap: 8, PaddingX: 8, SeparatorMargin: 3,
+	}
+	var encoded bytes.Buffer
+	if err := (token.JSONExporter{}).Export(token.ThemeToDocument(compact), &encoded); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := (token.JSONImporter{}).Import(bytes.NewReader(encoded.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := token.DocumentToTheme(doc, compact.ID)
+	if err != nil || *got != *compact || got.Geo.ResolvedMenu() != compact.Geo.Menu {
+		t.Fatalf("compact menu round trip differs: err=%v got=%+v", err, got)
+	}
+}
+
 func TestCascadeAndNestedDTCG(t *testing.T) {
 	const wire = `{
 "sets":[

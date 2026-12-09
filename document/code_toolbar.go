@@ -1,185 +1,306 @@
 package document
 
 import (
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
 )
 
+type codeToolbarLayout struct {
+	width     float32
+	start     float32
+	end       float32
+	gap       float32
+	room      float32
+	compact   bool
+	stacked   bool
+	spacing   float32
+	iconWidth float32
+	caption   float32
+	overflow  bool
+}
+
 // Below this width even a compact menu and Copy cannot share a row with the
 // disclosure and a single 13 pt caption character.
-func (h codeHeader) toolbarOnSecondRow() bool {
-	width := h.box.LayoutBounds().W
-	room := width - 2 - (h.g.FoldStart + 24) - 2 - 2
-	return width > 0 && room < 2*h.g.ToolIcon+2+13
+func (h codeHeader) toolbarOnSecondRow(width float32) bool {
+	g := h.geo()
+	room := width - 2 - (g.FoldStart + 24) - 2 - 2
+	return width > 0 && room < 2*g.ToolIcon+2+13
 }
 
 // headerInsets keeps Quiet's caption and trailing insets until the three icon
 // buttons and one editable character would no longer fit between them.
-func (h codeHeader) headerInsets(code *Code) (start, end, gap float32) {
-	if h.toolbarOnSecondRow() {
+func (h codeHeader) headerInsets(width float32) (start, end, gap float32) {
+	if h.toolbarOnSecondRow(width) {
 		return 16, 1, 0
 	}
-	start, end, gap = h.g.CaptionStart, h.g.HeaderInset, 16
-	width := h.box.LayoutBounds().W
-	if code.HideLineNumbers {
+	g := h.geo()
+	start, end, gap = g.CaptionStart, g.HeaderInset, 16
+	if h.code.HideLineNumbers {
 		start = 16
-		if width > 0 && width < h.g.CaptionStart+276 {
-			start = max(start, h.g.FoldStart+24)
+		if width > 0 && width < g.CaptionStart+276 {
+			start = max(start, g.FoldStart+24)
 		}
 	}
-	icons := 14 + 2*(h.g.ToolIcon+6) + 2*8
+	icons := 14 + 2*(g.ToolIcon+6) + 2*8
 	if width > 0 && width-2-start-end-gap < icons+16 {
-		return h.g.FoldStart + 24, 2, 2
+		return g.FoldStart + 24, 2, 2
 	}
 	return start, end, gap
 }
 
-func (h codeHeader) tools(code *Code, open *bool, folded, editing bool) {
-	c := h.c
-	width := h.box.LayoutBounds().W
-	h.box.Draw(func(_ *mygo.Painter, r mygo.Rect) {
-		if r.W != width {
-			c.Invalidate()
-		}
-	})
-	start, end, gap := h.headerInsets(code)
+func (h codeHeader) computeLayout(width float32, folded bool) codeToolbarLayout {
+	g := h.geo()
+	start, end, gap := h.headerInsets(width)
 	room := max(0, width-2-start-end-gap)
-	compact := width > 0 && width < h.g.CaptionStart+276
+	compact := width > 0 && width < g.CaptionStart+276
 	spacing, iconWidth := float32(17), float32(0)
-	stacked := h.toolbarOnSecondRow()
+	stacked := h.toolbarOnSecondRow(width)
 	switch {
 	case stacked:
 		room, spacing, iconWidth = width-2, 2, 14
-		h.box.Padding(22, 0, 0, 0)
 	case gap == 2:
-		spacing, iconWidth = 2, h.g.ToolIcon
+		spacing, iconWidth = 2, g.ToolIcon
 	case compact:
-		spacing, iconWidth = 8, h.g.ToolIcon+6
+		spacing, iconWidth = 8, g.ToolIcon+6
 	}
 	// Quiet reserves 50 pt for the caption. In a narrow row it can still use
 	// a third of the space while a long language name ellipsizes beside it.
 	caption := min(50, room/3)
-	tools := mygo.Row(c.Key("code actions")).Shrink(0).Gap(spacing).AlignItems(mygo.Center)
 	if stacked {
 		caption = 0
-		tools.Absolute().Right(0).Top(32)
 	}
-	menuOpen := mygo.Local(tools, "more actions", func() bool { return false })
 	overflow := compact && !folded && room-min(16, caption) < 14+2*iconWidth+2*spacing
-	visible := h.box.Hovered() || editing || *open || (overflow && *menuOpen) || tools.FocusWithin()
-	if !overflow {
-		*menuOpen = false
-		menuOpen = nil
+	return codeToolbarLayout{
+		width: width, start: start, end: end, gap: gap, room: room,
+		compact: compact, stacked: stacked, spacing: spacing,
+		iconWidth: iconWidth, caption: caption, overflow: overflow,
 	}
-	if !visible {
-		tools.Opacity(0).AccessHidden(true)
-		if compact && !stacked {
-			tools.Absolute().Right(end)
+}
+
+func (h codeHeader) tools(open *mygo.Signal[bool], folded func() bool, editing func() bool) {
+	menuOpen := mygo.NewSignal(false)
+	layout := mygo.NewMemo(func() codeToolbarLayout {
+		return h.computeLayout(h.boxWidth(), folded())
+	})
+
+	mygo.Watch(func() bool { return layout.Get().overflow }, func(ov, _ bool) {
+		if !ov && menuOpen.Peek() {
+			menuOpen.Set(false)
 		}
+	})
+
+	var tools mygo.Element
+	visible := func() bool {
+		l := layout.Get()
+		return h.boxHovered.Get() || editing() || open.Get() || (l.overflow && menuOpen.Get()) || (tools.Valid() && tools.FocusWithin())
 	}
-	if width > 0 && (folded || !compact) {
-		tools.MaxWidth(room - caption)
+
+	tools = mygo.Row().Key("code actions").Style(
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Gap(func() float32 { return layout.Get().spacing }),
+		s.Dynamic(func() s.Attr {
+			l := layout.Get()
+			vis := visible()
+			var attrs []s.Attr
+			if l.stacked {
+				attrs = append(attrs, s.Position(s.Absolute), s.Right(0), s.Top(32))
+			} else if !vis && l.compact {
+				attrs = append(attrs, s.Position(s.Absolute), s.Right(l.end))
+			}
+			if l.width > 0 && (folded() || !l.compact) {
+				attrs = append(attrs, s.MaxWidth(max(0, l.room-l.caption)))
+			}
+			if len(attrs) == 0 {
+				return s.Attr{}
+			}
+			return s.Of(attrs...)
+		}),
+		mygo.LiveOpacity(func() float32 {
+			if visible() {
+				return 1
+			}
+			return 0
+		}),
+	).AccessHidden(func() bool { return !visible() })
+
+	type toolsMode struct {
+		folded    bool
+		overflow  bool
+		compact   bool
+		iconWidth float32
+		gapNarrow bool
 	}
 	tools.Children(func() {
-		if folded {
-			lang := mygo.Row(c.Key("folded language")).Height(22).MinWidth(0).PaddingX(4).AlignItems(mygo.Center)
-			if gap < 16 {
-				lang.PaddingX(0)
+		mygo.DynamicOn(func() toolsMode {
+			l := layout.Get()
+			return toolsMode{
+				folded:    folded(),
+				overflow:  l.overflow,
+				compact:   l.compact,
+				iconWidth: l.iconWidth,
+				gapNarrow: l.gap < 16,
 			}
-			lang.Children(func() {
-				mygo.Text(c, codeLanguageName(code.Language)).MinWidth(0).MaxWidth(120).SingleLine().FontSize(14).TextColor(theme.Color(h.colors.ToolText))
+		}, func(mode toolsMode) {
+			if mode.folded {
+				padX := float32(4)
+				if mode.gapNarrow {
+					padX = 0
+				}
+				lang := mygo.Row().Key("folded language").Style(
+					s.Height(22), s.MinWidth(0), s.Padding(0, padX, 0, padX), s.Align(s.Center),
+				)
+				lang.Children(func() {
+					mygo.Text(func() string {
+						h.codeRev.Get()
+						return codeLanguageName(h.code.Language)
+					}).Style(
+						s.MinWidth(0), s.MaxWidth(120), s.SingleLine(true), s.FontSize(14),
+						s.TextColor(func() s.Color { return theme.Color(h.colors().ToolText) }),
+					)
+				})
+				h.divider(lang, func() float32 { return -8 }, mode.compact)
+			} else {
+				h.languageAndWrap(open, menuOpen, mode.overflow, mode.iconWidth)
+			}
+			h.action("copy", func() string { return "复制" }, "copy", mode.iconWidth, func() {
+				mygo.Current().WriteClipboard(h.code.Source)
 			})
-			h.divider(lang, -8, compact)
-		} else {
-			h.languageAndWrap(code, open, menuOpen, iconWidth)
-		}
-		clipboard := c.Services()
-		h.action("copy", "复制", "copy", iconWidth, func() { clipboard.WriteClipboard(code.Source) })
+		})
 	})
 }
 
 // The overflow menu hands the same anchor and its keyboard focus to the
 // searchable language picker. While the picker owns it, pressing it dismisses.
-func (h codeHeader) languageAndWrap(code *Code, open, menuOpen *bool, iconWidth float32) {
-	c := h.c
-	name := codeLanguageName(code.Language)
-	trigger := mygo.ButtonBase(c.Key("select language")).Description(name)
-	wrapLabel := "自动换行"
-	if code.Wrap {
-		wrapLabel = "取消换行"
+func (h codeHeader) languageAndWrap(open, menuOpen *mygo.Signal[bool], overflow bool, iconWidth float32) {
+	nameFn := func() string {
+		h.codeRev.Get()
+		return codeLanguageName(h.code.Language)
 	}
-	toggleWrap := func() { code.Wrap = !code.Wrap }
-	if menuOpen != nil {
-		trigger.Role(mygo.RoleMenuButton).Label("更多代码操作").Width(iconWidth)
+	wrapLabelFn := func() string {
+		h.codeRev.Get()
+		if h.code.Wrap {
+			return "取消换行"
+		}
+		return "自动换行"
+	}
+	toggleWrap := func() {
+		h.code.Wrap = !h.code.Wrap
+		h.code.syncHistory()
+	}
+
+	trigger := mygo.ButtonBase().Key("select language").Description(nameFn)
+	if overflow {
+		trigger.Role(mygo.RoleMenuButton).Label("更多代码操作").Style(s.Width(iconWidth))
 		h.actionFace(trigger).Children(func() {
-			icon.Glyph(c, "more", min(h.g.ToolIcon, iconWidth), theme.Color(h.colors.Icon))
+			sizeFn := func() float32 { return min(h.geo().ToolIcon, iconWidth) }
+			icon.Glyph("more", 16, s.Transparent).Style(
+				s.Width(sizeFn), s.Height(sizeFn),
+				s.TextColor(func() s.Color { return theme.Color(h.colors().Icon) }),
+			)
 		})
-		if *open {
-			h.onPress(trigger, func() { *open = false })
-		} else {
-			trigger.PopoverMenuButton(func(m *mygo.Menu) {
-				if m.Item("代码语言").Chosen() {
-					trigger.Focus(mygo.FocusOptions{PreventScroll: true})
-					*open = true
-				}
-				if m.Item(wrapLabel).Chosen() {
-					toggleWrap()
-				}
-			}, mygo.PopoverMenuButtonOptions{Open: menuOpen})
-		}
-		if !*open {
-			return
-		}
-	} else {
-		trigger.Label("代码语言").MinWidth(14).Shrink(1)
-		h.actionFace(h.onPress(trigger, func() { *open = !*open })).Children(func() {
-			if iconWidth == 0 {
-				mygo.Text(c, name).MinWidth(0).MaxWidth(180).PaddingX(4).SingleLine().FontSize(14).TextColor(theme.Color(h.colors.Language))
+		var suppressMenu bool
+		trigger.PopoverMenuButton(func(m *mygo.Menu) {
+			if suppressMenu {
+				suppressMenu = false
+				return
 			}
-			icon.Glyph(c, "caret-down", 14, theme.Color(h.colors.Icon)).Shrink(0)
+			m.Item("代码语言").OnClick(func() {
+				trigger.Focus(mygo.FocusOptions{PreventScroll: true})
+				open.Set(true)
+			})
+			label := "自动换行"
+			if h.code.Wrap {
+				label = "取消换行"
+			}
+			m.Item(label).OnClick(toggleWrap)
+		}, mygo.PopoverMenuButtonOptions{Open: menuOpen})
+		// Registered after PopoverMenuButton so it runs before the menu's pointer handler.
+		trigger.OnPointer(func(e mygo.PointerEvent) {
+			if e.Button == 0 && e.Kind == mygo.PointerPress && open.Peek() {
+				suppressMenu = true
+				open.Set(false)
+			}
 		})
-		h.divider(trigger, -8, iconWidth > 0)
-		wrap := h.action("wrap", wrapLabel, "wrap-text", iconWidth, toggleWrap)
-		h.divider(wrap, h.g.WrapDivider, iconWidth > 0)
+	} else {
+		trigger.Label("代码语言").Style(s.MinWidth(14), s.Shrink(1))
+		h.actionFace(h.onPress(trigger, func() { open.Set(!open.Peek()) })).Children(func() {
+			if iconWidth == 0 {
+				mygo.Text(nameFn).Style(
+					s.MinWidth(0), s.MaxWidth(180), s.Padding(0, 4, 0, 4),
+					s.SingleLine(true), s.FontSize(14),
+					s.TextColor(func() s.Color { return theme.Color(h.colors().Language) }),
+				)
+			}
+			icon.Glyph("caret-down", 14, s.Transparent).Style(
+				s.Shrink(0),
+				s.TextColor(func() s.Color { return theme.Color(h.colors().Icon) }),
+			)
+		})
+		h.divider(trigger, func() float32 { return -8 }, iconWidth > 0)
+		wrap := h.action("wrap", wrapLabelFn, "wrap-text", iconWidth, toggleWrap)
+		h.divider(wrap, func() float32 { return h.geo().WrapDivider }, iconWidth > 0)
 	}
-	codeLanguagePicker(c, h.box, trigger, open, &code.Language)
+	codeLanguagePicker(h.box, trigger, open, &h.code.Language, func() {
+		h.code.syncHistory()
+	})
 }
 
 func (h codeHeader) actionFace(button mygo.Element) mygo.Element {
-	button.Height(22).Radius(4).Cursor(mygo.CursorPointer)
-	if button.Pressed() {
-		button.Background(theme.Color(h.colors.Pressed))
-	} else if button.Hovered() || button.FocusVisible() {
-		button.Background(theme.Color(h.colors.Hover))
-	}
-	return button
+	return button.Style(
+		s.Height(22), s.Radius(4), s.Cursor(s.CursorPointer),
+		s.Dynamic(func() s.Attr {
+			c := h.colors()
+			return s.Of(
+				s.Hover(s.Background(theme.Color(c.Hover))),
+				s.FocusVisible(s.Background(theme.Color(c.Hover))),
+				s.Pressed(s.Background(theme.Color(c.Pressed))),
+			)
+		}),
+	)
 }
 
-func (h codeHeader) action(key, label string, glyph icon.Name, iconWidth float32, activate func()) mygo.Element {
-	button := mygo.ButtonBase(h.c.Key(key)).Label(label).Height(22).KeepFocus()
+func (h codeHeader) action(key string, label func() string, glyph icon.Name, iconWidth float32, activate func()) mygo.Element {
+	button := mygo.ButtonBase().Key(key).Label(label).Style(s.Height(22)).KeepFocus()
 	face := h.actionFace(h.onPress(button, activate))
-	size := h.g.ToolIcon
 	if iconWidth > 0 {
-		size = min(size, iconWidth)
-		face.Width(iconWidth)
+		face.Style(s.Width(iconWidth))
 	} else {
-		face.Padding(0, 4, 0, 2).Gap(4)
+		face.Style(s.Padding(0, 4, 0, 2), s.Gap(4))
 	}
 	face.Children(func() {
-		icon.Glyph(h.c, glyph, size, theme.Color(h.colors.Icon))
+		sizeFn := func() float32 {
+			sz := h.geo().ToolIcon
+			if iconWidth > 0 {
+				return min(sz, iconWidth)
+			}
+			return sz
+		}
+		icon.Glyph(glyph, 16, s.Transparent).Style(
+			s.Width(sizeFn), s.Height(sizeFn),
+			s.TextColor(func() s.Color { return theme.Color(h.colors().Icon) }),
+		)
 		if iconWidth == 0 {
-			mygo.Text(h.c, label).SingleLine().FontSize(14).FixedLineHeight(22).TextColor(theme.Color(h.colors.ToolText))
+			mygo.Text(label).Style(
+				s.SingleLine(true), s.FontSize(14), s.FixedLineHeight(22),
+				s.TextColor(func() s.Color { return theme.Color(h.colors().ToolText) }),
+			)
 		}
 	})
 	return button
 }
 
-func (h codeHeader) divider(item mygo.Element, inset float32, compact bool) {
+func (h codeHeader) divider(item mygo.Element, inset func() float32, compact bool) {
 	if compact {
 		return
 	}
 	item.Children(func() {
-		mygo.Box(h.c).Absolute().Right(inset).Top(3).Size(1, 16).Background(theme.Color(h.colors.Divider)).IgnoreInput(true).AccessHidden(true)
+		mygo.Box().Style(
+			s.Position(s.Absolute), s.Right(inset), s.Top(3),
+			s.Width(1), s.Height(16),
+			s.Background(func() s.Color { return theme.Color(h.colors().Divider) }),
+		).IgnoreInput(true).AccessHidden(true)
 	})
 }

@@ -5,6 +5,7 @@ package document
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -17,6 +18,23 @@ type Page struct {
 	Embeds *EmbedViews
 	// OpenDocument receives the stable ID of a mention or child page.
 	OpenDocument func(string)
+	rev          *mygo.Signal[uint64]
+}
+
+func (p *Page) revision() *mygo.Signal[uint64] {
+	if p == nil {
+		return nil
+	}
+	if p.rev == nil {
+		p.rev = mygo.NewSignal[uint64](0)
+	}
+	return p.rev
+}
+
+func (p *Page) bump() {
+	if p != nil && p.rev != nil {
+		p.rev.Set(p.rev.Peek() + 1)
+	}
 }
 
 // Embed is the reference carried by a board or database block. The host owns the scene or records.
@@ -27,7 +45,7 @@ type Embed struct {
 
 // EmbedViews lets a host build its own native board and database components inside a page.
 type EmbedViews struct {
-	Board, Database func(*mygo.Context, Embed)
+	Board, Database func(Embed)
 }
 
 // Blocks is an ordered sequence. Each block pointer identifies one place in the document tree.
@@ -40,9 +58,26 @@ type Block struct {
 	Content    Content
 	Text       RichText
 	Children   Blocks
-	Align      mygo.Align
-	Background mygo.Color
+	Align      style.Alignment
+	Background style.Color
 	Folded     bool
+	rev        *mygo.Signal[uint64]
+}
+
+func (b *Block) revision() *mygo.Signal[uint64] {
+	if b == nil {
+		return nil
+	}
+	if b.rev == nil {
+		b.rev = mygo.NewSignal[uint64](0)
+	}
+	return b.rev
+}
+
+func (b *Block) bump() {
+	if b != nil && b.rev != nil {
+		b.rev.Set(b.rev.Peek() + 1)
+	}
 }
 
 // New makes a block with the supplied content and optional nested blocks.
@@ -69,7 +104,7 @@ type Todo struct{ Done bool }
 type Quote struct{}
 type Callout struct {
 	Emoji             string
-	Fill, Border, Ink mygo.Color
+	Fill, Border, Ink style.Color
 }
 type Divider struct{}
 
@@ -91,7 +126,7 @@ type Countdown struct {
 	// End may be an absolute deadline. Duration is the length used by Restart.
 	End      time.Time
 	Duration time.Duration
-	Color    mygo.Color
+	Color    style.Color
 }
 
 // RichText wraps and shapes its runs as one paragraph, including interactive objects.
@@ -106,7 +141,7 @@ type Run struct {
 type Marks struct {
 	Bold, Italic, Underline, Strike, Code bool
 	Link                                  string
-	Color, Background                     mygo.Color
+	Color, Background                     style.Color
 }
 
 func Plain(s string) RichText { return RichText{{Text: s}} }
@@ -130,7 +165,7 @@ const (
 type Button struct {
 	Label, Source string
 	Action        ButtonAction
-	Fill, Ink     mygo.Color
+	Fill, Ink     style.Color
 	// Activate handles document actions or overrides opening Source.
 	Activate func()
 }

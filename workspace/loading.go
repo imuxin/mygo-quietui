@@ -5,8 +5,10 @@ import (
 	"image"
 	"math"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -21,19 +23,39 @@ const (
 // LoadingState tracks one listing on the UI thread. The zero value is idle.
 // Begin when the work starts, even if the host waits for a quick result
 // before opening its window (Quiet's first-window wait budget is 150 ms).
-// Call Complete when the result arrives, then keep building LoadingVeil or
-// LoadingRows while drawing the real content beneath it. The mounted surfaces
-// coordinate the fade from the second frame built with those results.
+// Call Complete when the result arrives, then keep LoadingVeil or LoadingRows
+// mounted above the real content. The mounted surfaces coordinate the fade
+// from the second frame drawn with those results.
 type LoadingState struct {
+	ver              *mygo.Signal[uint64]
 	started, done    time.Time
 	firstFrame, fade time.Time
 	adding           bool
 }
 
+func (s *LoadingState) ensure() {
+	if s.ver == nil {
+		s.ver = mygo.NewSignal[uint64](0)
+	}
+}
+
+func (s *LoadingState) bump() {
+	s.ensure()
+	s.ver.Set(s.ver.Peek() + 1)
+}
+
 // Begin starts a new listing. When adding is true the current page and its
 // sidebar rows remain visible while a folder is being added.
 func (s *LoadingState) Begin(now time.Time, adding bool) {
-	*s = LoadingState{started: now, adding: adding}
+	if s == nil {
+		return
+	}
+	s.started = now
+	s.done = time.Time{}
+	s.firstFrame = time.Time{}
+	s.fade = time.Time{}
+	s.adding = adding
+	s.bump()
 }
 
 // Active reports whether the host is still listing files, including the
@@ -44,6 +66,7 @@ func (s *LoadingState) Active() bool { return s != nil && !s.started.IsZero() &&
 func (s *LoadingState) Complete(now time.Time) {
 	if s.Active() {
 		s.done = now
+		s.bump()
 	}
 }
 
@@ -96,19 +119,86 @@ func (s *LoadingState) Drawn(now time.Time) {
 	}
 }
 
-func (s *LoadingState) frame(c *mygo.Context, opt MotionOptions) loadPhase {
-	now := opt.now(c)
-	s.Drawn(now)
-	p := s.phase(now)
-	if s.Active() {
-		elapsed := now.Sub(s.started)
-		if elapsed < loadShowAfter+loadFadeIn {
-			opt.redraw(c, max(0, loadShowAfter-elapsed))
+func driveLoading(c *mygo.Context, s *LoadingState, opt MotionOptions, skipAdding bool, apply func(loadPhase, bool)) {
+	s.ensure()
+	var cancelWait func()
+	clearWait := func() {
+		if cancelWait != nil {
+			cancelWait()
+			cancelWait = nil
 		}
-	} else if p.cover > 0 {
-		opt.redraw(c, 0)
 	}
-	return p
+	var loop *mygo.FrameLoop
+	var step func(now time.Time, draw bool) bool
+	step = func(now time.Time, draw bool) bool {
+		if skipAdding && s.adding {
+			clearWait()
+			apply(loadPhase{}, false)
+			return false
+		}
+		if draw {
+			s.Drawn(now)
+		}
+		p := s.phase(now)
+		apply(p, s.Active())
+		if !opt.At.IsZero() {
+			return false
+		}
+		if s.Active() {
+			elapsed := now.Sub(s.started)
+			if elapsed < loadShowAfter {
+				clearWait()
+				wait := loadShowAfter - elapsed
+				cancelWait = c.After(wait, func() {
+					cancelWait = nil
+					if step(opt.now(), true) && loop != nil {
+						loop.Start()
+					}
+				})
+				return false
+			}
+			clearWait()
+			return elapsed < loadShowAfter+loadFadeIn
+		}
+		clearWait()
+		return p.cover > 0
+	}
+
+	loop = mygo.OnFrame(func(f mygo.Frame) bool {
+		return step(f.Now, true)
+	})
+	first := true
+	mygo.Watch(s.ver.Get, func(v, prev uint64) {
+		if first {
+			first = false
+			if !step(opt.now(), true) {
+				loop.Stop()
+			}
+			return
+		}
+		if v == prev {
+			return
+		}
+		if !opt.At.IsZero() {
+			step(opt.At, false)
+			return
+		}
+		// Never advance Drawn synchronously inside Complete; let the next
+		// frame record firstFrame/fade once real content has been committed.
+		if step(opt.now(), false) {
+			loop.Start()
+		} else {
+			loop.Stop()
+		}
+	})
+	mygo.OnCleanup(func() {
+		clearWait()
+		loop.Stop()
+	})
+}
+
+func isBrightSurface(c style.Color) bool {
+	return 299*int(c.R)+587*int(c.G)+114*int(c.B) >= 128000
 }
 
 // LoadingProps supplies progress from the listing. A zero Total means the
@@ -122,43 +212,112 @@ type LoadingProps struct {
 // LoadingVeil draws the absolute, pointer-occluding layer over its parent
 // page. Build it after the page's content. In Quiet, the default and folder
 // pages mount it. A document opened while waiting stays available.
-func LoadingVeil(c *mygo.Context, s *LoadingState, props LoadingProps) mygo.Element {
-	if !c.Valid() || s == nil {
+func LoadingVeil(s *LoadingState, props LoadingProps) mygo.Element {
+	c := mygo.Current()
+	if c == nil || s == nil {
 		return mygo.Element{}
 	}
-	p := s.frame(c, props.Motion)
-	if p.cover <= 0 {
-		return mygo.Element{}
-	}
-	t := theme.Current(c)
-	veil := mygo.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Clip().KeepFocus().
-		Background(theme.Color(t.Colors.Background)).Opacity(p.cover).Role(mygo.RoleGroup).Label("文档库载入层").Busy(s.Active())
-	if p.content <= 0 {
-		return veil
-	}
-	return veil.Children(func() {
-		body := mygo.Column(c).Fill().Gap(14).AlignItems(mygo.Center).Justify(mygo.Center).Opacity(p.content)
-		base := theme.Color(t.Colors.Background)
-		if t.Mode == token.Light {
-			// Quiet's light artwork uses a near-white #fdfdfd ground.
-			base = base.Mix(theme.Color(t.Colors.Foreground), .008)
-		}
-		body.Background(base)
-		grain := mygo.Local(body, "loading grain", loadingGrain)
-		started := s.started
-		body.Draw(func(p *mygo.Painter, r mygo.Rect) {
-			paintLoadBackdrop(p, r, props.Motion.seconds(p, started), t, *grain)
-		}).Children(func() {
-			Spinner(c, started, props.Motion).AccessHidden(true)
-			mygo.Text(c, "正在载入文档库").SingleLine().FontSize(t.Geo.Body + 1).FontWeight(500).FixedLineHeight(22).TextColor(theme.Color(t.Colors.Foreground))
-			mygo.Text(c, loadProgress(props.Read, props.Total)).Role(mygo.RoleStatus).SingleLine().FontSize(t.Geo.Caption).FixedLineHeight(18).TextColor(theme.Color(t.Colors.MutedForeground))
-			if props.Total > 0 {
-				read := max(0, min(props.Read, props.Total))
-				mygo.Box(c).Width(220).MaxWidthPercent(100).Height(3).Shrink(0).Radius(2).Clip().Background(theme.Color(t.Colors.Muted)).
-					Role(mygo.RoleProgress).Label("文档载入进度").Range(0, float64(props.Total), float64(read)).Children(func() {
-					mygo.Box(c).Height(3).WidthPercent(100 * float32(read) / float32(props.Total)).Radius(2).Background(theme.Color(t.Colors.Primary))
+	phaseSig := mygo.NewSignal(loadPhase{})
+	busySig := mygo.NewSignal(s.Active())
+	driveLoading(c, s, props.Motion, false, func(p loadPhase, active bool) {
+		phaseSig.Set(p)
+		busySig.Set(active)
+	})
+	coverVisible := mygo.NewMemo(func() bool { return phaseSig.Get().cover > 0 })
+	contentVisible := mygo.NewMemo(func() bool { return phaseSig.Get().content > 0 })
+	getTheme := theme.Bound()
+
+	host := mygo.Box().Style(
+		style.Position(style.Absolute),
+		style.Left(0),
+		style.Right(0),
+		style.Top(0),
+		style.Bottom(0),
+	).PassThrough(func() bool { return !coverVisible.Get() }).IgnoreInput(func() bool { return !coverVisible.Get() })
+
+	return host.Children(func() {
+		mygo.Show(coverVisible, func() {
+			veil := mygo.Box().Style(
+				style.Position(style.Absolute),
+				style.Left(0),
+				style.Right(0),
+				style.Top(0),
+				style.Bottom(0),
+				style.Overflow(style.Clip),
+				style.Background(func() style.Color { return theme.Color(getTheme().Colors.Background) }),
+				style.Opacity(func() float32 { return phaseSig.Get().cover }),
+			).KeepFocus().Role(mygo.RoleGroup).Label("文档库载入层").Busy(busySig)
+
+			veil.Children(func() {
+				mygo.Show(contentVisible, func() {
+					grain := sharedLoadingGrain()
+					started := s.started
+					body := mygo.Column().Style(
+						style.Width(style.Fill),
+						style.Height(style.Fill),
+						style.Gap(14),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Background(func() style.Color {
+							t := getTheme()
+							base := theme.Color(t.Colors.Background)
+							if isBrightSurface(base) {
+								// Quiet's bright artwork uses a near-white #fdfdfd ground.
+								base = base.Mix(theme.Color(t.Colors.Foreground), .008)
+							}
+							return base
+						}),
+						style.Opacity(func() float32 { return phaseSig.Get().content }),
+					).Draw(func(p *mygo.Painter, r mygo.Rect) {
+						paintLoadBackdrop(p, r, props.Motion.seconds(p, started), getTheme(), grain)
+					})
+					body.Children(func() {
+						Spinner(started, props.Motion).AccessHidden(true)
+						mygo.Text("正在载入文档库").Style(
+							style.SingleLine(true),
+							style.FontWeight(500),
+							style.FixedLineHeight(22),
+							style.Dynamic(func() style.Attr {
+								t := getTheme()
+								return style.Of(
+									style.FontSize(t.Geo.Body+1),
+									style.TextColor(theme.Color(t.Colors.Foreground)),
+								)
+							}),
+						)
+						mygo.Text(loadProgress(props.Read, props.Total)).Role(mygo.RoleStatus).Style(
+							style.SingleLine(true),
+							style.FixedLineHeight(18),
+							style.Dynamic(func() style.Attr {
+								t := getTheme()
+								return style.Of(
+									style.FontSize(t.Geo.Caption),
+									style.TextColor(theme.Color(t.Colors.MutedForeground)),
+								)
+							}),
+						)
+						if props.Total > 0 {
+							read := max(0, min(props.Read, props.Total))
+							mygo.Box().Style(
+								style.Width(220),
+								style.MaxWidth(style.Percent(100)),
+								style.Height(3),
+								style.NoShrink(true),
+								style.Radius(2),
+								style.Overflow(style.Clip),
+								style.Background(func() style.Color { return theme.Color(getTheme().Colors.Muted) }),
+							).Role(mygo.RoleProgress).Label("文档载入进度").Range(0, float64(props.Total), float64(read)).Children(func() {
+								mygo.Box().Style(
+									style.Height(3),
+									style.Width(style.Percent(100*float32(read)/float32(props.Total))),
+									style.Radius(2),
+									style.Background(func() style.Color { return theme.Color(getTheme().Colors.Primary) }),
+								)
+							})
+						}
+					})
 				})
-			}
+			})
 		})
 	})
 }
@@ -185,40 +344,67 @@ func groupedCount(n int) string {
 // LoadingRows paints just the skeleton of Quiet's initial library list.
 // Mount it in the list's viewport above the real rows. The initial load
 // covers those rows while waiting. Adding a folder keeps its existing list.
-func LoadingRows(c *mygo.Context, s *LoadingState, options ...MotionOptions) mygo.Element {
-	if !c.Valid() || s == nil || s.adding {
+func LoadingRows(s *LoadingState, options ...MotionOptions) mygo.Element {
+	c := mygo.Current()
+	if c == nil || s == nil {
 		return mygo.Element{}
 	}
 	var opt MotionOptions
 	if len(options) > 0 {
 		opt = options[0]
 	}
-	phase := s.frame(c, opt)
-	if phase.cover <= 0 {
-		return mygo.Element{}
-	}
-	t := theme.Current(c)
-	rows := mygo.Box(c).Absolute().Left(0).Right(0).Top(0).Bottom(0).Clip().AccessHidden(true).
-		Background(theme.Color(t.Colors.Sidebar)).Opacity(phase.cover)
-	if phase.content > 0 {
-		started := s.started
-		ink := theme.Color(t.Colors.Foreground).Alpha(.045)
-		rows.Draw(func(p *mygo.Painter, r mygo.Rect) {
-			sec := opt.seconds(p, started)
-			p.Fill(mygo.Rect{X: r.X + 10, Y: r.Y + 16, W: 56, H: 8}, ink.Alpha(1.8*phase.content), 4)
-			for i, width := range [...]float32{.62, .48, .74, .55, .68, .41, .58, .71, .46, .64, .52, .38} {
-				y := r.Y + 36 + float32(i)*36
-				if y >= r.Y+r.H {
-					break
+	phaseSig := mygo.NewSignal(loadPhase{})
+	driveLoading(c, s, opt, true, func(p loadPhase, _ bool) {
+		phaseSig.Set(p)
+	})
+	coverVisible := mygo.NewMemo(func() bool { return phaseSig.Get().cover > 0 })
+	getTheme := theme.Bound()
+
+	host := mygo.Box().Style(
+		style.Position(style.Absolute),
+		style.Left(0),
+		style.Right(0),
+		style.Top(0),
+		style.Bottom(0),
+	).PassThrough(true).IgnoreInput(true).AccessHidden(true)
+
+	return host.Children(func() {
+		mygo.Show(coverVisible, func() {
+			var contentAlpha float32
+			rows := mygo.Box().Style(
+				style.Position(style.Absolute),
+				style.Left(0),
+				style.Right(0),
+				style.Top(0),
+				style.Bottom(0),
+				style.Overflow(style.Clip),
+				style.Background(func() style.Color { return theme.Color(getTheme().Colors.Sidebar) }),
+				style.Opacity(func() float32 { return phaseSig.Get().cover }),
+			).AccessHidden(true)
+			mygo.Effect(func() {
+				contentAlpha = phaseSig.Get().content
+				rows.Repaint()
+			})
+			rows.Draw(func(p *mygo.Painter, r mygo.Rect) {
+				if contentAlpha <= 0 {
+					return
 				}
-				lit := float32(.5 + .5*math.Cos(2*math.Pi*(sec*.6-float64(i)*.07)))
-				fill := ink.Alpha((1.4 + .9*lit) * phase.content)
-				p.Fill(mygo.Rect{X: r.X + 10, Y: y + 9, W: 16, H: 16}, fill, 4)
-				p.Fill(mygo.Rect{X: r.X + 36, Y: y + 12.5, W: max(0, r.W-52) * width, H: 9}, fill, 4.5)
-			}
+				ink := theme.Color(getTheme().Colors.Foreground).Alpha(.045)
+				sec := opt.seconds(p, s.started)
+				p.Fill(mygo.Rect{X: r.X + 10, Y: r.Y + 16, W: 56, H: 8}, ink.Alpha(1.8*contentAlpha), 4)
+				for i, width := range [...]float32{.62, .48, .74, .55, .68, .41, .58, .71, .46, .64, .52, .38} {
+					y := r.Y + 36 + float32(i)*36
+					if y >= r.Y+r.H {
+						break
+					}
+					lit := float32(.5 + .5*math.Cos(2*math.Pi*(sec*.6-float64(i)*.07)))
+					fill := ink.Alpha((1.4 + .9*lit) * contentAlpha)
+					p.Fill(mygo.Rect{X: r.X + 10, Y: y + 9, W: 16, H: 16}, fill, 4)
+					p.Fill(mygo.Rect{X: r.X + 36, Y: y + 12.5, W: max(0, r.W-52) * width, H: 9}, fill, 4.5)
+				}
+			})
 		})
-	}
-	return rows
+	})
 }
 
 // seconds drives painted loops independently of layout. Reducing motion still
@@ -230,32 +416,32 @@ func (o MotionOptions) seconds(p *mygo.Painter, started time.Time) float64 {
 	at := o.At
 	if at.IsZero() {
 		at = p.Now()
-		p.AnimationFrame()
+		p.RepaintNext()
 	}
 	return max(0, at.Sub(started).Seconds())
 }
 
 // Spinner draws Quiet's three 3-point bars, staggered by 0.18 of their 800 ms
 // cycle. Pass a zero start to measure from this element's first frame.
-func Spinner(c *mygo.Context, started time.Time, options ...MotionOptions) mygo.Element {
-	bars := mygo.Box(c).Size(15, 14).Shrink(0)
-	if !bars.Valid() {
-		return bars
+func Spinner(started time.Time, options ...MotionOptions) mygo.Element {
+	c := mygo.Current()
+	if c == nil {
+		return mygo.Element{}
 	}
 	var opt MotionOptions
 	if len(options) > 0 {
 		opt = options[0]
 	}
 	if started.IsZero() {
-		started = *mygo.Local(bars, "spinner start", func() time.Time { return opt.now(c) })
+		started = opt.now()
 	}
-	ink := theme.Color(theme.Current(c).Colors.Foreground)
-	return bars.Role(mygo.RoleStatus).Label("正在载入").Draw(func(p *mygo.Painter, r mygo.Rect) {
+	return mygo.Box().Style(style.Width(15), style.Height(14), style.NoShrink(true)).
+		Role(mygo.RoleStatus).Label("正在载入").Draw(func(p *mygo.Painter, r mygo.Rect) {
 		sec := opt.seconds(p, started)
 		for i := range 3 {
 			wave := float32(.5 + .5*math.Sin(2*math.Pi*(sec*1.25-float64(i)*.18)))
 			h := 5 + 9*wave
-			p.Fill(mygo.Rect{X: r.X + float32(i*6), Y: r.Y + (14-h)/2, W: 3, H: h}, ink.Alpha(.55+.45*wave), 1.5)
+			p.Fill(mygo.Rect{X: r.X + float32(i*6), Y: r.Y + (14-h)/2, W: 3, H: h}, style.Palette.Text.Alpha(.55+.45*wave), 1.5)
 		}
 	})
 }
@@ -267,6 +453,7 @@ func paintLoadBackdrop(p *mygo.Painter, r mygo.Rect, sec float64, t *token.Theme
 	// sampled from the center to the outer radius plus three sigmas.
 	profile := [...]float32{.43677, .41733, .36356, .28781, .20600, .13262, .07653, .03936, .01788, .00716, .00258, .00087}
 	var stops [len(profile)]mygo.GradientStop
+	brightGround := isBrightSurface(theme.Color(t.Colors.Background))
 	for i, patch := range [...]struct {
 		x, y, diameter, strength, xPeriod, yPeriod float64
 		rgb                                        uint32
@@ -281,10 +468,10 @@ func paintLoadBackdrop(p *mygo.Painter, r mygo.Rect, sec float64, t *token.Theme
 		y := r.Y + r.H*float32(patch.y+.05*math.Cos(2*math.Pi*sec/patch.yPeriod+phase))
 		d := r.W * float32(patch.diameter*(1+.10*math.Sin(2*math.Pi*sec/(patch.xPeriod+patch.yPeriod)+phase)))
 		strength := float32(patch.strength)
-		if t.Mode == token.Dark {
+		if !brightGround {
 			strength = .16
 		}
-		ink := mygo.RGB(uint8(patch.rgb>>16), uint8(patch.rgb>>8), uint8(patch.rgb))
+		ink := style.RGB(uint8(patch.rgb>>16), uint8(patch.rgb>>8), uint8(patch.rgb))
 		for j, alpha := range profile {
 			stops[j] = mygo.GradientStop{At: float32(j) / float32(len(profile)-1), Color: ink.Alpha(strength * alpha)}
 		}
@@ -299,6 +486,8 @@ func paintLoadBackdrop(p *mygo.Painter, r mygo.Rect, sec float64, t *token.Theme
 }
 
 const grainTile = 320
+
+var sharedLoadingGrain = sync.OnceValue(loadingGrain)
 
 func loadingGrain() *mygo.Bitmap {
 	img := image.NewNRGBA(image.Rect(0, 0, grainTile, grainTile))
@@ -337,59 +526,87 @@ type UpdatePillProps struct {
 	Motion   MotionOptions
 }
 
-// UpdatePill returns a button for 更新 and 重启更新. Its Clicked method reports
-// activation only in those two stages. Downloading exposes a fixed-width
-// progress meter, and installing a status, until the host changes Stage.
-func UpdatePill(c *mygo.Context, props UpdatePillProps) mygo.Element {
-	if !c.Valid() || props.Stage < UpdateAvailable || props.Stage > UpdateInstalling {
+// UpdatePill returns a button for 更新 and 重启更新. Attach OnClick to the
+// returned element to react to activation in those two stages. Downloading
+// exposes a fixed-width progress meter, and installing a status, until the
+// host changes Stage.
+func UpdatePill(props UpdatePillProps) mygo.Element {
+	c := mygo.Current()
+	if c == nil || props.Stage < UpdateAvailable || props.Stage > UpdateInstalling {
 		return mygo.Element{}
 	}
-	t := theme.Current(c)
+	curTheme := theme.Bound()
 	var pill mygo.Element
 	var label string
-	ink := theme.Color(t.Colors.MutedForeground)
-	fill := theme.Color(t.Colors.Foreground).Alpha(.045)
+	accentPill := props.Stage == UpdateAvailable || props.Stage == UpdateReady
+	inkFn := func() style.Color {
+		t := curTheme()
+		if accentPill {
+			return theme.Color(t.Colors.PrimaryForeground)
+		}
+		return theme.Color(t.Colors.MutedForeground)
+	}
+	fillFn := func() style.Color {
+		t := curTheme()
+		if accentPill {
+			return theme.Color(t.Colors.Primary)
+		}
+		return theme.Color(t.Colors.Foreground).Alpha(.045)
+	}
+	var extra []style.Attr
 	switch props.Stage {
 	case UpdateAvailable, UpdateReady:
 		label = "更新"
 		if props.Stage == UpdateReady {
 			label = "重启更新"
 		}
-		pill = mygo.ButtonBase(c).Label(label).Cursor(mygo.CursorPointer)
-		fill, ink = theme.Color(t.Colors.Primary), theme.Color(t.Colors.PrimaryForeground)
-		if pill.Hovered() {
-			pill.Opacity(.9)
-		}
+		pill = mygo.ButtonBase().Label(label)
+		extra = append(extra, style.Cursor(style.CursorPointer), style.Hover(style.Opacity(.9)))
 	case UpdateDownloading:
 		fraction := max(0, min(1, props.Progress))
 		if math.IsNaN(fraction) {
 			fraction = 0
 		}
 		label = fmt.Sprintf("%.0f%%", 100*fraction)
-		pill = mygo.Box(c).Width(56).Role(mygo.RoleProgress).Label("更新下载进度").Range(0, 100, 100*fraction).Disabled(true).DimDisabled(false)
+		pill = mygo.Box().Role(mygo.RoleProgress).Label("更新下载进度").Range(0, 100, 100*fraction).Disabled(true).DimDisabled(false)
+		extra = append(extra, style.Width(56))
 		started := props.Started
 		if started.IsZero() {
-			started = *mygo.Local(pill, "wave start", func() time.Time { return props.Motion.now(c) })
+			started = props.Motion.now()
 		}
-		waveInk := theme.Color(t.Colors.Primary).Alpha(.18)
 		pill.Draw(func(p *mygo.Painter, r mygo.Rect) {
 			sec := float64(0)
 			if fraction > 0 && fraction < 1 {
 				sec = props.Motion.seconds(p, started)
 			}
-			paintWave(p, r, fraction, sec, waveInk)
+			paintWave(p, r, fraction, sec, style.Palette.Accent.Alpha(.18))
 		})
 	case UpdateInstalling:
 		label = "即将更新"
-		pill = mygo.Box(c).Role(mygo.RoleStatus).Label(label).Disabled(true).DimDisabled(false)
+		pill = mygo.Box().Role(mygo.RoleStatus).Label(label).Disabled(true).DimDisabled(false)
 	}
-	return pill.Height(24).MinWidth(0).AlignSelf(mygo.Start).PaddingX(10).Justify(mygo.Center).AlignItems(mygo.Center).
-		Radius(12).Background(fill).Clip().Children(func() {
-		mygo.Text(c, label).SingleLine().FontSize(t.Geo.Caption).FontWeight(500).TextColor(ink)
+	attrs := append([]style.Attr{
+		style.Height(24),
+		style.MinWidth(0),
+		style.AlignSelf(style.Start),
+		style.PaddingX(10),
+		style.Justify(style.Center),
+		style.Align(style.Center),
+		style.Radius(12),
+		style.Background(fillFn),
+		style.Overflow(style.Clip),
+	}, extra...)
+	return pill.Style(attrs...).Children(func() {
+		mygo.Text(label).Style(
+			style.SingleLine(true),
+			style.FontSize(func() float32 { return curTheme().Geo.Caption }),
+			style.FontWeight(500),
+			style.TextColor(inkFn),
+		)
 	})
 }
 
-func paintWave(p *mygo.Painter, r mygo.Rect, fraction, sec float64, ink mygo.Color) {
+func paintWave(p *mygo.Painter, r mygo.Rect, fraction, sec float64, ink style.Color) {
 	if fraction <= 0 || r.W <= 0 || r.H <= 0 {
 		return
 	}

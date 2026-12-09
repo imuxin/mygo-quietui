@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -20,13 +21,15 @@ const (
 )
 
 // MenuItem describes one row. Children opens a submenu. Checked reflects the
-// caller's model and OnSelect updates it. Switch rows always keep the menu open.
-// Assign an ID to a row whose position or label can change while the menu is open.
+// caller's model and OnSelect updates it; CheckedSig or CheckedWhen may also
+// bind check/switch state reactively. Switch rows always keep the menu open.
 type MenuItem struct {
 	ID, Label, Description, Shortcut string
 	Icon                             icon.Name
 	Kind                             MenuItemKind
 	Checked, Disabled, Destructive   bool
+	CheckedSig                       *mygo.Signal[bool]
+	CheckedWhen                      func() bool
 	Inset, KeepOpen                  bool
 	Children                         []MenuItem
 	OnSelect                         func()
@@ -43,205 +46,380 @@ type MenuProps struct {
 	IconOnly bool
 }
 
-type menuOpenKey struct{}
+// Menu draws a menu button and returns its native trigger. Passing nil open
+// keeps the open flag local to this instance.
+func Menu(open *mygo.Signal[bool], label string, items []MenuItem, props ...MenuProps) mygo.Element {
+	return MenuFunc(open, label, func() []MenuItem { return items }, props...)
+}
 
-// Menu draws a menu button and returns its native trigger. The user and caller
-// can both change open. Passing nil keeps that flag in this instance. MenuBase
-// owns focus, typeahead, arrow navigation, outside dismissal and submenu grace.
-func Menu(c *mygo.Context, open *bool, label string, items []MenuItem, props ...MenuProps) mygo.Element {
-	owner := mygo.Box(c).AlignSelf(mygo.Start).Shrink(0)
+// MenuFunc draws a menu button whose items are evaluated each time the menu opens.
+func MenuFunc(open *mygo.Signal[bool], label string, itemsFn func() []MenuItem, props ...MenuProps) mygo.Element {
+	owner := mygo.Box().Style(s.AlignSelf(s.Start), s.NoShrink(true))
 	if !owner.Valid() {
 		return owner
 	}
-	p, t := controlOption(props), theme.Current(c)
+	p := controlOption(props)
+	callerOpen := open
 	if open == nil {
-		open = mygo.Local(owner, menuOpenKey{}, func() bool { return false })
+		open = mygo.NewSignal(false)
 	}
-	if p.Disabled || len(items) == 0 {
-		*open = false
-	}
+	raised := isRaisedControls()
+	curTheme := theme.Bound()
 	var trigger mygo.Element
 	owner.Children(func() {
-		m := mygo.MenuBase(c, open)
+		initialEmpty := itemsFn == nil || len(mygo.Untrack(itemsFn)) == 0
+		off := p.Disabled || initialEmpty
+		menuOpen := open
+		if off {
+			menuOpen = mygo.NewSignal(false)
+			if callerOpen != nil {
+				mygo.Watch(callerOpen.Get, func(isOpen, _ bool) {
+					if isOpen {
+						callerOpen.Set(false)
+					}
+				})
+			}
+		}
+		m := mygo.MenuBase(menuOpen)
 		trigger = m.Trigger.Label(controlName(p.AriaLabel, label))
+		hovered := mygo.NewSignal(false)
+		trigger.OnHover(func(on bool) { hovered.Set(on) })
+
 		caption, trailing, variant := label, icon.Name("chevron-down"), ButtonOutline
 		if p.IconOnly {
-			trigger.Size(t.Geo.SmallHeight, t.Geo.SmallHeight)
 			caption, trailing, variant = "", "", ButtonGhost
-		} else {
-			trigger.Height(t.Geo.ControlHeight).Padding(0, 8, 0, 10).Gap(6).FontSize(t.Geo.Body)
 		}
-		off := p.Disabled || len(items) == 0
 		setControlAvailability(trigger, off)
-		fill, ink := buttonColors(c, trigger, t, ButtonProps{Variant: variant, Selected: *open}, !off && trigger.Hovered())
-		theme.Surface(trigger, fill, t.Geo.ControlRadius)
-		controlFocus(trigger, t)
-		buttonContent(c, trigger, caption, p.Icon, trailing, 16, ink)
-		if off {
-			*open = false
-		}
-		menu := quietMenu{c: c, parts: m, theme: t, width: p.Width}
-		m.Popup(func(panel mygo.Element) {
-			if p.AlignEnd {
-				panel.AttachTo(trigger, mygo.AnchorBottomEnd, mygo.AnchorTopEnd)
-			}
-			panel.Margin(4, 0, 0, 0).Label(controlName(p.AriaLabel, label))
-			menu.panel(panel, items)
+
+		trigger.Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Dynamic(func() s.Attr {
+				t := curTheme()
+				hov := !off && hovered.Get()
+				_, ink, hasBorder, shadowAttr := buttonAppearance(t, variant, menuOpen.Get(), hov, raised)
+				var attrs []s.Attr
+				if p.IconOnly {
+					attrs = append(attrs, s.Width(t.Geo.SmallHeight), s.Height(t.Geo.SmallHeight))
+				} else {
+					attrs = append(attrs,
+						s.Height(t.Geo.ControlHeight),
+						s.Padding(0, 8, 0, 10),
+						s.Gap(6),
+						s.FontSize(t.Geo.Body),
+					)
+				}
+				attrs = append(attrs, s.TextColor(ink))
+				if hasBorder {
+					attrs = append(attrs, s.BorderWidth(1), s.BorderColor(theme.Color(t.Colors.OutlineBorder)))
+				}
+				if shadowAttr != (s.Attr{}) {
+					attrs = append(attrs, shadowAttr)
+				}
+				if trigger.FocusVisible() && !off {
+					attrs = append(attrs, theme.FocusRingAttr(t, false))
+				}
+				return s.Of(attrs...)
+			}),
+		).FocusRing(false)
+
+		theme.SurfaceFunc(trigger, func() s.Color {
+			t := curTheme()
+			fill, _, _, _ := buttonAppearance(t, variant, menuOpen.Get(), !off && hovered.Get(), raised)
+			return fill
+		}, func() float32 { return curTheme().Geo.ControlRadius })
+
+		buttonContent(trigger, caption, p.Icon, trailing, 16, func() s.Color {
+			t := curTheme()
+			_, ink, _, _ := buttonAppearance(t, variant, menuOpen.Get(), !off && hovered.Get(), raised)
+			return ink
 		})
+
+		place := mygo.Placement{Side: mygo.SideBottom, Align: s.Start, Offset: 4, EdgeMargin: 8}
+		if p.AlignEnd {
+			place.Align = s.End
+		}
+		m.Popup(func(panel mygo.Element) {
+			var rows []MenuItem
+			if itemsFn != nil {
+				rows = mygo.Untrack(itemsFn)
+			}
+			panel.Label(controlName(p.AriaLabel, label))
+			qm := quietMenu{parts: m, width: p.Width, curTheme: curTheme}
+			qm.panel(panel, rows)
+		}, place)
 	})
 	return trigger
 }
 
-type contextMenuKey struct{}
-
 // ContextMenu gives target a menu of items in Menu's look, named label for
-// assistive technology. It opens where target is secondary-clicked, or
-// Control-clicked on macOS, and below target for the menu key or Shift+F10
-// while target has focus. open works as in Menu. Empty items attach nothing.
-func ContextMenu(c *mygo.Context, target mygo.Element, open *bool, label string, items []MenuItem) {
+// assistive technology. Empty items attach nothing.
+func ContextMenu(target mygo.Element, open *mygo.Signal[bool], label string, items []MenuItem) {
 	if !target.Valid() || len(items) == 0 {
-		if open != nil {
-			*open = false
-		}
+		return
+	}
+	ContextMenuFunc(target, open, label, func() []MenuItem { return items })
+}
+
+// ContextMenuFunc gives target a context menu whose items are evaluated each time it opens.
+func ContextMenuFunc(target mygo.Element, open *mygo.Signal[bool], label string, itemsFn func() []MenuItem) {
+	if !target.Valid() || itemsFn == nil {
 		return
 	}
 	if open == nil {
-		open = mygo.Local(target, contextMenuKey{}, func() bool { return false })
+		open = mygo.NewSignal(false)
 	}
-	m := mygo.ContextMenuBase(c, target, open)
-	menu := quietMenu{c: c, parts: m, theme: theme.Current(c)}
+	curTheme := theme.Bound()
+	m := mygo.ContextMenuBase(target, open)
 	m.Popup(func(panel mygo.Element) {
+		rows := mygo.Untrack(itemsFn)
 		panel.Label(label)
-		menu.panel(panel, items)
-	})
+		qm := quietMenu{parts: m, curTheme: curTheme}
+		qm.panel(panel, rows)
+	}, mygo.Placement{EdgeMargin: 8})
 }
 
 type quietMenu struct {
-	c     *mygo.Context
-	parts mygo.MenuParts
-	theme *token.Theme
-	width float32
+	parts    *mygo.MenuParts
+	width    float32
+	curTheme func() *token.Theme
 }
 
 func (m quietMenu) panel(panel mygo.Element, rows []MenuItem) {
-	c, t := m.c, m.theme
-	w, _ := c.Size()
+	c := mygo.Current()
+	t := mygo.Untrack(m.curTheme)
+	mg := t.Geo.ResolvedMenu()
+	winSize := c.Size()
 	width := m.width
 	if width <= 0 {
-		width = 224
+		width = mg.Width
 	}
-	panel.Column().Padding(t.Geo.MenuPadding).AttachEdgeMargin(8).FontSize(t.Geo.Body).TextColor(theme.Color(t.Colors.Foreground))
-	theme.Surface(panel, theme.Color(t.Colors.Popover), t.Geo.ControlRadius)
-	theme.ApplyShadow(panel, t.Shadows.Popover)
+	scrollSt := mygo.NewScrollState()
+	panel.Style(
+		s.Direction(s.Vertical),
+		s.Padding(mg.Padding),
+		s.FontSize(mg.FontSize),
+		s.TextColor(theme.Color(t.Colors.Foreground)),
+		theme.ShadowAttr(t.Shadows.Popover),
+	)
+	theme.Surface(panel, theme.Color(t.Colors.Popover), mg.Radius)
 	for _, item := range rows {
-		if item.ID != "" {
-			c.Key(item.ID)
-		}
 		switch item.Kind {
 		case MenuSeparator:
-			mygo.Box(c).Role(mygo.RoleSeparator).Shrink(0).Height(.5).Margin(4, 8).Background(theme.Color(t.Colors.Border))
+			m.parts.Separator().Style(
+				s.NoShrink(true), s.Height(0.5),
+				s.Margin(mg.SeparatorMargin, mg.PaddingX),
+				s.Background(theme.Color(t.Colors.Border)),
+			)
 		case MenuLabel:
-			mygo.Row(c).Height(28).Shrink(0).AlignItems(mygo.Center).PaddingX(8).Children(func() {
-				mygo.Text(c, item.Label).SingleLine().FontSize(t.Geo.Caption).TextColor(theme.Color(t.Colors.MutedForeground))
+			mygo.Row().Style(
+				s.Height(mg.LabelHeight), s.NoShrink(true),
+				s.Align(s.Center), s.PaddingX(mg.PaddingX),
+			).Children(func() {
+				mygo.Text(item.Label).Style(
+					s.SingleLine(true), s.FontSize(mg.ShortcutSize),
+					s.TextColor(theme.Color(t.Colors.MutedForeground)),
+				)
 			})
 		default:
-			m.item(item)
+			m.item(item, mg)
 		}
 	}
-	extra := quietScrollbar(c, panel, nil, t, t.Geo.ControlRadius, t.Geo.MenuPadding)
-	panel.Width(min(max(w-16, 0), max(128, width)+extra))
+	extra := quietScrollbar(panel, scrollSt, t, mg.Radius, mg.Padding)
+	panel.Style(s.Width(func() s.Length {
+		w := winSize.Get().Width
+		return s.Px(min(max(w-16, 0), max(128, width)+extra()))
+	}))
 }
 
-func (m quietMenu) item(it MenuItem) {
-	c, t := m.c, m.theme
-	var row mygo.Element
+func (m quietMenu) item(it MenuItem, mg token.MenuGeometry) {
+	c := mygo.Current()
+	var (
+		row        mygo.Element
+		sub        *mygo.MenuParts
+		checkedSig *mygo.Signal[bool]
+	)
 	switch {
 	case len(it.Children) > 0:
-		row = m.parts.SubmenuItem().HasPopup(mygo.PopupMenu)
+		sub = m.parts.Submenu()
+		row = sub.Trigger.HasPopup(mygo.PopupMenu)
 	case it.Kind == MenuRadio:
-		row = m.parts.RadioItem(it.Checked)
+		if it.CheckedSig != nil {
+			checkedSig = it.CheckedSig
+		} else {
+			initVal := it.Checked
+			if it.CheckedWhen != nil {
+				initVal = mygo.Untrack(it.CheckedWhen)
+			}
+			checkedSig = mygo.NewSignal(initVal)
+			if it.CheckedWhen != nil {
+				mygo.Watch(it.CheckedWhen, func(v, _ bool) { checkedSig.Set(v) })
+			}
+		}
+		row = m.parts.RadioItem(checkedSig, true)
 	case it.Kind == MenuCheck || it.Kind == MenuSwitch:
-		row = m.parts.CheckItem(it.Checked)
+		if it.CheckedSig != nil {
+			checkedSig = it.CheckedSig
+		} else {
+			initVal := it.Checked
+			if it.CheckedWhen != nil {
+				initVal = mygo.Untrack(it.CheckedWhen)
+			}
+			checkedSig = mygo.NewSignal(initVal)
+			if it.CheckedWhen != nil {
+				mygo.Watch(it.CheckedWhen, func(v, _ bool) { checkedSig.Set(v) })
+			}
+		}
+		row = m.parts.CheckItem(checkedSig)
 	default:
 		row = m.parts.Item()
 	}
-	row.Label(it.Label).Description(it.Description).Shrink(0).PaddingX(8).Gap(8).AlignItems(mygo.Center)
-	if it.Description == "" {
-		row.Height(t.Geo.MenuRow)
-	} else {
-		row.MinHeight(t.Geo.MenuRow).PaddingY(6)
-	}
+
+	row.Label(it.Label).Description(it.Description).FocusRing(false)
 	setControlAvailability(row, it.Disabled)
 	if it.KeepOpen || it.Kind == MenuSwitch {
 		row.KeepOpen()
 	}
-	ink, caption := theme.Color(t.Colors.Foreground), theme.Color(t.Colors.MutedForeground)
-	fill := t.Colors.Accent
-	if it.Destructive {
-		ink, fill = theme.Color(t.Colors.Destructive), t.Colors.DestructiveSoft
-	}
-	if row.Highlighted() && !it.Disabled {
-		theme.Surface(row, theme.Color(fill), t.Geo.RowRadius)
-		if !it.Destructive {
+
+	inkPair := func(t *token.Theme) (ink, caption, fill s.Color, hi bool) {
+		ink, caption = theme.Color(t.Colors.Foreground), theme.Color(t.Colors.MutedForeground)
+		fill = theme.Color(t.Colors.Accent)
+		if it.Destructive {
+			ink, fill = theme.Color(t.Colors.Destructive), theme.Color(t.Colors.DestructiveSoft)
+		}
+		hi = row.Focused() && !it.Disabled
+		if hi && !it.Destructive {
 			ink = theme.Color(t.Colors.AccentForeground)
 			caption = ink
 		}
+		return ink, caption, fill, hi
 	}
-	row.TextColor(ink).Children(func() {
-		if it.Icon != "" {
-			icon.Glyph(c, it.Icon, 16, ink).Shrink(0).AccessHidden(true)
-		} else if it.Inset {
-			mygo.Box(c).Width(16).Shrink(0)
+
+	rowAttrs := []s.Attr{
+		s.Direction(s.Horizontal), s.NoShrink(true),
+		s.PaddingX(mg.PaddingX), s.Gap(mg.Gap), s.Align(s.Center),
+		s.Radius(mg.RowRadius),
+	}
+	if it.Description == "" {
+		rowAttrs = append(rowAttrs, s.Height(mg.RowHeight))
+	} else {
+		rowAttrs = append(rowAttrs, s.MinHeight(mg.RowHeight), s.PaddingY(6))
+	}
+	rowAttrs = append(rowAttrs, s.TextColor(func() s.Color {
+		ink, _, _, _ := inkPair(m.curTheme())
+		return ink
+	}))
+	row.Style(rowAttrs...)
+	row.MaterialFunc(func() mygo.Material {
+		_, _, fill, hi := inkPair(m.curTheme())
+		if !hi {
+			return nil
 		}
-		mygo.Column(c).MinWidth(0).Grow(1).Children(func() {
-			mygo.Text(c, it.Label).SingleLine().FixedLineHeight(20)
+		return theme.ContinuousFill(fill)
+	})
+
+	inkFn := func() s.Color {
+		ink, _, _, _ := inkPair(m.curTheme())
+		return ink
+	}
+	captionFn := func() s.Color {
+		_, caption, _, _ := inkPair(m.curTheme())
+		return caption
+	}
+
+	row.Children(func() {
+		if it.Icon != "" {
+			icon.Glyph(it.Icon, mg.IconSize, s.Transparent).Style(s.NoShrink(true), s.TextColor(inkFn)).AccessHidden(true)
+		} else if it.Inset {
+			mygo.Box().Style(s.Width(mg.IconSize), s.NoShrink(true))
+		}
+		mygo.Column().Style(s.MinWidth(0), s.Grow(1)).Children(func() {
+			mygo.Text(it.Label).Style(s.SingleLine(true), s.FixedLineHeight(mg.LineHeight))
 			if it.Description != "" {
-				mygo.Text(c, it.Description).MaxLines(2).FontSize(t.Geo.Caption).FixedLineHeight(16).TextColor(caption)
+				mygo.Text(it.Description).Style(
+					s.MaxLines(2), s.FontSize(mg.ShortcutSize),
+					s.FixedLineHeight(mg.ShortcutSize+4), s.TextColor(captionFn),
+				)
 			}
 		})
 		if it.Shortcut != "" {
-			mygo.Text(c, it.Shortcut).SingleLine().Shrink(0).FontSize(t.Geo.Caption).LetterSpacing(t.Geo.Caption * .1).TextColor(caption)
+			mygo.Text(it.Shortcut).Style(
+				s.SingleLine(true), s.NoShrink(true),
+				s.FontSize(mg.ShortcutSize), s.LetterSpacing(mg.ShortcutSize*.1),
+				s.TextColor(captionFn),
+			)
 		}
 		switch {
 		case len(it.Children) > 0:
-			chevron := icon.Name("chevron-right")
-			if c.Direction() == mygo.RightToLeft {
-				chevron = "chevron-left"
-			}
-			icon.Glyph(c, chevron, 16, ink).Shrink(0).AccessHidden(true)
+			mygo.Show(func() bool { return c.Direction() == mygo.RightToLeft }, func() {
+				icon.Glyph("chevron-left", mg.IconSize, s.Transparent).Style(s.NoShrink(true), s.TextColor(inkFn)).AccessHidden(true)
+			}, func() {
+				icon.Glyph("chevron-right", mg.IconSize, s.Transparent).Style(s.NoShrink(true), s.TextColor(inkFn)).AccessHidden(true)
+			})
 		case it.Kind == MenuSwitch:
-			menuSwitch(c, t, it.Checked)
+			menuSwitch(checkedSig, m.curTheme)
 		case it.Kind == MenuCheck || it.Kind == MenuRadio:
-			mygo.Box(c).Size(16, 16).Shrink(0).Children(func() {
-				if it.Checked {
-					icon.Glyph(c, "check", 16, ink).AccessHidden(true)
-				}
+			mygo.Box().Style(s.Width(mg.IconSize), s.Height(mg.IconSize), s.NoShrink(true)).Children(func() {
+				mygo.Show(checkedSig, func() {
+					icon.Glyph("check", mg.IconSize, s.Transparent).Style(s.TextColor(inkFn)).AccessHidden(true)
+				})
 			})
 		}
 	})
-	if len(it.Children) > 0 {
-		m.parts.Submenu(row, func(panel mygo.Element) {
-			panel.Margin(-t.Geo.MenuPadding, 0, 0, t.Geo.MenuPadding)
-			m.panel(panel, it.Children)
-		})
-	} else if !it.Disabled && row.Clicked() && it.OnSelect != nil {
-		it.OnSelect()
+
+	if sub != nil {
+		children := it.Children
+		sub.Popup(func(panel mygo.Element) {
+			panel.Label(it.Label)
+			sm := quietMenu{parts: sub, width: m.width, curTheme: m.curTheme}
+			sm.panel(panel, children)
+		}, mygo.Placement{Side: mygo.SideRight, Offset: 2, EdgeMargin: 8})
+	} else if !it.Disabled && it.OnSelect != nil {
+		onSel := it.OnSelect
+		row.OnClick(onSel)
 	}
 }
 
 // The menu row owns the single keyboard stop and check-box semantics.
-func menuSwitch(c *mygo.Context, t *token.Theme, on bool) {
-	width, height, thumb := t.Geo.SwitchWidth, t.Geo.SwitchHeight, t.Geo.SwitchThumb
-	track := mygo.Row(c).Size(width, height).Shrink(0).AlignItems(mygo.Center).PaddingX(1).AccessHidden(true).IgnoreInput(true)
-	x := float32(0)
-	if on {
-		x = 1
+func menuSwitch(on *mygo.Signal[bool], curTheme func() *token.Theme) {
+	initX := float32(0)
+	if on.Peek() {
+		initX = 1
 	}
-	x = track.Animate("checked", x, t.Motion.Switch)
-	trackFill, thumbFill := switchColors(t, x)
-	theme.Surface(track, trackFill, height/2)
-	theme.ApplyShadow(track, t.Shadows.XS)
+	anim := mygo.NewAnimated(initX, mygo.Animation{Duration: mygo.Untrack(curTheme).Motion.Switch})
+	mygo.Watch(on.Get, func(cur, _ bool) {
+		target := float32(0)
+		if cur {
+			target = 1
+		}
+		anim.Animate(target, mygo.Animation{Duration: mygo.Untrack(curTheme).Motion.Switch})
+	})
+
+	track := mygo.Row().Style(
+		s.NoShrink(true), s.Align(s.Center), s.PaddingX(1),
+		s.Dynamic(func() s.Attr {
+			t := curTheme()
+			return s.Of(
+				s.Width(t.Geo.SwitchWidth), s.Height(t.Geo.SwitchHeight),
+				theme.ShadowAttr(t.Shadows.XS),
+			)
+		}),
+	).AccessHidden(true).IgnoreInput(true)
+	theme.SurfaceFunc(track, func() s.Color {
+		trackFill, _ := switchColors(curTheme(), anim.Get())
+		return trackFill
+	}, func() float32 { return curTheme().Geo.SwitchHeight / 2 })
 	track.Children(func() {
-		theme.Surface(mygo.Box(c).Size(thumb, thumb).MarginStart((width-2-thumb)*x), thumbFill, thumb/2)
+		knob := mygo.Box().Style(s.Dynamic(func() s.Attr {
+			t := curTheme()
+			width, thumb := t.Geo.SwitchWidth, t.Geo.SwitchThumb
+			return s.Of(
+				s.Width(thumb), s.Height(thumb),
+				s.MarginStart((width-2-thumb)*anim.Get()),
+			)
+		}))
+		theme.SurfaceFunc(knob, func() s.Color {
+			_, thumbFill := switchColors(curTheme(), anim.Get())
+			return thumbFill
+		}, func() float32 { return curTheme().Geo.SwitchThumb / 2 })
 	})
 }

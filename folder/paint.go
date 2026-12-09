@@ -1,6 +1,7 @@
 package folder
 
 import (
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -8,10 +9,10 @@ import (
 
 type material struct {
 	look                                                     *token.Theme
-	paper, glass, ink, tint, highlight, caption, base, muted mygo.Color
-	paperShadow, shadowInk                                   mygo.Color
+	paper, glass, ink, tint, highlight, caption, base, muted style.Color
+	paperShadow, shadowInk                                   style.Color
 	shadowAtRest, highlightAtRest, lightResponse             float32
-	chips                                                    [3]mygo.Color
+	chips                                                    [3]style.Color
 }
 
 func materialOf(t *token.Theme) material {
@@ -96,7 +97,7 @@ func drawPreview(p *mygo.Painter, r mygo.Rect, doc Document, pad, radius float32
 		// Quiet clips overflowing blocks at the paper edge, including its bottom padding.
 		inner := mygo.Rect{X: r.X + pad, Y: r.Y + pad, W: r.W - 2*pad, H: r.H - pad}
 		p.Clip(inner, 0, func() {
-			_, titleH := p.RichText(inner.X, inner.Y, inner.W, mygo.Span{Text: doc.Title, Size: 14, Weight: 700, Color: m.ink})
+			_, titleH := p.RichText(inner.X, inner.Y, inner.W, mygo.Span{Text: doc.Title, Style: style.Of(style.FontSize(14), style.FontWeight(700), style.TextColor(m.ink))})
 			y := inner.Y + max(20, titleH) + 8
 			if doc.Thumbnail != nil {
 				body := mygo.Rect{X: inner.X, Y: y, W: inner.W, H: max(0, r.Y+r.H-pad-y)}
@@ -135,7 +136,7 @@ func drawPreview(p *mygo.Painter, r mygo.Rect, doc Document, pad, radius float32
 					if y >= inner.Y+inner.H {
 						break
 					}
-					_, h := p.RichText(inner.X, y, inner.W, mygo.Span{Text: paragraph, Size: 9, Color: m.ink})
+					_, h := p.RichText(inner.X, y, inner.W, mygo.Span{Text: paragraph, Style: style.Of(style.FontSize(9), style.TextColor(m.ink))})
 					y += h + 5
 				}
 			}
@@ -150,7 +151,7 @@ func drawTable(p *mygo.Painter, x, y, w float32, rows [][2]string, m material) {
 		if i == 0 {
 			p.Fill(r, m.muted, 0)
 		}
-		p.Stroke(r, m.tint.Alpha(.12), 0, .65)
+		p.Border(r, m.tint.Alpha(.12), .65, 0)
 		p.Line(x+.60*w, r.Y, x+.60*w, r.Y+rowHeight, .65, m.tint.Alpha(.12))
 		for j, cell := range cells {
 			left, width := x, w*.60
@@ -158,7 +159,7 @@ func drawTable(p *mygo.Painter, x, y, w float32, rows [][2]string, m material) {
 				left, width = x+width, w-width
 			}
 			p.Clip(mygo.Rect{X: left + 4, Y: r.Y, W: max(1, width-8), H: rowHeight}, 0, func() {
-				p.RichText(left+4, r.Y+2, 0, mygo.Span{Text: cell, Size: 9, Color: m.ink})
+				p.RichText(left+4, r.Y+2, 0, mygo.Span{Text: cell, Style: style.Of(style.FontSize(9), style.TextColor(m.ink))})
 			})
 		}
 	}
@@ -169,14 +170,17 @@ func drawBoard(p *mygo.Painter, x, y, w float32, notes []string, m material) {
 	n := min(len(notes), len(points))
 	for i := 1; i < n; i++ {
 		a, b := points[i-1], points[i]
-		p.Line(x+(a.X+.18)*w, y+(a.Y+.08)*w, x+(b.X+.18)*w, y+(b.Y+.08)*w, 1.25, m.tint.Alpha(.35))
+		p.StrokePolyline([][2]float32{
+			{x + (a.X+.18)*w, y + (a.Y+.08)*w},
+			{x + (b.X+.18)*w, y + (b.Y+.08)*w},
+		}, 1.25, m.tint.Alpha(.35))
 	}
 	for i, pos := range points[:n] {
 		r := mygo.Rect{X: x + pos.X*w, Y: y + pos.Y*w, W: .40 * w, H: max(22, .20*w)}
 		p.Fill(r, m.chips[i], 4)
-		p.Stroke(r, m.tint.Alpha(.08), 4, .6)
+		p.Border(r, m.tint.Alpha(.08), .6, 4)
 		p.Clip(r, 4, func() {
-			p.RichText(r.X+5, r.Y+4, r.W-10, mygo.Span{Text: notes[i], Size: 9, Weight: 500, Color: m.ink})
+			p.RichText(r.X+5, r.Y+4, r.W-10, mygo.Span{Text: notes[i], Style: style.Of(style.FontSize(9), style.FontWeight(500), style.TextColor(m.ink))})
 		})
 	}
 }

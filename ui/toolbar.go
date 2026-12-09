@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"sync"
+
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -49,80 +52,165 @@ type ToggleProps struct {
 }
 
 // Toggle binds a native toggle button to pressed. A small icon toggle takes 36 × 32 points in a toolbar.
-func Toggle(c *mygo.Context, pressed *bool, label string, props ...ToggleProps) mygo.Element {
+func Toggle(pressed *mygo.Signal[bool], label string, props ...ToggleProps) mygo.Element {
 	p := controlOption(props)
 	p.Disabled = p.Disabled || pressed == nil
-	pressed = controlBinding(pressed)
-	el := mygo.ToggleBase(c, pressed)
+	pressed = controlSignal(pressed)
+	el := mygo.ToggleBase(pressed)
 	if !el.Valid() {
 		return el
 	}
-	t := theme.Current(c)
-	height := t.Geo.SmallHeight
-	switch p.Size {
-	case ToggleDefault:
-		height = t.Geo.ControlHeight
-	case ToggleLG:
-		height = 40
-	}
-	el.Height(height).MinWidth(height).AlignSelf(mygo.Start).PaddingX(10).Gap(4).
-		Label(controlName(p.AriaLabel, controlName(label, string(p.Icon)))).FontSize(t.Geo.Body)
-	if label != "" && p.Icon != "" {
-		padding := float32(8)
-		if p.Size == ToggleSM {
-			padding = 6
-		}
-		el.PaddingStart(padding)
-	}
+	raised := isRaisedControls()
+	group := activeButtonGroup()
+	curTheme := theme.Bound()
+	hovered := mygo.NewSignal(false)
+	el.OnHover(func(on bool) { hovered.Set(on) })
+
+	el.Label(controlName(p.AriaLabel, controlName(label, string(p.Icon)))).FocusRing(false)
 	setControlAvailability(el, p.Disabled)
-	hover := !p.Disabled && el.Hovered()
-	fill := ghostFill(c, t, *pressed, hover, true)
-	if p.Outline {
-		el.Border(1, theme.Color(t.Colors.Input))
-		theme.ApplyShadow(el, t.Shadows.XS)
-		if !*pressed && !hover {
-			fill = theme.Color(t.Colors.ToggleOutline)
+
+	fillFn := func(t *token.Theme) s.Color {
+		hov := !p.Disabled && hovered.Get()
+		on := pressed.Get()
+		if p.Outline && !on && !hov {
+			return theme.Color(t.Colors.ToggleOutline)
 		}
+		return ghostFillWith(t, on, hov, true, raised)
 	}
-	buttonSurface(c, el, fill, t.Geo.ControlRadius)
-	controlFocus(el, t)
-	ink := theme.Color(t.Colors.Foreground)
-	return buttonContent(c, el.TextColor(ink), label, p.Icon, "", 16, ink)
+
+	el.Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.AlignSelf(s.Start), s.PaddingX(10), s.Gap(4),
+		s.Dynamic(func() s.Attr {
+			t := curTheme()
+			height := t.Geo.SmallHeight
+			switch p.Size {
+			case ToggleDefault:
+				height = t.Geo.ControlHeight
+			case ToggleLG:
+				height = 40
+			}
+			attrs := []s.Attr{
+				s.Height(height), s.MinWidth(height),
+				s.FontSize(t.Geo.Body),
+				s.TextColor(theme.Color(t.Colors.Foreground)),
+			}
+			if label != "" && p.Icon != "" {
+				padding := float32(8)
+				if p.Size == ToggleSM {
+					padding = 6
+				}
+				attrs = append(attrs, s.PaddingStart(padding))
+			}
+			if p.Outline {
+				attrs = append(attrs,
+					s.BorderWidth(1), s.BorderColor(theme.Color(t.Colors.Input)),
+					theme.ShadowAttr(t.Shadows.XS),
+				)
+			}
+			if group != nil {
+				attrs = append(attrs, s.Background(fillFn(t)))
+			}
+			if el.FocusVisible() && !p.Disabled {
+				attrs = append(attrs, theme.FocusRingAttr(t, false))
+			}
+			return s.Of(attrs...)
+		}),
+	)
+
+	if group != nil {
+		*group = append(*group, groupButton{element: el, radius: mygo.Untrack(curTheme).Geo.ControlRadius, hasBorder: p.Outline})
+	} else {
+		theme.SurfaceFunc(el,
+			func() s.Color { return fillFn(curTheme()) },
+			func() float32 { return curTheme().Geo.ControlRadius },
+		)
+	}
+	return buttonContent(el, label, p.Icon, "", 16, func() s.Color {
+		return theme.Color(curTheme().Colors.Foreground)
+	})
 }
 
 // The scope lasts only during the synchronous Children call of a card, toolbar or group.
-// Storing it on the window's root keeps nested themes and independent windows isolated.
-type buttonScopeKey struct{}
+// Keying by *mygo.Context keeps nested themes and parallel test windows isolated.
 type buttonScope struct {
 	raised bool
 	group  *[]groupButton
 }
 
 type groupButton struct {
-	element mygo.Element
-	radius  float32
+	element   mygo.Element
+	radius    float32
+	hasBorder bool
 }
 
-func currentButtonScope(c *mygo.Context) *buttonScope {
-	return mygo.Local(c.Root(), buttonScopeKey{}, func() buttonScope { return buttonScope{} })
+var (
+	buttonScopesMu sync.Mutex
+	buttonScopes   = make(map[*mygo.Context]*buttonScope)
+)
+
+func currentButtonScope() *buttonScope {
+	c := mygo.Current()
+	buttonScopesMu.Lock()
+	defer buttonScopesMu.Unlock()
+	sc := buttonScopes[c]
+	if sc == nil {
+		sc = &buttonScope{}
+		buttonScopes[c] = sc
+	}
+	return sc
 }
 
-func raisedControls(c *mygo.Context, draw func()) {
+func releaseScopeIfIdle(c *mygo.Context, sc *buttonScope) {
+	if !sc.raised && sc.group == nil {
+		buttonScopesMu.Lock()
+		if buttonScopes[c] == sc {
+			delete(buttonScopes, c)
+		}
+		buttonScopesMu.Unlock()
+	}
+}
+
+func isRaisedControls() bool {
+	c := mygo.Current()
+	buttonScopesMu.Lock()
+	defer buttonScopesMu.Unlock()
+	if sc := buttonScopes[c]; sc != nil {
+		return sc.raised
+	}
+	return false
+}
+
+func activeButtonGroup() *[]groupButton {
+	c := mygo.Current()
+	buttonScopesMu.Lock()
+	defer buttonScopesMu.Unlock()
+	if sc := buttonScopes[c]; sc != nil {
+		return sc.group
+	}
+	return nil
+}
+
+func raisedControls(draw func()) {
 	if draw == nil {
 		return
 	}
-	scope := currentButtonScope(c)
+	c := mygo.Current()
+	scope := currentButtonScope()
 	was := scope.raised
 	scope.raised = true
-	defer func() { scope.raised = was }()
+	defer func() {
+		scope.raised = was
+		releaseScopeIfIdle(c, scope)
+	}()
 	draw()
 }
 
-func ghostFill(c *mygo.Context, t *token.Theme, selected, hover, toggle bool) mygo.Color {
+func ghostFillWith(t *token.Theme, selected, hover, toggle, raised bool) s.Color {
 	if !selected && !hover {
-		return mygo.Transparent
+		return s.Transparent
 	}
-	if currentButtonScope(c).raised {
+	if raised {
 		if selected {
 			return theme.Color(t.Colors.Accent)
 		}
@@ -134,118 +222,181 @@ func ghostFill(c *mygo.Context, t *token.Theme, selected, hover, toggle bool) my
 	return theme.Color(t.Colors.GhostHover)
 }
 
-func buttonSurface(c *mygo.Context, el mygo.Element, fill mygo.Color, radius float32) {
-	group := currentButtonScope(c).group
-	if group == nil {
-		theme.Surface(el, fill, radius)
-		return
-	}
-	// MyGO's per-corner radius lets one focus ring follow each joined button's outline.
-	el.Background(fill)
-	*group = append(*group, groupButton{el, radius})
-}
-
 // ButtonGroup joins adjacent Button, IconButton and Toggle faces and shares their inner borders.
-func ButtonGroup(c *mygo.Context, children func()) mygo.Element {
-	group := mygo.Row(c).AlignSelf(mygo.Start).AlignItems(mygo.Stretch).Role(mygo.RoleGroup)
+func ButtonGroup(children func()) mygo.Element {
+	group := mygo.Row().Style(s.AlignSelf(s.Start), s.Align(s.Stretch)).Role(mygo.RoleGroup)
 	if !group.Valid() || children == nil {
 		return group
 	}
 	return group.Children(func() {
-		scope := currentButtonScope(c)
+		c := mygo.Current()
+		scope := currentButtonScope()
 		parent := scope.group
 		var buttons []groupButton
 		scope.group = &buttons
-		defer func() { scope.group = parent }()
+		defer func() {
+			scope.group = parent
+			releaseScopeIfIdle(c, scope)
+		}()
 		children()
-		rtl := c.Direction() == mygo.RightToLeft
 		for i, button := range buttons {
-			var start, end float32
-			if i == 0 {
-				start = button.radius
-			} else {
-				button.element.BorderStartWidth(0)
-			}
-			if i == len(buttons)-1 {
-				end = button.radius
-			}
-			if rtl {
-				start, end = end, start
-			}
-			button.element.Radius(start, end, end, start)
+			idx := i
+			btn := button
+			last := len(buttons) - 1
+			btn.element.Style(s.Dynamic(func() s.Attr {
+				rtl := c.Direction() == mygo.RightToLeft
+				var start, end float32
+				if idx == 0 {
+					start = btn.radius
+				}
+				if idx == last {
+					end = btn.radius
+				}
+				if rtl {
+					start, end = end, start
+				}
+				attrs := []s.Attr{s.Radius(start, end, end, start)}
+				if idx > 0 && btn.hasBorder {
+					attrs = append(attrs, s.BorderWidth(s.Pad(1, 1, 1, 0).Logical()))
+				}
+				return s.Of(attrs...)
+			}))
 		}
 	})
 }
 
 // ToggleGroup joins multiple independently pressed toggles with one Tab stop and arrow navigation.
-func ToggleGroup(c *mygo.Context, label string, children func()) mygo.Element {
-	return ButtonGroup(c, children).Label(label).FocusGroup(mygo.Horizontal)
+func ToggleGroup(label string, children func()) mygo.Element {
+	return ButtonGroup(children).Label(label).FocusGroup(mygo.Horizontal)
 }
 
 // ButtonGroupSeparator is the one-point input-colored rule between groups of tools.
-func ButtonGroupSeparator(c *mygo.Context) mygo.Element {
-	el := mygo.Box(c).Width(ToolbarSeparatorWidth).AlignSelf(mygo.Stretch).MarginY(1).Shrink(0).
-		Role(mygo.RoleSeparator).Orientation(mygo.Vertical)
-	if el.Valid() {
-		el.Background(theme.Color(theme.Current(c).Colors.Input))
+func ButtonGroupSeparator() mygo.Element {
+	el := mygo.Box()
+	if !el.Valid() {
+		return el
 	}
+	curTheme := theme.Bound()
+	el.Style(
+		s.Width(ToolbarSeparatorWidth), s.AlignSelf(s.Stretch), s.MarginY(1), s.NoShrink(true),
+		s.Background(func() s.Color { return theme.Color(curTheme().Colors.Input) }),
+	).Role(mygo.RoleSeparator).Orientation(mygo.Vertical)
 	return el
 }
 
 // Toolbar keeps the native toolbar's keyboard navigation and overflow menu.
-func Toolbar(c *mygo.Context, children func()) mygo.Element {
-	el := mygo.Toolbar(c, func() { raisedControls(c, children) })
+func Toolbar(children func()) mygo.Element {
+	el := mygo.Toolbar(func() { raisedControls(children) })
 	if !el.Valid() {
 		return el
 	}
-	t := theme.Current(c)
-	el.Height(t.Geo.SmallHeight + 2*ToolbarPadding).Padding(ToolbarPadding).Gap(ToolbarGap).AlignSelf(mygo.Start)
-	theme.Surface(el, theme.Color(t.Colors.Popover), t.Geo.ControlRadius)
-	return theme.ApplyShadow(el, t.Shadows.Popover)
+	curTheme := theme.Bound()
+	el.Style(
+		s.Padding(ToolbarPadding), s.Gap(ToolbarGap), s.AlignSelf(s.Start),
+		s.Dynamic(func() s.Attr {
+			t := curTheme()
+			return s.Of(
+				s.Height(t.Geo.SmallHeight+2*ToolbarPadding),
+				theme.ShadowAttr(t.Shadows.Popover),
+			)
+		}),
+	)
+	theme.SurfaceFunc(el,
+		func() s.Color { return theme.Color(curTheme().Colors.Popover) },
+		func() float32 { return curTheme().Geo.ControlRadius },
+	)
+	return el
 }
 
 type BlockHandleProps struct {
 	Open, Disabled bool
-	GlyphColor     mygo.Color
+	OpenWhen       func() bool
+	GlyphColor     s.Color
+	GlyphColorWhen func() s.Color
 }
 
 // BlockHandle is one button for the block's type and drag grip. An empty glyph shows the add button.
-func BlockHandle(c *mygo.Context, glyph icon.Name, label string, props ...BlockHandleProps) mygo.Element {
+func BlockHandle(glyph icon.Name, label string, props ...BlockHandleProps) mygo.Element {
 	p := controlOption(props)
-	el := mygo.ButtonBase(c)
+	el := mygo.ButtonBase()
 	if !el.Valid() {
 		return el
 	}
-	t := theme.Current(c)
+	isOpen := func() bool {
+		if p.OpenWhen != nil {
+			return p.OpenWhen()
+		}
+		return p.Open
+	}
 	width := float32(42)
 	if glyph == "" {
 		width = 28
 	}
-	el.Size(width, 26).AlignSelf(mygo.Start).Label(label).HasPopup(mygo.PopupMenu).Expanded(p.Open)
-	fill := theme.Color(t.Colors.Outline)
-	if p.Open {
-		fill = theme.Color(t.Colors.Muted)
-	}
-	buttonSurface(c, el, fill, min(t.Geo.ControlRadius, 8))
-	el.Border(1, theme.Color(t.Colors.OutlineBorder))
-	theme.ApplyShadow(el, t.Shadows.XS)
+	group := activeButtonGroup()
+	curTheme := theme.Bound()
+	el.Label(label).HasPopup(mygo.PopupMenu).Expanded(isOpen).FocusRing(false)
 	setControlAvailability(el, p.Disabled)
-	if glyph != "" && !p.Disabled {
-		el.Cursor(mygo.CursorGrab)
+	el.Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Width(width), s.Height(26), s.AlignSelf(s.Start),
+		s.Dynamic(func() s.Attr {
+			t := curTheme()
+			attrs := []s.Attr{
+				s.BorderWidth(1), s.BorderColor(theme.Color(t.Colors.OutlineBorder)),
+				theme.ShadowAttr(t.Shadows.XS),
+			}
+			if glyph != "" && !p.Disabled {
+				attrs = append(attrs, s.Cursor(s.CursorGrab))
+			}
+			if group != nil {
+				fill := t.Colors.Outline
+				if isOpen() {
+					fill = t.Colors.Muted
+				}
+				attrs = append(attrs, s.Background(theme.Color(fill)))
+			}
+			if el.FocusVisible() && !p.Disabled {
+				attrs = append(attrs, theme.FocusRingAttr(t, false))
+			}
+			return s.Of(attrs...)
+		}),
+	)
+	if group != nil {
+		*group = append(*group, groupButton{element: el, radius: min(mygo.Untrack(curTheme).Geo.ControlRadius, 8), hasBorder: true})
+	} else {
+		theme.SurfaceFunc(el, func() s.Color {
+			t := curTheme()
+			if isOpen() {
+				return theme.Color(t.Colors.Muted)
+			}
+			return theme.Color(t.Colors.Outline)
+		}, func() float32 { return min(curTheme().Geo.ControlRadius, 8) })
 	}
-	controlFocus(el, t)
 	return el.Children(func() {
-		ink := theme.Color(t.Colors.Foreground)
 		if glyph == "" {
-			icon.Glyph(c, "plus", 12, ink).AccessHidden(true)
+			icon.Glyph("plus", 12, s.Transparent).
+				Style(s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.Foreground) })).
+				AccessHidden(true)
 			return
 		}
-		if p.GlyphColor.A != 0 {
-			ink = p.GlyphColor
+		inkFn := func() s.Color {
+			if p.GlyphColorWhen != nil {
+				if c := p.GlyphColorWhen(); c.A != 0 {
+					return c
+				}
+			}
+			if p.GlyphColor.A != 0 {
+				return p.GlyphColor
+			}
+			return theme.Color(curTheme().Colors.Foreground)
 		}
-		mygo.Box(c).Width(24).Center().Children(func() { icon.Glyph(c, glyph, 12, ink).AccessHidden(true) })
-		mygo.Box(c).Grow(1).Center().Children(func() {
-			icon.Glyph(c, "grip-vertical", 12, theme.Color(t.Colors.MutedForeground)).AccessHidden(true)
+		mygo.Box().Style(s.Width(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			icon.Glyph(glyph, 12, s.Transparent).Style(s.TextColor(inkFn)).AccessHidden(true)
+		})
+		mygo.Box().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			icon.Glyph("grip-vertical", 12, s.Transparent).
+				Style(s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.MutedForeground) })).
+				AccessHidden(true)
 		})
 	})
 }

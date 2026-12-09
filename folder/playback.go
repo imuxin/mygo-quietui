@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -30,6 +31,31 @@ type Playback struct {
 	source                           *Library
 	library                          Library
 	view                             deskView
+	cmdRev                           *mygo.Signal[int]
+	stateRev                         *mygo.Signal[int]
+}
+
+func (p *Playback) notifyCommand() {
+	if p.cmdRev != nil {
+		p.cmdRev.Update(func(n int) int { return n + 1 })
+	}
+	p.notifyState()
+}
+
+func (p *Playback) notifyState() {
+	if p.stateRev != nil {
+		p.stateRev.Update(func(n int) int { return n + 1 })
+	}
+}
+
+func (p *Playback) trackState() {
+	if p == nil {
+		return
+	}
+	if p.stateRev == nil {
+		p.stateRev = mygo.NewSignal(0)
+	}
+	p.stateRev.Get()
 }
 
 // Seek pauses at a frame of a sequence, clamped to [0, LastFrame].
@@ -45,6 +71,7 @@ func (p *Playback) Seek(seq Sequence, frame int) {
 	}
 	p.seq, p.frame = seq, max(0, min(LastFrame, frame))
 	p.playing, p.live, p.configured = false, false, true
+	p.notifyCommand()
 }
 
 // Replay runs the sequence from rest. Running to the end leaves it paused.
@@ -52,29 +79,37 @@ func (p *Playback) Replay(seq Sequence) {
 	if p == nil {
 		return
 	}
-	p.Seek(seq, 0)
-	p.reset, p.playing, p.at = true, true, time.Time{}
+	if seq != Drop && seq != Return && seq != Reentry {
+		seq = Hover
+	}
+	p.seq, p.frame = seq, 0
+	p.reset, p.playing, p.live, p.configured, p.at = true, true, false, true, time.Time{}
+	p.notifyCommand()
 }
 
 // Live restores the supplied collection and enables ordinary hover and drag.
 func (p *Playback) Live() {
 	if p != nil {
 		p.live, p.reset, p.playing, p.configured, p.frame = true, true, false, true, 0
+		p.notifyCommand()
 	}
 }
 
-// Frame returns the selected sequence, frame and whether playback is running.
-func (p *Playback) Frame() (Sequence, int, bool) {
+func (p *Playback) frameState() (Sequence, int, bool) {
 	if p == nil || p.seq == "" {
 		return Hover, 0, false
 	}
 	return p.seq, p.frame, p.playing
 }
 
-// FrameAt reports the position at a window frame's clock time. Controls
-// above MotionStudy use c.Now() to show the same frame that the study draws.
-func (p *Playback) FrameAt(now time.Time) (Sequence, int, bool) {
-	seq, frame, playing := p.Frame()
+// Frame returns the selected sequence, frame and whether playback is running.
+func (p *Playback) Frame() (Sequence, int, bool) {
+	p.trackState()
+	return p.frameState()
+}
+
+func (p *Playback) frameAt(now time.Time) (Sequence, int, bool) {
+	seq, frame, playing := p.frameState()
 	if !playing || p.at.IsZero() {
 		return seq, frame, playing
 	}
@@ -84,6 +119,13 @@ func (p *Playback) FrameAt(now time.Time) (Sequence, int, bool) {
 	elapsed := max(0, now.Sub(p.at))
 	frame = min(LastFrame, int(elapsed.Round(interval)/interval))
 	return seq, frame, frame < LastFrame
+}
+
+// FrameAt reports the position at a window frame's clock time. Controls
+// above MotionStudy use c.Now() to show the same frame that the study draws.
+func (p *Playback) FrameAt(now time.Time) (Sequence, int, bool) {
+	p.trackState()
+	return p.frameAt(now)
 }
 
 // Contents returns the folder's direct documents as of the displayed frame or live gesture.
@@ -97,51 +139,52 @@ func (p *Playback) Contents(id string) []Document {
 // MotionStudy renders the same controlled collection using a private copy of
 // its membership. Scripted gestures use the first folder and first loose
 // document. Real presses can take over the animation at any frame.
-func MotionStudy(c *mygo.Context, props CollectionProps, p *Playback) mygo.Element {
-	root := mygo.Box(c).WidthPercent(100).MaxWidth(496).AlignSelf(mygo.Start).Shrink(0)
+func MotionStudy(props CollectionProps, p *Playback) mygo.Element {
+	root := mygo.Box().Style(s.Width(s.Percent(100)), s.MaxWidth(496), s.AlignSelf(s.Start), s.NoShrink(true))
 	if !root.Valid() || props.Library == nil {
 		return root
 	}
 	if p == nil {
-		p = mygo.Local(root, "playback", func() Playback { return Playback{} })
+		p = &Playback{}
 	}
 	if p.source != props.Library {
 		p.source, p.reset = props.Library, true
 		if !p.configured {
-			p.Live()
+			p.live, p.reset, p.playing, p.configured, p.frame = true, true, false, true, 0
 		}
 	}
 	if p.seq == "" {
 		p.seq = Hover
 	}
+	if p.cmdRev == nil {
+		p.cmdRev = mygo.NewSignal(0)
+	}
+	if p.stateRev == nil {
+		p.stateRev = mygo.NewSignal(0)
+	}
 	// The recorded pointer traces target the manual slots of the private library.
 	props.Order = Order{}
-	return p.view.show(c, root, props, p)
+	return p.view.mount(root, props, p)
 }
 
 func (p *Playback) takeControl() {
 	if p != nil && !p.live {
 		p.live, p.playing = true, false
 		p.view.cancel()
+		p.notifyState()
 	}
 }
 
-func (p *Playback) prepare(c *mygo.Context, grid layout) {
+func (p *Playback) prepare(grid layout, now time.Time) {
 	if p.playing {
-		now := c.Now()
 		if p.at.IsZero() {
 			p.at = now
 		}
-		_, p.frame, p.playing = p.FrameAt(now)
-		if p.playing {
-			c.AnimationFrame()
-		} else {
-			c.Invalidate() // Also publish the final position to earlier readers of Frame().
-		}
+		_, p.frame, p.playing = p.frameAt(now)
 	}
 	if p.reset || (!p.live && (p.drawn > p.frame || p.lastGrid != grid)) {
 		p.library = p.source.clone()
-		p.view = deskView{}
+		p.view.resetPhysics()
 		p.drawn, p.reset = 0, false
 	}
 	p.lastGrid = grid
@@ -199,7 +242,7 @@ func (p *Playback) simulate(grid layout, n int) {
 			}
 			at := mygo.Point{X: between(a.X, b.X, n, start, end), Y: between(a.Y, b.Y, n, start, end)}
 			var over target
-			if dest.Contains(at.X, at.Y) {
+			if dest.Contains(at) {
 				over = target{id: folder, box: dest}
 			}
 			view.aim(at, over)

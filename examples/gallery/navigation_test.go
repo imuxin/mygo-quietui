@@ -6,10 +6,10 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 )
 
-func (w galleryWindow) clickRole(t *testing.T, role mygo.Role, name string) {
+func (w galleryWindow) clickRole(t *testing.T, role mygo.AccessRole, name string) {
 	t.Helper()
 	b := w.visible(t, role, name).Bounds
-	w.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+	w.ClickAt(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 }
 
 func (w galleryWindow) expectTitle(t *testing.T, want string) {
@@ -64,7 +64,7 @@ func TestGalleryFolderHistory(t *testing.T) {
 func TestGalleryRenamedProjects(t *testing.T) {
 	for _, tc := range []struct {
 		command, example, exampleView, title, suffix string
-		role                                         mygo.Role
+		role                                         mygo.AccessRole
 	}{
 		{"数据库", "阅读清单", "阅读清单表格", "校对记录", "表格", mygo.RoleGrid},
 		{"画板", "展开画板", "山里的周末", "校对草图", "", mygo.RoleGroup},
@@ -78,7 +78,7 @@ func TestGalleryRenamedProjects(t *testing.T) {
 			rename := func(from, to string) {
 				t.Helper()
 				card := w.visible(t, mygo.RoleButton, from).Bounds
-				w.Move(card.X+card.W/2, card.Y+card.H/2)
+				w.MoveTo(mygo.Point{X: card.X + card.W/2, Y: card.Y + card.H/2})
 				w.click(t, "“"+from+"”的更多操作", "重命名")
 				w.visible(t, mygo.RoleTextField, "重命名 "+from)
 				w.Type(to)

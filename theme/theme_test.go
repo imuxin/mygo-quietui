@@ -8,6 +8,7 @@ import (
 	"time"
 	"weak"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/token/preset"
@@ -19,23 +20,23 @@ func TestCurrentAcrossMixedScopes(t *testing.T) {
 	panel.Colors.Background = token.RGB(50, 56, 68)
 	nested.Colors.Background = token.RGB(220, 240, 250)
 	var overlayTheme *token.Theme
-	tt := mygo.NewTester(func(c *mygo.Context) {
+	tt := mygo.NewTester(func() {
 		check := func(want *token.Theme) {
 			t.Helper()
-			if got := Current(c); got != want {
+			if got := Current(); got != want {
 				t.Fatalf("active tokens %p (%v), want %p (%v)", got, got.ID, want, want.ID)
 			}
 		}
-		Apply(c, window)
+		Apply(window)
 		check(window)
-		Scoped(c, panel).Size(70, 60).Padding(5).Children(func() {
+		Scoped(panel).Style(s.Width(70), s.Height(60), s.Padding(5)).Children(func() {
 			check(panel)
-			mygo.Themed(c, mygo.DarkTheme()).Size(15, 8).Children(func() { check(preset.Dark()) })
+			mygo.Themed(mygo.DarkTheme()).Style(s.Width(15), s.Height(8)).Children(func() { check(preset.Dark()) })
 			check(panel)
-			Scoped(c, nested).Size(40, 20).Children(func() {
+			Scoped(nested).Style(s.Width(40), s.Height(20)).Children(func() {
 				check(nested)
-				Scoped(c, nil).Children(func() { check(nested) })
-				mygo.Overlay(c, func() { overlayTheme = Current(c) })
+				Scoped(nil).Children(func() { check(nested) })
+				mygo.Overlay(func() { overlayTheme = Current() })
 			})
 			check(panel)
 		})
@@ -54,7 +55,9 @@ func TestCurrentAcrossMixedScopes(t *testing.T) {
 		}
 	}
 	var active *token.Theme
-	plain := mygo.NewTester(func(c *mygo.Context) { active = Current(c) }, 20, 20)
+	plain := mygo.NewTester(func() {
+		mygo.Effect(func() { active = Current() })
+	}, 20, 20)
 	if active != preset.Light() {
 		t.Fatal("plain light fallback failed")
 	}
@@ -62,15 +65,47 @@ func TestCurrentAcrossMixedScopes(t *testing.T) {
 	if active != preset.Dark() {
 		t.Fatal("plain dark fallback failed")
 	}
-	Apply(nil, nil)
-	if Current(nil) != preset.Light() || Scoped(nil, panel).Valid() || Project(nil) != Project(preset.Light()) {
+	if Project(nil) != Project(preset.Light()) {
 		t.Fatal("unexpected nil fallback")
+	}
+}
+
+func TestApplyThemesAndScopedFunc(t *testing.T) {
+	light, dark := preset.Light().Clone(), preset.Dark().Clone()
+	alt := preset.Light().Clone()
+	alt.Colors.Primary = token.RGB(10, 120, 220)
+
+	override := mygo.NewSignal(false)
+	var outerBound, scopedBound func() *token.Theme
+	tt := mygo.NewTester(func() {
+		ApplyThemes(light, dark)
+		outerBound = Bound()
+		ScopedFunc(func() *token.Theme {
+			if override.Get() {
+				return alt
+			}
+			return outerBound()
+		}, func() {
+			scopedBound = Bound()
+		})
+	}, 60, 40)
+	if outerBound() != light || scopedBound() != light {
+		t.Fatalf("initial themes = (%p, %p), want light %p", outerBound(), scopedBound(), light)
+	}
+	tt.SetDark(true)
+	if outerBound() != dark || scopedBound() != dark {
+		t.Fatalf("after SetDark(true) = (%p, %p), want dark %p", outerBound(), scopedBound(), dark)
+	}
+	override.Set(true)
+	tt.Frame()
+	if outerBound() != dark || scopedBound() != alt {
+		t.Fatalf("after ScopedFunc override = (%p, %p), want (dark, alt)", outerBound(), scopedBound())
 	}
 }
 
 func TestWideColorAndLocalMetrics(t *testing.T) {
 	wide := token.OKLCHA(.7, .22, 150, .625)
-	want := mygo.Oklch(.7, .22, 150).Alpha(.625)
+	want := s.Oklch(.7, .22, 150).Alpha(.625)
 	if Color(wide) != want || want == want.SRGB() {
 		t.Fatal("wide color lost its native components")
 	}

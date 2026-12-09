@@ -29,7 +29,7 @@ func layoutIn(box mygo.Rect, mixed bool) layout {
 		n = min(3, max(1, int((avail+gap)/(160+gap))))
 	}
 	w := (avail - float32(n-1)*gap) / float32(n)
-	return layout{box: box, cols: n, gap: gap, w: w, h: w * (6.0 / 5)}
+	return layout{box: box, cols: n, gap: gap, w: w, h: w * 6 / 5}
 }
 
 func (l layout) slot(i int) mygo.Rect {
@@ -85,7 +85,7 @@ func (d *drag) aimSlot(p mygo.Point, takes func(Item) bool) target {
 	hit := false
 	for i, s := range d.slots {
 		b := s.box
-		if b.Contains(p.X, p.Y) {
+		if b.Contains(p) {
 			best, hit = i, true
 			break
 		}
@@ -190,6 +190,16 @@ func (d *drag) trackFolder(item Item, actual mygo.Rect) bool {
 }
 
 func (d *drag) chip() bool { return d.IsFolder || d.list }
+
+func (d *drag) ghost(origin mygo.Rect, e entry) ghostState {
+	return ghostState{
+		active: true,
+		rect:   d.rect.rect(),
+		origin: origin,
+		chip:   d.chip(),
+		entry:  e,
+	}
+}
 
 func (d *drag) home() mygo.Rect {
 	r := d.origin

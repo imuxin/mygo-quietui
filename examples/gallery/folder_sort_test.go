@@ -20,10 +20,10 @@ func TestGalleryFolderSort(t *testing.T) {
 	}
 	dragTo := func(source, dest string, fractionY float32) {
 		a, b := card(source), card(dest)
-		w.Press(a.X+a.W/2, a.Y+a.H/2)
+		w.Press(mygo.Point{X: a.X + a.W/2, Y: a.Y + a.H/2}, 0)
 		x, y := b.X+b.W/2, b.Y+b.H*fractionY
-		w.Move(x, y)
-		w.Release(x, y)
+		w.MoveTo(mygo.Point{X: x, Y: y})
+		w.Release(mygo.Point{X: x, Y: y})
 		w.Advance(time.Second)
 	}
 	sortMenu := func() { w.click(t, "显示", "排序") }
@@ -35,7 +35,7 @@ func TestGalleryFolderSort(t *testing.T) {
 			role = mygo.RoleMenuItemCheckBox
 		}
 		b := w.visible(t, role, name).Bounds
-		w.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+		w.ClickAt(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 	}
 
 	w.click(t, "显示", "列表")
@@ -48,9 +48,9 @@ func TestGalleryFolderSort(t *testing.T) {
 	dragTo(draft, journal, .12)
 	before(draft, journal)
 
-	w.SetSize(920, 400)
+	w.Resize(920, 400)
 	b := card(draft)
-	w.Scroll(b.X+b.W/2, b.Y+b.H/2, 0, 240)
+	w.Scroll(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}, 0, 240)
 	if first, _ := w.AccessByRole(mygo.RoleButton, draft); first.Bounds.Y >= b.Y {
 		t.Fatal("the folder list did not scroll before sorting")
 	}
@@ -58,7 +58,7 @@ func TestGalleryFolderSort(t *testing.T) {
 	if first := card(research); first.Y != b.Y {
 		t.Fatalf("after sorting, the first row starts at %g, want %g", first.Y, b.Y)
 	}
-	w.SetSize(920, 720)
+	w.Resize(920, 720)
 	before(research, draft)
 	choose("最近修改时间")
 	before(draft, trip)

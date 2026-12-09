@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 )
@@ -11,20 +12,22 @@ type LabelProps struct {
 }
 
 // Label can name a control through its LabelledBy method. A muted label wraps as a description.
-func Label(c *mygo.Context, text string, props ...LabelProps) mygo.Element {
-	el := mygo.Text(c, text)
+func Label(text string, props ...LabelProps) mygo.Element {
+	el := mygo.Text(text)
 	if !el.Valid() {
 		return el
 	}
-	p, t := controlOption(props), theme.Current(c)
-	el.FontSize(t.Geo.Body)
-	if p.Muted {
-		el.LineHeight(1.5).TextColor(theme.Color(t.Colors.MutedForeground))
-	} else {
-		el.SingleLine().LineHeight(1).TextColor(theme.Color(t.Colors.Foreground))
-	}
+	curTheme := theme.Bound()
+	p := controlOption(props)
+	el.Style(s.Dynamic(func() s.Attr {
+		t := curTheme()
+		if p.Muted {
+			return s.Of(s.FontSize(t.Geo.Body), s.LineHeight(1.5), s.TextColor(theme.Color(t.Colors.MutedForeground)))
+		}
+		return s.Of(s.FontSize(t.Geo.Body), s.SingleLine(true), s.LineHeight(1), s.TextColor(theme.Color(t.Colors.Foreground)))
+	}))
 	if p.Disabled {
-		el.Opacity(0.5)
+		el.Style(s.Opacity(0.5))
 	}
 	return el
 }

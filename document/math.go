@@ -5,6 +5,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -35,10 +36,10 @@ func (b *mathBox) place(child mathBox, x, baseline float32) {
 		b.rules = append(b.rules, r)
 	}
 }
-func (b mathBox) paint(p *mygo.Painter, r mygo.Rect, color mygo.Color) {
+func (b mathBox) paint(p *mygo.Painter, r mygo.Rect, color s.Color) {
 	y := r.Y + b.up
 	for _, g := range b.glyphs {
-		p.RichText(r.X+g.x, y+g.y, 0, mygo.Span{Text: g.text, Font: "serif", Size: g.size, Color: color})
+		p.RichText(r.X+g.x, y+g.y, 0, mygo.Span{Text: g.text, Style: s.Of(s.Font("serif"), s.FontSize(g.size), s.TextColor(color))})
 	}
 	for _, line := range b.rules {
 		p.Fill(mygo.Rect{X: r.X + line.x, Y: y + line.y, W: line.w, H: line.h}, color, 0)
@@ -51,13 +52,15 @@ type mathParser struct {
 	valid bool
 }
 
-func layoutMath(c *mygo.Context, tex string, size float32) (mathBox, bool) {
+func layoutMath(tex string, size float32) (mathBox, bool) {
+	c := mygo.Current()
 	p := mathParser{c: c, rest: tex, valid: true}
 	box := p.sequence(size)
 	return box, p.valid && p.rest == "" && box.width > 0
 }
 func (p *mathParser) glyph(text string, size float32) mathBox {
-	w, h := p.c.MeasureText(0, mygo.Span{Text: text, Font: "serif", Size: size})
+	l := p.c.ShapeRichText([]mygo.Span{{Text: text, Style: s.Of(s.Font("serif"), s.FontSize(size))}}, s.Attr{}, 0)
+	w, h := l.Width, l.Height
 	up := h * .77
 	return mathBox{width: w, up: up, down: h - up, glyphs: []mathGlyph{{text: text, size: size, y: -up}}}
 }

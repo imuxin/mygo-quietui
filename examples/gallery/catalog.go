@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/board"
 	"github.com/imuxin/mygo-quietui/board/boardexample"
@@ -23,12 +24,37 @@ type galleryRoute struct {
 }
 
 func newGallery() *gallery {
-	g := &gallery{history: []galleryRoute{{pageID: homeID}}, expanded: make(map[string]bool), byID: make(map[string]story), groups: []section{
-		{id: "motion", name: "动效", glyph: "circle-play"}, {id: "documents", name: "文档", glyph: "doc"},
-		{id: "databases", name: "数据库", glyph: "database"}, {id: "boards", name: "画板", glyph: "board"},
-		{id: "controls", name: "基础控件", glyph: "sliders"}, {id: "overlays", name: "浮层与反馈", glyph: "view-card"},
-		{id: "icons", name: "图标", glyph: "grid"},
-	}}
+	initialRoute := galleryRoute{pageID: homeID}
+	g := &gallery{
+		history:            []galleryRoute{initialRoute},
+		expanded:           make(map[string]bool),
+		byID:               make(map[string]story),
+		routeSig:           mygo.NewSignal(initialRoute),
+		lookSig:            mygo.NewSignal(lookSystem),
+		craftCodeBlocksSig: mygo.NewSignal(false),
+		sideWidthSig:       mygo.NewSignal[float32](sideMin),
+		sideHiddenSig:      mygo.NewSignal(false),
+		compactNavSig:      mygo.NewSignal(false),
+		searchOpenSig:      mygo.NewSignal(false),
+		querySig:           mygo.NewSignal(""),
+		matchSig:           mygo.NewSignal(0),
+		newFolderSig:       mygo.NewSignal(false),
+		folderNameSig:      mygo.NewSignal(""),
+		movingOpenSig:      mygo.NewSignal(false),
+		movingRevSig:       mygo.NewSignal[uint64](0),
+		moveToSig:          mygo.NewSignal(""),
+		deletingOpenSig:    mygo.NewSignal(false),
+		deletingRevSig:     mygo.NewSignal[uint64](0),
+		treeRevSig:         mygo.NewSignal[uint64](0),
+		collectionRevSig:   mygo.NewSignal[uint64](0),
+		noticesRevSig:      mygo.NewSignal[uint64](0),
+		groups: []section{
+			{id: "motion", name: "动效", glyph: "circle-play"}, {id: "documents", name: "文档", glyph: "doc"},
+			{id: "databases", name: "数据库", glyph: "database"}, {id: "boards", name: "画板", glyph: "board"},
+			{id: "controls", name: "基础控件", glyph: "sliders"}, {id: "overlays", name: "浮层与反馈", glyph: "view-card"},
+			{id: "icons", name: "图标", glyph: "grid"},
+		},
+	}
 	week := readingWeekTable()
 	guide, trip := board.NewState(boardexample.Guide()), board.NewState(boardexample.Trip())
 	g.library = newFolderHome(guide, trip)
@@ -66,8 +92,12 @@ func (g *gallery) section(id string) *section {
 	}
 	return nil
 }
-func (g *gallery) route() galleryRoute { return g.history[g.position] }
-func (g *gallery) current() string     { return g.route().pageID }
+
+func (g *gallery) route() galleryRoute     { return g.routeSig.Get() }
+func (g *gallery) routePeek() galleryRoute { return g.routeSig.Peek() }
+func (g *gallery) current() string         { return g.route().pageID }
+func (g *gallery) currentPeek() string     { return g.routePeek().pageID }
+
 func (g *gallery) title(id string) string {
 	switch id {
 	case homeID:
@@ -84,7 +114,8 @@ func (g *gallery) title(id string) string {
 // activate closes the overlays that led to a page and unfolds the rows
 // above the one that shows it.
 func (g *gallery) activate(r galleryRoute) {
-	g.compactNav, g.searchOpen = false, false
+	g.compactNavSig.Set(false)
+	g.searchOpenSig.Set(false)
 	row := strings.TrimPrefix(r.row, pinPrefix)
 	if r.row == "" && r.pageID == homeID {
 		row = libFolder + r.folderID
@@ -96,6 +127,7 @@ func (g *gallery) activate(r galleryRoute) {
 			g.expanded[libFolder+parent] = true
 			_, parent = g.library.library.LookupFolder(parent)
 		}
+		g.bumpTree()
 		return
 	}
 	for _, group := range g.groups {
@@ -104,14 +136,16 @@ func (g *gallery) activate(r galleryRoute) {
 			break
 		}
 	}
+	g.bumpTree()
 }
+
 func (g *gallery) open(id string) {
 	if id == homeID {
 		g.openFolder("")
 		return
 	}
 	if _, ok := g.byID[id]; ok || g.section(id) != nil || id == settingsID {
-		g.navigate(galleryRoute{pageID: id, folderID: g.route().folderID})
+		g.navigate(galleryRoute{pageID: id, folderID: g.routePeek().folderID})
 	}
 }
 
@@ -121,16 +155,22 @@ func (g *gallery) openFolder(id string) {
 
 func (g *gallery) navigate(next galleryRoute) {
 	g.activate(next)
-	if next != g.route() {
+	if next != g.history[g.position] {
 		g.history = append(g.history[:g.position+1], next)
 		g.position++
+		g.routeSig.Set(next)
 	}
+	g.bumpTree()
 }
+
 func (g *gallery) travel(by int) {
 	n := g.position + by
 	if n >= 0 && n < len(g.history) {
 		g.position = n
-		g.activate(g.route())
+		r := g.history[g.position]
+		g.activate(r)
+		g.routeSig.Set(r)
+		g.bumpTree()
 	}
 }
 
@@ -163,11 +203,18 @@ func storyGlyph(id string) icon.Name {
 	}
 }
 
-func (g *gallery) sectionIndex(c *mygo.Context, group *section) {
-	for _, page := range group.pages {
-		b := ui.Button(c.Key(page.ID), page.title(), ui.ButtonProps{Variant: ui.ButtonGhost, Icon: storyGlyph(page.ID), IconEnd: "chevron-right"}).Justify(mygo.Start)
-		if b.Clicked() {
-			g.open(page.ID)
+func (g *gallery) sectionIndex(group *section) {
+	mygo.Dynamic(func() {
+		g.treeRevSig.Get()
+		for _, page := range group.pages {
+			pageID := page.ID
+			ui.Button(page.title(), ui.ButtonProps{
+				Variant: ui.ButtonGhost,
+				Icon:    storyGlyph(pageID),
+				IconEnd: "chevron-right",
+			}).Key(pageID).Style(style.Justify(style.Start)).OnClick(func() {
+				g.open(pageID)
+			})
 		}
-	}
+	})
 }

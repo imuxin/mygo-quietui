@@ -107,6 +107,36 @@ type Geometry struct {
 	Body, Caption, Spacing, TableHeader, TableRow, CellPadding                          float32
 	SwitchWidth, SwitchHeight, SwitchThumb, SegmentBorderWidth                          float32
 	CodeBlock                                                                           CodeBlockGeometry
+	Menu                                                                                MenuGeometry
+}
+
+// MenuGeometry sizes popup menus, context menus, and select lists. Unset
+// fields resolve to Quiet's defaults via ResolvedMenu.
+type MenuGeometry struct {
+	Width, RowHeight, LabelHeight, Padding, Radius, RowRadius float32
+	FontSize, LineHeight, ShortcutSize, IconSize              float32
+	Gap, PaddingX, SeparatorMargin                            float32
+}
+
+// ResolvedMenu supplies Quiet's menu metrics for themes that leave Menu fields
+// unset. Explicitly authored Menu fields override those defaults.
+func (g Geometry) ResolvedMenu() MenuGeometry {
+	fontSize := cmp.Or(g.Menu.FontSize, g.Body, 14)
+	return MenuGeometry{
+		Width:           cmp.Or(g.Menu.Width, 224),
+		RowHeight:       cmp.Or(g.Menu.RowHeight, g.MenuRow, 32),
+		LabelHeight:     cmp.Or(g.Menu.LabelHeight, 28),
+		Padding:         cmp.Or(g.Menu.Padding, g.MenuPadding, 4),
+		Radius:          cmp.Or(g.Menu.Radius, g.ControlRadius, 10),
+		RowRadius:       cmp.Or(g.Menu.RowRadius, g.RowRadius, 8),
+		FontSize:        fontSize,
+		LineHeight:      cmp.Or(g.Menu.LineHeight, fontSize+6),
+		ShortcutSize:    cmp.Or(g.Menu.ShortcutSize, g.Caption, 12),
+		IconSize:        cmp.Or(g.Menu.IconSize, 16),
+		Gap:             cmp.Or(g.Menu.Gap, 8),
+		PaddingX:        cmp.Or(g.Menu.PaddingX, 8),
+		SeparatorMargin: cmp.Or(g.Menu.SeparatorMargin, 4),
+	}
 }
 
 // CodeBlockGeometry measures the document code block in points inside its 1 pt

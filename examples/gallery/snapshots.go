@@ -39,7 +39,7 @@ func exportGallery(dir string) error {
 			if err := visitStory(tt, g, id); err != nil {
 				return err
 			}
-			tt.Move(-1, -1)
+			tt.MoveTo(mygo.Point{X: -1, Y: -1})
 			tt.Advance(300 * time.Millisecond)
 			tt.Frame()
 			path := filepath.Join(out, id+".png")
@@ -60,24 +60,24 @@ func exportGallery(dir string) error {
 	return nil
 }
 
-func galleryTester(g *gallery, w, h int) *mygo.Tester {
+func galleryTester(g *gallery, w, h float32) *mygo.Tester {
 	tt := mygo.NewTesterWith(g.view, w, h, mygo.TesterOptions{Now: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)})
 	tt.SetTitleBar(mygo.TitleBar{Left: 86, Height: workspace.HeaderHeight})
 	return tt
 }
 
 func visitStory(tt *mygo.Tester, g *gallery, id string) error {
-	if g.current() == id {
+	if g.currentPeek() == id {
 		return nil
 	}
 	tt.Key(mygo.Cmd, mygo.KeyK)
-	if !g.searchOpen {
-		return fmt.Errorf("command palette did not open on %s", g.current())
+	if !g.isSearchOpen() {
+		return fmt.Errorf("command palette did not open on %s", g.currentPeek())
 	}
 	tt.Type(id)
 	tt.Key(0, mygo.KeyEnter)
-	if g.current() != id || g.searchOpen {
-		return fmt.Errorf("command palette selected %q for %q", g.current(), id)
+	if g.currentPeek() != id || g.isSearchOpen() {
+		return fmt.Errorf("command palette selected %q for %q", g.currentPeek(), id)
 	}
 	return nil
 }

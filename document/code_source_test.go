@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -15,22 +16,23 @@ func TestCodeSourceWrappedGutterAndNativeInput(t *testing.T) {
 	source := long + "\nβeta\n\nlast\n"
 	code := &Code{Language: "python", Source: source}
 	g := (&token.Geometry{}).ResolvedCodeBlock()
-	var focused bool
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Scroll(c).Fill().Children(func() {
-			v := blockView{renderer: newRenderer(c)}
-			colors := v.t.Colors.ResolvedCodeBlock()
+	var body mygo.Element
+	tt := mygo.NewTester(func() {
+		mygo.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			v := blockView{renderer: newRenderer()}
+			colors := v.theme().Colors.ResolvedCodeBlock()
 			colors.LineNumber = token.RGB(240, 0, 0)
-			body := code.sourceView(v, g, colors, false).Label("source body")
-			focused = body.FocusWithin()
+			body, _ = code.sourceView(v, func() token.CodeBlockGeometry { return g }, func() token.CodeBlockColors { return colors }, nil)
+			body.Label("source body")
 		})
 	}, 230, 640)
-	body, field := bounds(t, tt, "source body"), bounds(t, tt, "代码内容")
-	if field.H != 5*g.LineHeight || field.X != body.X+g.NumberWidth+g.ColumnGap || field.Y != body.Y+g.BodyTop ||
-		body.H != field.H+g.BodyTop+g.BodyBottom || field.X+field.W != body.X+body.W-g.BodyEnd {
-		t.Fatalf("five-line geometry = body %+v, field %+v", body, field)
+	bodyRect, field := bounds(t, tt, "source body"), bounds(t, tt, "代码内容")
+	if field.H != 5*g.LineHeight || field.X != bodyRect.X+g.NumberWidth+g.ColumnGap || field.Y != bodyRect.Y+g.BodyTop ||
+		bodyRect.H != field.H+g.BodyTop+g.BodyBottom || field.X+field.W != bodyRect.X+bodyRect.W-g.BodyEnd {
+		t.Fatalf("five-line geometry = body %+v, field %+v", bodyRect, field)
 	}
 	code.Wrap = true
+	code.revision().Set(code.revision().Peek() + 1)
 	tt.Frame()
 	field = bounds(t, tt, "代码内容")
 	rows := int(field.H / g.LineHeight)
@@ -42,7 +44,7 @@ func TestCodeSourceWrappedGutterAndNativeInput(t *testing.T) {
 	for row := range rows {
 		red := false
 		for y := int(field.Y + float32(row)*g.LineHeight); y < int(field.Y+float32(row+1)*g.LineHeight); y++ {
-			for x := int(body.X); x < int(body.X+g.NumberWidth-g.NumberInset); x++ {
+			for x := int(bodyRect.X); x < int(bodyRect.X+g.NumberWidth-g.NumberInset); x++ {
 				pixel := img.RGBAAt(x, y)
 				red = red || int(pixel.R)-int(pixel.G) > 100
 			}
@@ -51,14 +53,14 @@ func TestCodeSourceWrappedGutterAndNativeInput(t *testing.T) {
 			t.Fatalf("visual row %d of %d has line number %t, want %t", row, rows, red, want)
 		}
 	}
-	gutter := mygo.Rect{X: body.X, Y: field.Y, W: g.NumberWidth, H: field.H}
+	gutter := mygo.Rect{X: bodyRect.X, Y: field.Y, W: g.NumberWidth, H: field.H}
 	before := region(img, gutter)
 	lastLine := mygo.Rect{X: field.X, Y: field.Y + field.H - 2*g.LineHeight, W: field.W, H: g.LineHeight}
 	beforeLast := region(img, lastLine)
 	// Click the start of the empty third line, below the wrapped first line.
-	tt.ClickAt(field.X+.25, field.Y+field.H-2.5*g.LineHeight)
-	if active, disabledIME := tt.TextInputActive(); !active || disabledIME || !focused {
-		t.Fatalf("first click focus = %t, text input = %t, IME disabled = %t", focused, active, disabledIME)
+	tt.ClickAt(pt(field.X+.25, field.Y+field.H-2.5*g.LineHeight))
+	if active, disabledIME := tt.TextInputActive(); !active || disabledIME || !body.FocusWithin() {
+		t.Fatalf("first click focus = %t, text input = %t, IME disabled = %t", body.FocusWithin(), active, disabledIME)
 	}
 	if got := bounds(t, tt, "代码内容"); got != field {
 		t.Fatalf("focus changed source geometry from %+v to %+v", field, got)
@@ -92,16 +94,15 @@ func TestCodeSourceItalicPreviewAndScrollOrigin(t *testing.T) {
 	code := &Code{Language: "python", Source: comment + "\n" + strings.Repeat("tail", 40)}
 	var prefixWidth float32
 	g := (&token.Geometry{}).ResolvedCodeBlock()
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).FillWidth().Children(func() {
-			v := blockView{renderer: newRenderer(c)}
-			colors := v.t.Colors.ResolvedCodeBlock()
-			code.sourceView(v, g, colors, false)
+	tt := mygo.NewTester(func() {
+		mygo.Column().Style(s.Width(s.Fill)).Children(func() {
+			v := blockView{renderer: newRenderer()}
+			colors := v.theme().Colors.ResolvedCodeBlock()
+			code.sourceView(v, func() token.CodeBlockGeometry { return g }, func() token.CodeBlockColors { return colors }, nil)
 			ink := theme.Color(colors.Text)
-			runs := highlightCode(v.t, "python", []string{comment}, ink)[0]
-			prefixWidth, _ = c.MeasureText(0, mygo.Span{Text: "# source", Font: "monospace", Size: g.FontSize, Italic: true})
-			mygo.RichText(c, runs...).Label("reference comment").Font("monospace").FontSize(g.FontSize).
-				FontWeight(400).FixedLineHeight(g.LineHeight).TextColor(ink)
+			runs := highlightCode(v.theme(), "python", []string{comment}, ink)[0]
+			prefixWidth = mygo.ShapeText("# source", s.Of(s.Font("monospace"), s.FontSize(g.FontSize), s.Italic(true)), 0).Width
+			mygo.Spans(runs).Label("reference comment").Style(s.Font("monospace"), s.FontSize(g.FontSize), s.FontWeight(400), s.FixedLineHeight(g.LineHeight), s.TextColor(ink))
 		})
 	}, 230, 320)
 	field := bounds(t, tt, "代码内容")
@@ -112,15 +113,17 @@ func TestCodeSourceItalicPreviewAndScrollOrigin(t *testing.T) {
 	if !bytes.Equal(region(tt.Image(), line), commentInk) {
 		t.Fatal("idle source did not paint the original italic syntax span at the input origin")
 	}
-	tt.Scroll(field.X+20, field.Y+g.LineHeight, 180, 0)
+	tt.Scroll(pt(field.X+20, field.Y+g.LineHeight), 180, 0)
+	tt.Frame()
 	if bytes.Equal(region(tt.Image(), line), commentInk) {
 		t.Fatal("idle source did not scroll with its input")
 	}
-	tt.Scroll(field.X+20, field.Y+g.LineHeight, -180, 0)
+	tt.Scroll(pt(field.X+20, field.Y+g.LineHeight), -180, 0)
+	tt.Frame()
 	if !bytes.Equal(region(tt.Image(), line), commentInk) {
 		t.Fatal("idle source did not return to the beginning of the line")
 	}
-	tt.ClickAt(field.X+prefixWidth, field.Y+g.LineHeight/2)
+	tt.ClickAt(pt(field.X+prefixWidth, field.Y+g.LineHeight/2))
 	tt.Type("x")
 	if !strings.HasPrefix(code.Source, "# sourcex comment\n") {
 		t.Fatalf("first click in overflowing source inserted at the wrong offset: %q", code.Source)
@@ -131,15 +134,14 @@ func TestCodeSourceFocusAcrossMounts(t *testing.T) {
 	code := &Code{HideLineNumbers: true, Source: strings.Repeat("行\n", 25)}
 	g := (&token.Geometry{}).ResolvedCodeBlock()
 	g.FontSize, g.LineHeight = 14, 22
-	var focusStart, focused [2]bool
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Row(c).FillWidth().Children(func() {
-			for i := range focused {
-				mygo.Column(c).Key(i).Width(180).Children(func() {
-					v := blockView{renderer: newRenderer(c)}
-					body := code.sourceView(v, g, v.t.Colors.ResolvedCodeBlock(), focusStart[i])
-					focusStart[i] = false
-					focused[i] = body.FocusWithin()
+	focusStart := [2]*mygo.Signal[bool]{mygo.NewSignal(false), mygo.NewSignal(false)}
+	var bodies [2]mygo.Element
+	tt := mygo.NewTester(func() {
+		mygo.Row().Style(s.Width(s.Fill)).Children(func() {
+			for i := range bodies {
+				mygo.Column().Key(i).Style(s.Width(180)).Children(func() {
+					v := blockView{renderer: newRenderer()}
+					bodies[i], _ = code.sourceView(v, func() token.CodeBlockGeometry { return g }, func() token.CodeBlockColors { return v.theme().Colors.ResolvedCodeBlock() }, focusStart[i])
 				})
 			}
 		})
@@ -148,14 +150,16 @@ func TestCodeSourceFocusAcrossMounts(t *testing.T) {
 	if field.X != 16 || field.H != 26*g.LineHeight {
 		t.Fatalf("26-line source with hidden numbers = %+v", field)
 	}
-	focusStart[1] = true
+	focusStart[1].Set(true)
 	tt.Frame()
 	tt.Type("📝")
+	focused := [2]bool{bodies[0].FocusWithin(), bodies[1].FocusWithin()}
 	if focused != [2]bool{false, true} || !strings.HasPrefix(code.Source, "📝行\n") {
 		t.Fatalf("focus-at-start = %v, source = %q", focused, code.Source)
 	}
-	tt.ClickAt(field.X+.25, field.Y+.5*g.LineHeight)
+	tt.ClickAt(pt(field.X+.25, field.Y+.5*g.LineHeight))
 	tt.Key(0, mygo.KeyDelete)
+	focused = [2]bool{bodies[0].FocusWithin(), bodies[1].FocusWithin()}
 	if focused != [2]bool{true, false} || code.Source != strings.Repeat("行\n", 25) {
 		t.Fatalf("edit in other mount = %v, source = %q", focused, code.Source)
 	}

@@ -3,6 +3,7 @@ package document
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token/preset"
@@ -29,13 +30,13 @@ func TestNarrowCodeToolbar(t *testing.T) {
 			table.At(0, 0).Blocks = Blocks{block}
 			page := Page{Blocks: Blocks{New(table)}}
 			style := preset.WithFeishuCodeBlocks(preset.Light())
-			w := mygo.NewTester(func(c *mygo.Context) {
-				theme.Apply(c, style)
-				mygo.Scroll(c).Fill().Children(func() { page.View(c) })
+			w := mygo.NewTester(func() {
+				theme.Apply(style)
+				mygo.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { page.View() })
 			}, 740, 480)
 			box := bounds(t, w, "代码块 shader")
-			hover := func() { w.Move(box.X+3, box.Y+16) }
-			node := func(role mygo.Role, label string) mygo.AccessInfo {
+			hover := func() { w.MoveTo(pt(box.X+3, box.Y+16)) }
+			node := func(role mygo.AccessRole, label string) mygo.AccessInfo {
 				t.Helper()
 				n, ok := w.AccessByRole(role, label)
 				if !ok || n.Disabled || n.Offscreen || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
@@ -44,16 +45,16 @@ func TestNarrowCodeToolbar(t *testing.T) {
 				return n
 			}
 			// Move completely off the block before pressing an option in its popup.
-			choose := func(role mygo.Role, label string) {
+			choose := func(role mygo.AccessRole, label string) {
 				t.Helper()
 				r := node(role, label).Bounds
-				w.Move(box.X+box.W+8, r.Y+r.H/2)
+				w.MoveTo(pt(box.X+box.W+8, r.Y+r.H/2))
 				r = node(role, label).Bounds
 				x, y := r.X+r.W-5, r.Y+r.H/2
-				w.Move(x, y)
-				w.ClickAt(x, y)
+				w.MoveTo(pt(x, y))
+				w.ClickAt(pt(x, y))
 			}
-			w.Move(-1, -1)
+			w.MoveTo(pt(-1, -1))
 			atRest := node(mygo.RoleTextField, "代码块名称").Bounds
 			if _, ok := w.AccessByRole(mygo.RoleButton, "复制"); ok {
 				t.Fatal("toolbar visible at rest")
@@ -68,8 +69,8 @@ func TestNarrowCodeToolbar(t *testing.T) {
 			if tc.column == 100 && caption.W >= atRest.W {
 				t.Fatalf("100 pt column caption on hover %g, at rest %g", caption.W, atRest.W)
 			}
-			w.ClickAt(center(caption))
-			w.Move(-1, -1)
+			w.ClickAt(centerPt(caption))
+			w.MoveTo(pt(-1, -1))
 			w.Key(0, mygo.KeyTab)
 			if tc.overflow {
 				if !node(mygo.RoleMenuButton, "更多代码操作").Focused {
@@ -83,14 +84,14 @@ func TestNarrowCodeToolbar(t *testing.T) {
 				if !node(mygo.RoleButton, "代码语言").Focused {
 					t.Fatal("Tab from the caption did not reveal the language selector")
 				}
-				w.ClickAt(center(node(mygo.RoleButton, "自动换行").Bounds))
-				w.ClickAt(center(node(mygo.RoleButton, "代码语言").Bounds))
+				w.ClickAt(centerPt(node(mygo.RoleButton, "自动换行").Bounds))
+				w.ClickAt(centerPt(node(mygo.RoleButton, "代码语言").Bounds))
 			}
 			if !code.Wrap || !w.Focused("搜索语言") {
 				t.Fatalf("wrap=%v, language search focused=%v", code.Wrap, w.Focused("搜索语言"))
 			}
 			w.Type("glsl")
-			choose(mygo.RoleOption, language)
+			choose(mygo.RoleListItem, language)
 			if code.Language != language {
 				t.Fatalf("language search committed %q", code.Language)
 			}
@@ -98,7 +99,7 @@ func TestNarrowCodeToolbar(t *testing.T) {
 				w.Key(0, mygo.KeyEnter) // Reopen the menu and choose its first item.
 				w.Key(0, mygo.KeyEnter)
 				node(mygo.RoleDialog, "代码语言")
-				w.ClickAt(center(node(mygo.RoleMenuButton, "更多代码操作").Bounds))
+				w.ClickAt(centerPt(node(mygo.RoleMenuButton, "更多代码操作").Bounds))
 				_, dialog := w.AccessByRole(mygo.RoleDialog, "代码语言")
 				_, menu := w.AccessByRole(mygo.RoleMenuItem, "取消换行")
 				if dialog || menu {
@@ -110,11 +111,11 @@ func TestNarrowCodeToolbar(t *testing.T) {
 				t.Fatalf("selected %q left only %g pt for the caption", language, got)
 			}
 			node(mygo.RoleButton, "复制")
-			w.ClickAt(center(fold))
+			w.ClickAt(centerPt(fold))
 			if !block.Folded {
 				t.Fatal("fold did not activate")
 			}
-			w.Move(-1, -1)
+			w.MoveTo(pt(-1, -1))
 			if _, ok := w.AccessByRole(mygo.RoleButton, "复制"); ok {
 				t.Fatal("folded actions still visible away from the block")
 			}
@@ -125,8 +126,8 @@ func TestNarrowCodeToolbar(t *testing.T) {
 			if plain.Focusable || plain.Selectable || (!tc.stacked && caption.X+caption.W > plain.Bounds.X) || plain.Bounds.X+plain.Bounds.W > copy.X {
 				t.Fatalf("folded caption %+v, language %+v, copy %+v", caption, plain, copy)
 			}
-			w.ClickAt(center(copy))
-			w.ClickAt(center(caption))
+			w.ClickAt(centerPt(copy))
+			w.ClickAt(centerPt(caption))
 			w.Command("selectAll")
 			w.Type("renamed")
 			if w.Clipboard() != code.Source || code.Caption != "renamed" || !block.Folded {

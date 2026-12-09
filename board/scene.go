@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -35,7 +36,7 @@ type Shape struct {
 	Points            []mygo.Point `json:",omitempty"`
 	Text              string       `json:",omitempty"`
 	FontSize          float32      `json:",omitempty"`
-	Stroke, Fill      mygo.Color
+	Stroke, Fill      s.Color
 	Start, End        string `json:",omitempty"`
 	FrameID, ImageKey string `json:",omitempty"`
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -33,20 +34,33 @@ func TestCodeLanguageNames(t *testing.T) {
 
 func TestCodeLanguagePicker(t *testing.T) {
 	const custom = " My-DSL++ "
-	open, value, other := false, custom, ""
-	top := float32(12)
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Row(c).Fill().Padding(top, 12, 12).Gap(40).AlignItems(mygo.Start).Children(func() {
-			block := mygo.Column(c).Size(250, 32).Clip()
+	open := mygo.NewSignal(false)
+	other := mygo.NewSignal("")
+	top := mygo.NewSignal(float32(12))
+	value := custom
+	valueRev := mygo.NewSignal(0)
+	tt := mygo.NewTester(func() {
+		mygo.Row().Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Gap(40), s.Align(s.Start),
+			s.Dynamic(func() s.Attr { return s.Padding(top.Get(), 12, 12) }),
+		).Children(func() {
+			block := mygo.Column().Style(s.Width(250), s.Height(32), s.Overflow(s.Clip))
 			block.Children(func() {
-				trigger := mygo.ButtonBase(c).Height(22).Width(90).Label("语言按钮")
-				trigger.Children(func() { mygo.Text(c, codeLanguageName(value)) })
-				if trigger.Clicked() {
-					open = !open
-				}
-				codeLanguagePicker(c, block, trigger, &open, &value)
+				trigger := mygo.ButtonBase().Style(s.Height(22), s.Width(90)).Label("语言按钮")
+				trigger.Children(func() {
+					mygo.Text(func() string {
+						valueRev.Get()
+						return codeLanguageName(value)
+					})
+				})
+				trigger.OnClick(func() {
+					open.Set(!open.Peek())
+				})
+				codeLanguagePicker(block, trigger, open, &value, func() {
+					valueRev.Set(valueRev.Peek() + 1)
+				})
 			})
-			mygo.TextInputBase(c, &other).Size(150, 28).Label("另一面板")
+			mygo.TextInputBase(other).Style(s.Width(150), s.Height(28)).Label("另一面板")
 		})
 	}, 620, 420)
 
@@ -54,28 +68,28 @@ func TestCodeLanguagePicker(t *testing.T) {
 	tt.Key(0, mygo.KeyEnter)
 	panel := bounds(t, tt, "代码语言")
 	button := bounds(t, tt, "语言按钮")
-	if !open || !tt.Focused("搜索语言") || panel.X != button.X || panel.Y != button.Y+button.H+4 || panel.W != 240 || bounds(t, tt, "语言列表").H != 288 {
-		t.Fatalf("open=%v, search focus=%v, button=%+v, panel=%+v", open, tt.Focused("搜索语言"), button, panel)
+	if !open.Peek() || !tt.Focused("搜索语言") || panel.X != button.X || panel.Y != button.Y+button.H+4 || panel.W != 240 || bounds(t, tt, "语言列表").H != 288 {
+		t.Fatalf("open=%v, search focus=%v, button=%+v, panel=%+v", open.Peek(), tt.Focused("搜索语言"), button, panel)
 	}
-	tt.Move(590, 395)
+	tt.MoveTo(pt(590, 395))
 	tt.Key(0, mygo.KeyUp) // wrap from Plain Text to the raw custom name
-	choice, ok := tt.AccessByRole(mygo.RoleOption, custom)
+	choice, ok := tt.AccessByRole(mygo.RoleListItem, custom)
 	if !ok || !choice.Selected || !choice.Focused || choice.Bounds.H != 32 {
 		t.Fatalf("custom option after wrapping and scrolling = %+v", choice)
 	}
 	tt.Key(0, mygo.KeyEnter)
-	if open || value != custom || !tt.Focused("语言按钮") {
-		t.Fatalf("choosing the custom value left open=%v, value=%q", open, value)
+	if open.Peek() || value != custom || !tt.Focused("语言按钮") {
+		t.Fatalf("choosing the custom value left open=%v, value=%q", open.Peek(), value)
 	}
 
 	click(t, tt, "语言按钮")
 	tt.Type("zz-no-language")
 	tt.Key(0, mygo.KeyEnter)
-	if !open || value != custom || !tt.HasText("无匹配结果") {
-		t.Fatalf("empty search submitted open=%v, value=%q", open, value)
+	if !open.Peek() || value != custom || !tt.HasText("无匹配结果") {
+		t.Fatalf("empty search submitted open=%v, value=%q", open.Peek(), value)
 	}
 	tt.Key(0, mygo.KeyEscape)
-	if open || !tt.Focused("语言按钮") {
+	if open.Peek() || !tt.Focused("语言按钮") {
 		t.Fatal("Escape did not dismiss to the trigger")
 	}
 	click(t, tt, "语言按钮")
@@ -83,29 +97,30 @@ func TestCodeLanguagePicker(t *testing.T) {
 	tt.Key(0, mygo.KeyDown)
 	tt.Key(0, mygo.KeyUp)
 	tt.Key(0, mygo.KeyEnter)
-	if open || value != "JavaScript" {
-		t.Fatalf("JS alias selected %q, open=%v", value, open)
+	if open.Peek() || value != "JavaScript" {
+		t.Fatalf("JS alias selected %q, open=%v", value, open.Peek())
 	}
 	click(t, tt, "语言按钮")
 	tt.Type("C++")
 	click(t, tt, "C++")
-	if open || value != "C++" {
-		t.Fatalf("pointer chose %q, open=%v", value, open)
+	if open.Peek() || value != "C++" {
+		t.Fatalf("pointer chose %q, open=%v", value, open.Peek())
 	}
 	click(t, tt, "语言按钮")
 	click(t, tt, "另一面板")
-	if open || !tt.Focused("另一面板") {
+	if open.Peek() || !tt.Focused("另一面板") {
 		t.Fatal("outside click did not dismiss and focus its own input")
 	}
-	open = true // a controlled update while the other pane owns the keyboard
+	open.Set(true) // a controlled update while the other pane owns the keyboard
 	tt.Frame()
 	tt.Type("elsewhere")
 	tt.Key(0, mygo.KeyEnter)
-	if other != "elsewhere" || value != "C++" || !tt.Focused("另一面板") {
-		t.Fatalf("inactive picker took input from the other pane, text=%q, language=%q", other, value)
+	if other.Peek() != "elsewhere" || value != "C++" || !tt.Focused("另一面板") {
+		t.Fatalf("inactive picker took input from the other pane, text=%q, language=%q", other.Peek(), value)
 	}
 
-	open, top = false, 376
+	open.Set(false)
+	top.Set(376)
 	tt.Frame()
 	click(t, tt, "语言按钮")
 	panel, button = bounds(t, tt, "代码语言"), bounds(t, tt, "语言按钮")
@@ -113,13 +128,13 @@ func TestCodeLanguagePicker(t *testing.T) {
 		t.Fatalf("near the bottom the panel must flip above the trigger, panel=%+v, trigger=%+v", panel, button)
 	}
 	list := bounds(t, tt, "语言列表")
-	tt.Scroll(list.X+40, list.Y+40, 0, 128)
-	first, ok := tt.AccessByRole(mygo.RoleOption, "Plain Text")
+	tt.Scroll(pt(list.X+40, list.Y+40), 0, 128)
+	first, ok := tt.AccessByRole(mygo.RoleListItem, "Plain Text")
 	if !ok || !first.Offscreen || !tt.Focused("搜索语言") {
 		t.Fatal("wheel did not scroll the list independently of the search field")
 	}
 	tt.Key(0, mygo.KeyTab)
-	if open || !tt.Focused("另一面板") {
+	if open.Peek() || !tt.Focused("另一面板") {
 		t.Fatal("Tab did not leave the language picker for the next pane")
 	}
 }

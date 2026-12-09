@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -16,7 +17,9 @@ func week() *Table {
 	}}
 }
 func openTable(table *Table, props Props) *mygo.Tester {
-	tt := mygo.NewTester(func(c *mygo.Context) { mygo.Column(c).Fill().Children(func() { Block(c, table, props) }) }, 1140, 620)
+	tt := mygo.NewTester(func() {
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { Block(table, props) })
+	}, 1140, 620)
 	tt.Frame()
 	return tt
 }
@@ -46,7 +49,7 @@ func containingCell(t *testing.T, tt *mygo.Tester, label string) mygo.AccessInfo
 func clickCell(t *testing.T, tt *mygo.Tester, label string) {
 	t.Helper()
 	b := containingCell(t, tt, label).Bounds
-	tt.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+	tt.ClickAt(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 	tt.Frame()
 }
 func TestGridEditSelectionAndDetails(t *testing.T) {
@@ -251,10 +254,107 @@ func TestQuietCellEditingInteractionAndFrame(t *testing.T) {
 	if !ok {
 		t.Fatal("missing rating star")
 	}
-	tt.ClickAt(star.Bounds.X+star.Bounds.W+40, star.Bounds.Y+star.Bounds.H/2)
+	tt.ClickAt(mygo.Point{X: star.Bounds.X + star.Bounds.W + 40, Y: star.Bounds.Y + star.Bounds.H/2})
 	tt.Frame()
 	press(tt, mygo.KeyF2)
 	if _, ok := tt.AccessByRole(mygo.RoleTextField, "编辑评分"); ok {
 		t.Fatal("Rating cell should not open text input on F2")
+	}
+}
+
+func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
+	table := week()
+	tt := openTable(table, Props{Standalone: true})
+
+	// 2x2 selection paints tinted fill and continuous 2pt outer blue border without an inner blue divider.
+	clickCell(t, tt, "人月神话")
+	tt.Key(mygo.Shift, mygo.KeyRight)
+	tt.Key(mygo.Shift, mygo.KeyDown)
+	tt.Frame()
+	r0c1 := containingCell(t, tt, "人月神话").Bounds
+	r1c2 := containingCell(t, tt, "2026-11-24").Bounds
+	img := tt.Image()
+	fillPx := img.RGBAAt(int(r0c1.X+r0c1.W-8), int(r0c1.Y+r0c1.H/2))
+	if int(fillPx.B)-int(fillPx.R) <= 10 {
+		t.Fatalf("expected blue tint inside multi-selected cell, got %v", fillPx)
+	}
+	topBorder := img.RGBAAt(int(r0c1.X+r0c1.W/2), int(r0c1.Y+1))
+	rightBorder := img.RGBAAt(int(r1c2.X+r1c2.W-1), int(r1c2.Y+r1c2.H/2))
+	if int(topBorder.B)-int(topBorder.R) <= 60 || int(rightBorder.B)-int(rightBorder.R) <= 60 {
+		t.Fatalf("expected 2pt blue perimeter border, got top=%v right=%v", topBorder, rightBorder)
+	}
+	innerEdge := img.RGBAAt(int(r0c1.X+r0c1.W-1), int(r0c1.Y+r0c1.H/2))
+	if int(innerEdge.B)-int(innerEdge.R) > 60 {
+		t.Fatalf("unexpected strong blue border on shared interior edge: %v", innerEdge)
+	}
+
+	// Pressing inside a multi-cell selection collapses rows and columns immediately on press (before release).
+	r1c1 := containingCell(t, tt, "深度工作").Bounds
+	p := mygo.Point{X: r1c1.X + r1c1.W/2, Y: r1c1.Y + r1c1.H/2}
+	tt.Press(p, 0)
+	tt.Frame()
+	if containingCell(t, tt, "人月神话").Selected || containingCell(t, tt, "2026-11-24").Selected || !containingCell(t, tt, "深度工作").Selected {
+		t.Fatalf("multi-cell selection did not collapse on press")
+	}
+	tt.Release(p)
+	tt.Frame()
+
+	// Cmd+C copies multi-cell selection as TSV; right-click "清空单元格" clears all selected cells.
+	clickCell(t, tt, "人月神话")
+	tt.Key(mygo.Shift, mygo.KeyRight)
+	tt.Key(mygo.Shift, mygo.KeyDown)
+	tt.Frame()
+	tt.Key(mygo.Cmd, mygo.KeyC)
+	tt.Frame()
+	wantTSV := "人月神话\t2026-11-23\n深度工作\t2026-11-24"
+	if got := tt.Clipboard(); got != wantTSV {
+		t.Fatalf("Cmd+C TSV = %q, want %q", got, wantTSV)
+	}
+	tt.RightClickAt(mygo.Point{X: r0c1.X + r0c1.W/2, Y: r0c1.Y + r0c1.H/2})
+	tt.Frame()
+	if err := tt.ChooseMenuItem("清空单元格"); err != nil {
+		t.Fatalf("choose 清空单元格: %v", err)
+	}
+	tt.Frame()
+	if table.Cell("a", "书名") != nil || table.Cell("a", "日期") != nil || table.Cell("b", "书名") != nil || table.Cell("b", "日期") != nil {
+		t.Fatalf("multi-cell clear missed cells: a=%+v b=%+v", table.Records[0].Values, table.Records[1].Values)
+	}
+	if table.Cell("a", "分钟") != 40 || table.Cell("c", "书名") != "沉思录" {
+		t.Fatalf("multi-cell clear touched unselected cells: a=%+v c=%+v", table.Records[0].Values, table.Records[2].Values)
+	}
+
+	// Cmd+A excludes add-row and trailing "+" column, and Escape clears gutter checkbox selection.
+	fresh := week()
+	ftt := openTable(fresh, Props{Standalone: true})
+	clickCell(t, ftt, "人月神话")
+	ftt.Key(mygo.Cmd, mygo.KeyA)
+	ftt.Frame()
+	if !ftt.HasText("已选 3 条记录") {
+		t.Fatalf("Cmd+A footer = %v, want 已选 3 条记录", ftt.Texts())
+	}
+	statusCell := containingCell(t, ftt, "专注").Bounds
+	addColPx := ftt.Image().RGBAAt(int(statusCell.X+statusCell.W+12), int(statusCell.Y+statusCell.H/2))
+	if int(addColPx.B)-int(addColPx.R) > 10 {
+		t.Fatalf("trailing add-field column should not be highlighted on Cmd+A, got %v", addColPx)
+	}
+	press(ftt, mygo.KeyEscape)
+	click(t, ftt, "选择记录 人月神话")
+	if !ftt.HasText("已选 1 条记录") {
+		t.Fatalf("gutter checkbox did not select row: %v", ftt.Texts())
+	}
+	press(ftt, mygo.KeyEscape)
+	if ftt.HasText("已选 1 条记录") {
+		t.Fatalf("Escape while gutter checkbox focused did not clear selection: %v", ftt.Texts())
+	}
+
+	// Grouped view Cmd+A excludes group headers and add-row.
+	grouped := week()
+	grouped.Views = []View{{Name: "分组", Group: "状态"}}
+	gtt := openTable(grouped, Props{Standalone: true})
+	clickCell(t, gtt, "人月神话")
+	gtt.Key(mygo.Cmd, mygo.KeyA)
+	gtt.Frame()
+	if !gtt.HasText("已选 3 条记录") {
+		t.Fatalf("grouped Cmd+A footer = %v, want 已选 3 条记录", gtt.Texts())
 	}
 }

@@ -201,7 +201,7 @@ func (r sidebarRow) faceBox() mygo.Rect {
 }
 
 func (r sidebarRow) contains(p mygo.Point) bool {
-	return r.faceBox().Contains(p.X, p.Y) && (!r.clipped || p.Y >= r.lo && p.Y < r.hi)
+	return r.faceBox().Contains(p) && (!r.clipped || p.Y >= r.lo && p.Y < r.hi)
 }
 
 func subtreeEnd(rows []sidebarRow, i int) int {

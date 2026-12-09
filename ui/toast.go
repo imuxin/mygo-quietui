@@ -2,9 +2,13 @@ package ui
 
 import (
 	"math"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
+	"weak"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -103,32 +107,108 @@ func (l *liveToast) close(now time.Time, fade time.Duration) {
 	l.remaining, l.since, l.closing = max(0, remaining), now, true
 }
 
-type toastStackKey struct{}
-
 type toastStack struct {
-	live []*liveToast // newest first, including cards waiting behind the visible three
-	next ToastID
-	over bool
-	area mygo.Handle
+	live    []*liveToast // newest first, including cards waiting behind the visible three
+	next    ToastID
+	over    bool
+	mounted bool
+	rev     *mygo.Signal[uint64]
+	tick    *mygo.Signal[uint64]
+	shown   *mygo.Signal[[]*liveToast]
+	overSig *mygo.Signal[bool]
+	loop    *mygo.FrameLoop
+	cancels []func()
 }
+
+var (
+	toastStacksMu sync.Mutex
+	toastStacks   = make(map[weak.Pointer[mygo.Context]]*toastStack)
+)
 
 func windowToasts(c *mygo.Context) *toastStack {
-	return mygo.Local(c.Root(), toastStackKey{}, func() toastStack { return toastStack{} })
+	key := weak.Make(c)
+	toastStacksMu.Lock()
+	defer toastStacksMu.Unlock()
+	st := toastStacks[key]
+	if st == nil {
+		st = &toastStack{
+			rev:     mygo.NewSignal[uint64](0),
+			tick:    mygo.NewSignal[uint64](0),
+			shown:   mygo.NewSignalFunc([]*liveToast(nil), nil),
+			overSig: mygo.NewSignal(false),
+		}
+		toastStacks[key] = st
+		runtime.AddCleanup(c, func(k weak.Pointer[mygo.Context]) {
+			toastStacksMu.Lock()
+			delete(toastStacks, k)
+			toastStacksMu.Unlock()
+		}, key)
+	}
+	return st
 }
 
-func (s *toastStack) expire(now time.Time) {
-	s.live = slices.DeleteFunc(s.live, func(l *liveToast) bool { return l.left(now) == 0 })
-	if len(s.live) == 0 {
-		s.over = false
+func (st *toastStack) clearTimers() {
+	for _, cancel := range st.cancels {
+		cancel()
+	}
+	st.cancels = st.cancels[:0]
+}
+
+func (st *toastStack) expire(now time.Time) bool {
+	before := len(st.live)
+	st.live = slices.DeleteFunc(st.live, func(l *liveToast) bool { return l.left(now) == 0 })
+	if len(st.live) == 0 {
+		st.over = false
+		st.overSig.Set(false)
+	}
+	return len(st.live) != before
+}
+
+func (st *toastStack) publish(c *mygo.Context, now time.Time) {
+	st.expire(now)
+	n := min(toastShown, len(st.live))
+	vis := make([]*liveToast, n)
+	copy(vis, st.live[:n])
+	st.shown.Set(vis)
+	st.rev.Set(st.rev.Peek() + 1)
+	st.schedule(c, now)
+}
+
+func (st *toastStack) schedule(c *mygo.Context, now time.Time) {
+	st.clearTimers()
+	fade := theme.Current().Motion.ToastFade
+	needFrames := false
+	for i, l := range st.live {
+		left := l.left(now)
+		if left < 0 || l.since.IsZero() {
+			continue
+		}
+		wait := left
+		if i < toastShown {
+			if left > fade {
+				wait -= fade
+			} else {
+				needFrames = true
+			}
+		}
+		if wait > 0 {
+			st.cancels = append(st.cancels, c.After(wait, func() {
+				st.publish(c, c.Now())
+			}))
+		}
+	}
+	if needFrames && st.loop != nil {
+		st.loop.Start()
 	}
 }
 
-func (s *toastStack) hover(now time.Time, over bool) {
-	if over == s.over {
+func (st *toastStack) setHover(c *mygo.Context, now time.Time, over bool) {
+	if over == st.over {
 		return
 	}
-	s.over = over
-	for _, l := range s.live {
+	st.over = over
+	st.overSig.Set(over)
+	for _, l := range st.live {
 		if l.closing {
 			continue
 		}
@@ -138,56 +218,60 @@ func (s *toastStack) hover(now time.Time, over bool) {
 			l.since = now
 		}
 	}
+	st.publish(c, now)
 }
 
 // ShowToast puts title in front of the current window's stack. The same tone,
 // title, description and action label renew the existing toast and its ID.
 // Build Toaster once near the end of the window view to display notifications.
-func ShowToast(c *mygo.Context, title string, props ...ToastProps) ToastID {
-	if !c.Valid() || title == "" {
+func ShowToast(title string, props ...ToastProps) ToastID {
+	if title == "" {
 		return 0
 	}
-	s, p, now := windowToasts(c), controlOption(props), c.Now()
-	s.expire(now)
+	c := mygo.Current()
+	st, p, now := windowToasts(c), controlOption(props), c.Now()
+	st.expire(now)
 	l := &liveToast{title: title, props: p, remaining: p.lifetime()}
-	if !s.over {
+	if !st.over {
 		l.since = now
 	}
-	for i, old := range s.live {
+	for i, old := range st.live {
 		q := old.props
 		if !old.closing && old.title == title && q.Tone == p.Tone && q.Description == p.Description && q.Action == p.Action {
 			l.id = old.id
-			s.live = slices.Delete(s.live, i, i+1)
+			st.live = slices.Delete(st.live, i, i+1)
 			break
 		}
 	}
 	if l.id == 0 {
-		s.next++
-		l.id = s.next
+		st.next++
+		l.id = st.next
 	}
-	s.live = slices.Insert(s.live, 0, l)
-	if len(s.live) > toastKept {
-		s.live = slices.Delete(s.live, toastKept, len(s.live))
+	st.live = slices.Insert(st.live, 0, l)
+	if len(st.live) > toastKept {
+		st.live = slices.Delete(st.live, toastKept, len(st.live))
 	}
 	c.Announce(title)
 	if p.Description != "" {
 		c.Announce(p.Description)
 	}
-	c.AnimationFrame()
+	st.publish(c, now)
 	return l.id
 }
 
 // DismissToast fades out id even while the stack is hovered. It returns true
 // on the first dismissal of a live toast. IDs belong to the window that issued them.
-func DismissToast(c *mygo.Context, id ToastID) bool {
-	if !c.Valid() || id == 0 {
+func DismissToast(id ToastID) bool {
+	if id == 0 {
 		return false
 	}
+	c := mygo.Current()
+	st := windowToasts(c)
 	now := c.Now()
-	for _, l := range windowToasts(c).live {
+	for _, l := range st.live {
 		if l.id == id && !l.closing && l.left(now) != 0 {
-			l.close(now, theme.Current(c).Motion.ToastFade)
-			c.AnimationFrame()
+			l.close(now, theme.Current().Motion.ToastFade)
+			st.publish(c, now)
 			return true
 		}
 	}
@@ -198,85 +282,138 @@ func DismissToast(c *mygo.Context, id ToastID) bool {
 // window. Hovering anywhere on the stack, including a gap between cards,
 // expands it and pauses every live clock. Escape dismisses the newest toast
 // while focus is in the stack. The native overlay restores focus when it leaves.
-func Toaster(c *mygo.Context) mygo.Element {
-	if !c.Valid() {
-		return mygo.Element{}
+func Toaster() {
+	c := mygo.Current()
+	curTheme := theme.Bound()
+	st := windowToasts(c)
+	if st.mounted {
+		return
 	}
-	s, now := windowToasts(c), c.Now()
-	if built := c.Resolve(s.area); built.Valid() {
-		return built
-	}
-	s.expire(now)
-	if len(s.live) == 0 {
-		return mygo.Element{}
-	}
-	t := theme.Current(c)
-	var area mygo.Element
-	mygo.Overlay(c, func() {
-		vw, _ := c.Size()
-		width := min(356, max(0, vw-16))
-		area = mygo.Column(c.Key(toastStackKey{})).Absolute().Left((vw - width) / 2).Top(32).Width(width).
-			ZIndex(20).Focusable().FocusRing(false).Role(mygo.RoleGroup).Label("通知").Bind(&s.area)
-		s.hover(now, area.Hovered())
-		if area.Shortcut(0, mygo.KeyEscape) {
-			for _, l := range s.live {
-				if !l.closing {
-					l.close(now, t.Motion.ToastFade)
-					break
-				}
-			}
-		}
-		var shown [toastShown]*liveToast
-		n := copy(shown[:], s.live)
-		peek := float32(toastPeek * (n - 1))
-		if s.over {
-			area.Gap(14)
+	st.mounted = true
+	mygo.OnCleanup(func() {
+		st.mounted = false
+		st.clearTimers()
+		st.loop = nil
+	})
+
+	st.loop = mygo.OnFrame(func(f mygo.Frame) bool {
+		if st.expire(f.Now) {
+			st.publish(c, f.Now)
 		} else {
-			area.Padding(0, 0, peek, 0)
+			st.tick.Set(st.tick.Peek() + 1)
 		}
-		area.Children(func() {
-			for i, l := range shown[:n] {
-				card := mygo.Row(c.Key(l.id)).ZIndex(toastShown - i)
-				theme.Surface(card, theme.Color(t.Colors.Popover), t.Geo.ToastRadius)
-				theme.ApplyShadow(card, t.Shadows.Toast)
-				// Retarget from the current position and velocity if the pointer
-				// changes direction halfway through expansion or a toast is renewed.
-				card.Transition(mygo.ElementTransition{Position: true, Size: true, Animation: &mygo.Snappy})
-				left := l.left(now)
-				if fade := t.Motion.ToastFade; fade > 0 && left >= 0 && left < fade {
-					card.Opacity(l.fadeOpacity(left, fade))
-				}
-				if i > 0 && !s.over {
-					dy, dx := float32(toastPeek*i), float32(toastInset*i)
-					card.Absolute().Top(dy).Bottom(peek - dy).Left(dx).Right(dx).IgnoreInput(true).AccessHidden(true)
-					continue
-				}
-				l.card(c, card, t)
+		fade := mygo.Untrack(curTheme).Motion.ToastFade
+		for i, l := range st.live {
+			if i >= toastShown {
+				break
 			}
+			left := l.left(f.Now)
+			if left >= 0 && !l.since.IsZero() && left <= fade {
+				return true
+			}
+		}
+		return false
+	})
+
+	winSize := c.Size()
+	mygo.Show(func() bool { return len(st.shown.Get()) > 0 }, func() {
+		mygo.Overlay(func() {
+			area := mygo.Column().Style(
+				s.Position(s.Absolute),
+				s.Top(32),
+				s.ZIndex(20),
+				s.Dynamic(func() s.Attr {
+					vw := winSize.Get().Width
+					width := min(356, max(0, vw-16))
+					n := len(st.shown.Get())
+					peek := float32(toastPeek * max(0, n-1))
+					attrs := []s.Attr{s.Left((vw - width) / 2), s.Width(width)}
+					if st.overSig.Get() {
+						attrs = append(attrs, s.Gap(14), s.Padding(0))
+					} else {
+						attrs = append(attrs, s.Gap(0), s.Padding(0, 0, peek, 0))
+					}
+					return s.Of(attrs...)
+				}),
+			).Focusable().FocusRing(false).Role(mygo.RoleGroup).Label("通知")
+
+			area.OnHover(func(on bool) {
+				st.setHover(c, c.Now(), on)
+			})
+			area.OnKey(func(k mygo.KeyEvent) bool {
+				if k.Mods != 0 || k.Key != mygo.KeyEscape {
+					return false
+				}
+				now := c.Now()
+				for _, l := range st.live {
+					if !l.closing {
+						l.close(now, mygo.Untrack(curTheme).Motion.ToastFade)
+						st.publish(c, now)
+						return true
+					}
+				}
+				return false
+			})
+
+			area.Children(func() {
+				mygo.For(st.shown, func(l *liveToast) ToastID { return l.id }, func(l *liveToast) {
+					indexOf := func() int {
+						list := st.shown.Get()
+						for i, item := range list {
+							if item.id == l.id {
+								return i
+							}
+						}
+						return 0
+					}
+					card := mygo.Row().Style(
+						mygo.Animate(&mygo.Transition{Position: true, Size: true, Animation: mygo.Snappy}),
+						s.Dynamic(func() s.Attr {
+							_ = st.rev.Get()
+							_ = st.tick.Get()
+							t := curTheme()
+							list := st.shown.Get()
+							idx := indexOf()
+							over := st.overSig.Get()
+							peek := float32(toastPeek * max(0, len(list)-1))
+							attrs := []s.Attr{
+								s.ZIndex(toastShown - idx),
+								theme.ShadowAttr(t.Shadows.Toast),
+							}
+							left := l.left(c.Now())
+							if fade := t.Motion.ToastFade; fade > 0 && left >= 0 && left < fade {
+								attrs = append(attrs, s.Opacity(l.fadeOpacity(left, fade)))
+							} else {
+								attrs = append(attrs, s.Opacity(1))
+							}
+							if idx > 0 && !over {
+								dy, dx := float32(toastPeek*idx), float32(toastInset*idx)
+								attrs = append(attrs,
+									s.Position(s.Absolute),
+									s.Top(dy), s.Bottom(peek-dy), s.Left(dx), s.Right(dx),
+								)
+							} else {
+								attrs = append(attrs, s.Position(s.Relative))
+							}
+							return s.Of(attrs...)
+						}),
+					)
+					theme.SurfaceFunc(card,
+						func() s.Color { return theme.Color(curTheme().Colors.Popover) },
+						func() float32 { return curTheme().Geo.ToastRadius },
+					)
+					collapsedBack := func() bool { return indexOf() > 0 && !st.overSig.Get() }
+					card.IgnoreInput(collapsedBack).AccessHidden(collapsedBack)
+					mygo.Show(func() bool { return !collapsedBack() }, func() {
+						l.card(card, st, curTheme)
+					})
+				})
+			})
 		})
 	})
-	// Hidden toasts keep their own deadline. Only a visible fading card needs
-	// successive frames. Closing cards keep running when the pointer comes back.
-	for i, l := range s.live {
-		left := l.left(now)
-		if left < 0 || l.since.IsZero() {
-			continue
-		}
-		wait := left
-		if i < toastShown {
-			if left > t.Motion.ToastFade {
-				wait -= t.Motion.ToastFade
-			} else {
-				c.AnimationFrame()
-			}
-		}
-		c.After(wait)
-	}
-	return area
 }
 
-func (l *liveToast) card(c *mygo.Context, card mygo.Element, t *token.Theme) {
-	ink := theme.Color(t.Colors.Foreground)
+func (l *liveToast) card(card mygo.Element, st *toastStack, curTheme func() *token.Theme) {
 	mark := icon.Name("info")
 	switch l.props.Tone {
 	case ToastSuccess:
@@ -284,35 +421,61 @@ func (l *liveToast) card(c *mygo.Context, card mygo.Element, t *token.Theme) {
 	case ToastError:
 		mark = "octagon-x"
 	}
-	card.FillWidth().Shrink(0).AlignItems(mygo.Center).Gap(6).Padding(16).TextColor(ink).
-		Role(mygo.RoleStatus).Label(l.title).Description(l.props.Description)
+	inkFn := func() s.Color { return theme.Color(curTheme().Colors.Foreground) }
+	card.Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(6), s.Padding(16),
+		s.TextColor(inkFn),
+	).Role(mygo.RoleStatus).Label(l.title).Description(l.props.Description)
+
+	isClosing := func() bool {
+		_ = st.rev.Get()
+		return l.closing
+	}
+
 	card.Children(func() {
-		icon.Glyph(c, mark, 16, ink).Shrink(0).AccessHidden(true)
-		mygo.Column(c).Grow(1).MinWidth(0).Gap(2).FontSize(13).FixedLineHeight(20).Children(func() {
-			mygo.Text(c, l.title).MaxLines(3)
+		icon.Glyph(mark, 16, s.Transparent).Style(s.NoShrink(true), s.TextColor(inkFn)).AccessHidden(true)
+		mygo.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.FontSize(13), s.FixedLineHeight(20)).Children(func() {
+			mygo.Text(l.title).Style(s.MaxLines(3))
 			if l.props.Description != "" {
-				mygo.Text(c, l.props.Description).MaxLines(3).TextColor(theme.Color(t.Colors.MutedForeground))
+				mygo.Text(l.props.Description).Style(
+					s.MaxLines(3),
+					s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.MutedForeground) }),
+				)
 			}
 		})
 		if l.props.Action != "" {
-			action := Button(c, l.props.Action, ButtonProps{Size: SizeXS, Disabled: l.closing}).AlignSelf(mygo.Center).MaxWidthPercent(45)
-			if action.Clicked() && DismissToast(c, l.id) && l.props.OnAction != nil {
-				l.props.OnAction()
-			}
+			Button(l.props.Action, ButtonProps{
+				Size:         SizeXS,
+				DisabledWhen: isClosing,
+			}).Style(s.AlignSelf(s.Center), s.MaxWidth(s.Percent(45))).OnClick(func() {
+				if DismissToast(l.id) && l.props.OnAction != nil {
+					l.props.OnAction()
+				}
+			})
 		}
 		if l.props.CloseButton {
-			close := mygo.ButtonBase(c).Absolute().Top(-6).Left(-6).Size(20, 20).Label(controlName(l.props.CloseLabel, "关闭通知")).
-				Disabled(l.closing).DimDisabled(false).Cursor(mygo.CursorPointer)
-			fill := t.Colors.Popover
-			if close.Hovered() {
-				fill = t.Colors.Muted
-			}
-			theme.Surface(close, theme.Color(fill), 10).Border(1, theme.Color(t.Colors.Border))
-			controlFocus(close, t)
-			close.Children(func() { icon.Glyph(c, "x", 12, ink).AccessHidden(true) })
-			if close.Clicked() {
-				DismissToast(c, l.id)
-			}
+			closeHovered := mygo.NewSignal(false)
+			closeBtn := mygo.ButtonBase().Style(
+				s.Position(s.Absolute), s.Top(-6), s.Left(-6),
+				s.Width(20), s.Height(20), s.Align(s.Center), s.Justify(s.Center),
+				s.BorderWidth(1),
+				s.BorderColor(func() s.Color { return theme.Color(curTheme().Colors.Border) }),
+				s.Cursor(s.CursorPointer),
+			).Label(controlName(l.props.CloseLabel, "关闭通知")).
+				Disabled(isClosing).DimDisabled(false).
+				OnClick(func() { DismissToast(l.id) })
+			closeBtn.OnHover(func(on bool) { closeHovered.Set(on) })
+			theme.SurfaceFunc(closeBtn, func() s.Color {
+				t := curTheme()
+				if closeHovered.Get() {
+					return theme.Color(t.Colors.Muted)
+				}
+				return theme.Color(t.Colors.Popover)
+			}, func() float32 { return 10 })
+			controlFocus(closeBtn, false)
+			closeBtn.Children(func() {
+				icon.Glyph("x", 12, s.Transparent).Style(s.TextColor(inkFn)).AccessHidden(true)
+			})
 		}
 	})
 }

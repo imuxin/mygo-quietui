@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"time"
+
+	mygo "github.com/egoist/mygo/ui"
 )
 
 type SortField uint8
@@ -24,6 +26,7 @@ type Order struct {
 	FoldersFirst  bool
 	heldVisits    map[Item]time.Time
 	scrollRequest int
+	scrollSig     *mygo.Signal[int]
 }
 
 // SortBy picks a field. Picking the active automatic field reverses it.
@@ -37,12 +40,20 @@ func (o *Order) SortBy(field SortField) {
 	}
 	o.Field = field
 	o.scrollRequest++
+	o.notifyScroll()
 	o.RefreshVisits()
 }
 
 func (o *Order) setDirection(descending bool) {
 	o.Descending = descending
 	o.scrollRequest++
+	o.notifyScroll()
+}
+
+func (o *Order) notifyScroll() {
+	if o.scrollSig != nil {
+		o.scrollSig.Set(o.scrollRequest)
+	}
 }
 
 // HoldVisit keeps an opened item at its first visible visit time while this

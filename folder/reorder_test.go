@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -18,8 +19,8 @@ func TestManualGridReorderAndNesting(t *testing.T) {
 	one, two := boxFor(t, tt, "One"), boxFor(t, tt, "Two")
 	first, second, note := Item{ID: "one", IsFolder: true}, Item{ID: "two", IsFolder: true}, Item{ID: "n"}
 	from, edge := pointOn(one, .5, .5), pointOn(two, .75, .5)
-	tt.Press(from.X, from.Y)
-	tt.Move(edge.X, edge.Y)
+	tt.Press(from, 0)
+	tt.MoveTo(edge)
 	tt.Advance(32 * time.Millisecond)
 	shift := boxFor(t, tt, "Two")
 	if v.held == nil || v.held.gap != 1 || v.held.over.id != "" || !(one.X < shift.X && shift.X < two.X) {
@@ -28,26 +29,26 @@ func TestManualGridReorderAndNesting(t *testing.T) {
 	// While the other tile slides, this point is in the empty pickup slot.
 	// Repeated moves there cannot flip the gap or enter the sliding folder.
 	for range 3 {
-		tt.Move(two.X+two.W/2, edge.Y)
+		tt.MoveTo(mygo.Point{X: two.X + two.W/2, Y: edge.Y})
 		tt.Advance(48 * time.Millisecond)
 		if v.held.gap != 1 || v.held.over.id != "" {
 			t.Fatalf("moving tile changed hit testing: %+v", v.held)
 		}
 	}
-	tt.Release(edge.X, edge.Y)
+	tt.Release(edge)
 	if !slices.Equal(lib.Items(""), []Item{second, first, note}) || opened != 0 {
 		t.Fatalf("reorder committed %v with %d opens", lib.Items(""), opened)
 	}
 	tt.Advance(time.Second)
 	one, two = boxFor(t, tt, "One"), boxFor(t, tt, "Two")
 	from, inside := pointOn(one, .4, .45), pointOn(two, .25, .5)
-	tt.Press(from.X, from.Y)
-	tt.Move(inside.X, inside.Y)
+	tt.Press(from, 0)
+	tt.MoveTo(inside)
 	tt.Advance(400 * time.Millisecond)
 	if v.held == nil || v.held.over.id != "two" || !v.held.chip() || abs(v.held.rect.rect().H-40) > .15 {
 		t.Fatalf("folder chip did not find the inclusive center boundary: %+v", v.held)
 	}
-	tt.Release(inside.X, inside.Y)
+	tt.Release(inside)
 	if !slices.Equal(lib.Items("two"), []Item{first}) || lib.Place(second, "one", Item{}) || lib.Place(first, "one", Item{}) || opened != 0 {
 		t.Fatalf("folder nesting or cycle rejection failed, parents=%v opens=%d", lib.FolderParents, opened)
 	}
@@ -64,8 +65,8 @@ func TestListReorderAcrossGapCancelAndCommit(t *testing.T) {
 		t.Fatalf("unexpected row positions: %+v, %+v", first, doc)
 	}
 	from, edge := pointOn(doc, .5, .5), pointOn(first, .5, .12)
-	tt.Press(from.X, from.Y)
-	tt.Move(edge.X, edge.Y)
+	tt.Press(from, 0)
+	tt.MoveTo(edge)
 	tt.Advance(90 * time.Millisecond)
 	if v.held == nil || v.held.gap != 0 || v.held.over.id != "" || len(v.positions) == 0 {
 		t.Fatalf("row failed to open preceding gap: %+v", v.held)
@@ -75,18 +76,18 @@ func TestListReorderAcrossGapCancelAndCommit(t *testing.T) {
 	if !slices.Equal(original, lib.Items("")) || v.held != nil || len(v.positions) != 0 || open != "" {
 		t.Fatalf("cancel changed membership or left motion: %v, %+v", lib.Items(""), v)
 	}
-	tt.Press(from.X, from.Y)
-	tt.Move(edge.X, edge.Y)
-	tt.Release(edge.X, edge.Y)
+	tt.Press(from, 0)
+	tt.MoveTo(edge)
+	tt.Release(edge)
 	tt.Advance(time.Second)
 	if !slices.Equal(lib.Items(""), []Item{original[2], original[0], original[1]}) || boxFor(t, tt, "Note A").Y != first.Y {
 		t.Fatalf("list manual order=%+v", lib.Items(""))
 	}
 	// Two namespaces may use the same ID. The folder takes the document.
 	from, center := pointOn(boxFor(t, tt, "Note A"), .5, .5), pointOn(boxFor(t, tt, "Folder A"), .08, .55)
-	tt.Press(from.X, from.Y)
-	tt.Move(center.X, center.Y)
-	tt.Release(center.X, center.Y)
+	tt.Press(from, 0)
+	tt.MoveTo(center)
+	tt.Release(center)
 	if !slices.Equal(lib.Items("a"), []Item{original[2]}) || open != "" {
 		t.Fatalf("row center failed to accept the note: %+v, open=%q", lib.Items("a"), open)
 	}
@@ -95,9 +96,9 @@ func TestListReorderAcrossGapCancelAndCommit(t *testing.T) {
 	last := boxFor(t, tt, "Folder B")
 	from = pointOn(first, .3, .5)
 	blank := mygo.Point{X: from.X, Y: last.Y + last.H + 22}
-	tt.Press(from.X, from.Y)
-	tt.Move(blank.X, blank.Y)
-	tt.Release(blank.X, blank.Y)
+	tt.Press(from, 0)
+	tt.MoveTo(blank)
+	tt.Release(blank)
 	if !slices.Equal(lib.Items(""), []Item{original[1], original[0]}) {
 		t.Fatalf("the visible space after the last row did not choose the final gap: %v", lib.Items(""))
 	}
@@ -105,23 +106,29 @@ func TestListReorderAcrossGapCancelAndCommit(t *testing.T) {
 
 func TestFolderActionsAndParentNavigation(t *testing.T) {
 	lib := Library{Folders: []Folder{{"s", "Shelf"}, {"f", "Folder"}}, FolderParents: map[string]string{"f": "s"}}
-	var current, chosen string
+	current := mygo.NewSignal("")
+	var chosen string
 	var opens int
-	tt := mygo.NewTesterWith(func(c *mygo.Context) {
-		mygo.Column(c).Width(320).Children(func() {
-			if current != "" && mygo.Button(c, "Parent").Clicked() {
-				current = lib.FolderParents[current]
-			}
-			Collection(c, CollectionProps{Library: &lib, FolderID: current, OnPlace: lib.Place,
-				OnOpenFolder: func(id string) { opens++; current = id },
-				Actions: CardActions{NewDocument: func(parent string) {
-					lib.Documents = append(lib.Documents, Document{ID: "new", FolderID: parent, Title: "New note"})
-				}, Menu: func(item Item) []MenuAction {
-					return []MenuAction{{"Use this folder", func() { chosen = item.ID }}}
-				}},
+	tt := mygo.NewTesterWith(func() {
+		mygo.Column().Style(s.Width(320)).Children(func() {
+			mygo.Show(func() bool { return current.Get() != "" }, func() {
+				mygo.Button("Parent").OnClick(func() {
+					current.Set(lib.FolderParents[current.Peek()])
+				})
+			})
+			mygo.DynamicOn(current.Get, func(folderID string) {
+				Collection(CollectionProps{Library: &lib, FolderID: folderID, OnPlace: lib.Place,
+					OnOpenFolder: func(id string) { opens++; current.Set(id) },
+					Actions: CardActions{NewDocument: func(parent string) {
+						lib.Documents = append(lib.Documents, Document{ID: "new", FolderID: parent, Title: "New note"})
+					}, Menu: func(item Item) []MenuAction {
+						return []MenuAction{{"Use this folder", func() { chosen = item.ID }}}
+					}},
+				})
 			})
 		})
 	}, 350, 520, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	tt.Frame()
 	click := func(name string) {
 		t.Helper()
 		if err := tt.Click(name); err != nil {
@@ -131,7 +138,7 @@ func TestFolderActionsAndParentNavigation(t *testing.T) {
 	hover := func(title string) {
 		b := boxFor(t, tt, title)
 		pt := pointOn(b, .5, .5)
-		tt.Move(pt.X, pt.Y)
+		tt.MoveTo(pt)
 		tt.Advance(500 * time.Millisecond)
 	}
 	boxFor(t, tt, "1 项") // Shelf contains the empty Folder.
@@ -154,8 +161,8 @@ func TestFolderActionsAndParentNavigation(t *testing.T) {
 	boxFor(t, tt, "Folder")
 	click("Parent")
 	boxFor(t, tt, "Shelf")
-	if current != "" || opens != 2 {
-		t.Fatalf("wrong parent after two levels, current=%q, opens=%d", current, opens)
+	if current.Peek() != "" || opens != 2 {
+		t.Fatalf("wrong parent after two levels, current=%q, opens=%d", current.Peek(), opens)
 	}
 }
 
@@ -166,9 +173,9 @@ func TestManualPickupFromPausedStudy(t *testing.T) {
 	tt := studyTester(&player, &lib, preset.Light())
 	from := pointOn(boxFor(t, tt, "新的一页"), .5, .5)
 	before := pointOn(boxFor(t, tt, "春日手记"), .12, .55)
-	tt.Press(from.X, from.Y)
-	tt.Move(before.X, before.Y)
-	tt.Release(before.X, before.Y)
+	tt.Press(from, 0)
+	tt.MoveTo(before)
+	tt.Release(before)
 	if !player.live || !slices.Equal(player.library.Items(""), []Item{{ID: "loose-draft"}, {ID: "files", IsFolder: true}}) {
 		t.Fatalf("first live pickup failed to reorder the study: %v", player.library.Items(""))
 	}
@@ -181,10 +188,10 @@ func TestFolderActionReveal(t *testing.T) {
 	lib := testLibrary()
 	colors := preset.Light().Clone()
 	colors.Colors.Background = token.RGB(255, 0, 0)
-	tt := mygo.NewTesterWith(func(c *mygo.Context) {
-		theme.Apply(c, colors)
-		mygo.Column(c).Absolute().Left(26).Top(32).Width(424).Background(mygo.RGB(255, 255, 255)).Children(func() {
-			Collection(c, CollectionProps{Library: &lib, OnPlace: lib.Place, Actions: CardActions{
+	tt := mygo.NewTesterWith(func() {
+		theme.Apply(colors)
+		mygo.Column().Style(s.Position(s.Absolute), s.Left(26), s.Top(32), s.Width(424), s.Background(s.RGB(255, 255, 255))).Children(func() {
+			Collection(CollectionProps{Library: &lib, OnPlace: lib.Place, Actions: CardActions{
 				NewDocument: func(string) {}, Menu: func(item Item) []MenuAction {
 					if item.IsFolder {
 						return []MenuAction{{Label: "打开菜单项", Run: func() {}}}
@@ -194,6 +201,7 @@ func TestFolderActionReveal(t *testing.T) {
 			}})
 		})
 	}, 490, 430, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	tt.Frame()
 	// A red control over the neutral glass yields its opacity in R − G.
 	reveal := func() int {
 		r := boxFor(t, tt, "在“春日手记”中新建文档")
@@ -207,7 +215,7 @@ func TestFolderActionReveal(t *testing.T) {
 		t.Fatal("empty document action provider produced a menu")
 	}
 	f := pointOn(boxFor(t, tt, "春日手记"), .5, .5)
-	tt.Move(f.X, f.Y)
+	tt.MoveTo(f)
 	tt.Advance(75 * time.Millisecond)
 	if got := reveal(); got <= 10 || got >= 245 {
 		t.Fatalf("hover did not partially reveal the control: %d", got)
@@ -220,15 +228,15 @@ func TestFolderActionReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	menu := boxFor(t, tt, "打开菜单项")
-	tt.Move(menu.X+4, menu.Y+5)
+	tt.MoveTo(mygo.Point{X: menu.X + 4, Y: menu.Y + 5})
 	tt.Advance(time.Second)
 	if got := reveal(); got < 250 {
 		t.Fatalf("menu lost its revealed neighbour: %d", got)
 	}
 	tt.Key(0, mygo.KeyEscape)
 	doc := pointOn(boxFor(t, tt, "新的一页"), .5, .5)
-	tt.Press(doc.X, doc.Y)
-	tt.Move(f.X, f.Y)
+	tt.Press(doc, 0)
+	tt.MoveTo(f)
 	tt.Advance(time.Second)
 	if got := reveal(); got > 2 {
 		t.Fatalf("carried page left the actions visible: %d", got)
@@ -258,9 +266,9 @@ func TestNewestDescendantPagesAndFrozenNearestGap(t *testing.T) {
 	tt, _ := mounted(t, CollectionProps{Library: &lib, OnPlace: lib.Place})
 	one, doc := boxFor(t, tt, "One"), boxFor(t, tt, "Note")
 	from := pointOn(doc, .25, .04)
-	tt.Press(from.X, from.Y)
-	tt.Move(one.X+one.W+4, one.Y+50)
-	tt.Release(one.X+one.W+4, one.Y+50)
+	tt.Press(from, 0)
+	tt.MoveTo(mygo.Point{X: one.X + one.W + 4, Y: one.Y + 50})
+	tt.Release(mygo.Point{X: one.X + one.W + 4, Y: one.Y + 50})
 	if got := lib.Items(""); !slices.Equal(got, []Item{{ID: "one", IsFolder: true}, {ID: "n"}, {ID: "two", IsFolder: true}}) {
 		t.Fatalf("release between cards failed to choose nearest slot: %v", got)
 	}

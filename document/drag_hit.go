@@ -3,6 +3,7 @@ package document
 import (
 	"slices"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -27,23 +28,23 @@ func rectInList(rect, list mygo.Rect) mygo.Rect {
 	return rect
 }
 
-func (f *dragFrame) layout(list mygo.Element) dragLayout {
-	base := list.LayoutBounds()
-	l := dragLayout{boxes: make(map[*Block]dragBox, len(f.rows)), flows: make(map[*Block]mygo.Rect, len(f.flows))}
-	for b, row := range f.rows {
+func (m *blockMotion) measureLayout(order Blocks) dragLayout {
+	base := m.list.LayoutBounds()
+	l := dragLayout{boxes: make(map[*Block]dragBox, len(m.rows)), flows: make(map[*Block]mygo.Rect, len(m.flows))}
+	for b, row := range m.rows {
 		span := rectInList(row.sheet.LayoutBounds(), base)
-		box := dragBox{span: span, gap: row.gap}
+		box := dragBox{span: span, gap: row.meta().gap}
 		if pic, ok := b.Content.(*Picture); ok {
 			box.image = pictureDropBounds(b, pic, span)
 		}
 		l.boxes[b] = box
 	}
-	for _, b := range f.order {
+	for _, b := range order {
 		if l.boxes[b].image.W > 0 {
 			l.images = append(l.images, b)
 		}
 	}
-	for parent, flow := range f.flows {
+	for parent, flow := range m.flows {
 		l.flows[parent] = rectInList(flow.LayoutBounds(), base)
 	}
 	return l
@@ -79,9 +80,9 @@ func pictureDropBounds(b *Block, pic *Picture, span mygo.Rect) mygo.Rect {
 	}
 	w = min(span.W, w)
 	switch b.Align {
-	case mygo.Center:
+	case s.Center:
 		span.X += (span.W - w) / 2
-	case mygo.End:
+	case s.End:
 		span.X += span.W - w
 	}
 	span.W, span.H = w, w/ratio

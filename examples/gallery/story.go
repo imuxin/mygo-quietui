@@ -1,11 +1,9 @@
 package main
 
-import mygo "github.com/egoist/mygo/ui"
-
 // Each story is a live consumer of the public component packages.
 type story struct {
 	ID, Group, Title string
-	Draw             func(*mygo.Context)
+	Draw             func()
 	documentTitle    func() string
 	userCreated      bool
 }

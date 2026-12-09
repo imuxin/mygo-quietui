@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/database"
 )
@@ -29,15 +30,15 @@ func databaseStories(week *database.Table) []story {
 		}
 	}
 	return []story{
-		{ID: "database-grid", Group: "数据库", Title: "阅读清单", Draw: func(c *mygo.Context) { database.Block(c, books, database.Props{Standalone: true, Pages: pages}) }},
-		{ID: "database-block", Group: "数据库", Title: "本周阅读", Draw: func(c *mygo.Context) {
-			mygo.Column(c).FillWidth().Gap(12).Children(func() {
-				mygo.Text(c, "这一页里就有一张：一张跟着页面走的小表，记着一周的阅读。可以直接在这里编辑，也可以全屏打开。")
-				database.Block(c, week, database.Props{View: "全部", Height: 260})
+		{ID: "database-grid", Group: "数据库", Title: "阅读清单", Draw: func() { database.Block(books, database.Props{Standalone: true, Pages: pages}) }},
+		{ID: "database-block", Group: "数据库", Title: "本周阅读", Draw: func() {
+			mygo.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				mygo.Text("这一页里就有一张：一张跟着页面走的小表，记着一周的阅读。可以直接在这里编辑，也可以全屏打开。")
+				database.Block(week, database.Props{View: "全部", Height: 260})
 			})
 		}},
-		{ID: "database-notes", Group: "数据库", Title: "指南目录", Draw: func(c *mygo.Context) { database.Block(c, guides, database.Props{Standalone: true, Pages: pages}) }},
-		{ID: "database-lookup", Group: "数据库", Title: "阅读记录与关联书籍", Draw: func(c *mygo.Context) { database.Block(c, journal, database.Props{Standalone: true}) }},
+		{ID: "database-notes", Group: "数据库", Title: "指南目录", Draw: func() { database.Block(guides, database.Props{Standalone: true, Pages: pages}) }},
+		{ID: "database-lookup", Group: "数据库", Title: "阅读记录与关联书籍", Draw: func() { database.Block(journal, database.Props{Standalone: true}) }},
 	}
 }
 

@@ -6,15 +6,41 @@ import (
 	"sync"
 	"weak"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/token/preset"
 )
 
 // Current returns the original tokens of the nearest Quiet scope. A native
-// MyGo theme follows its Dark flag. A missing context selects Quiet light.
-func Current(c *mygo.Context) *token.Theme {
-	if native := c.Theme(); native != nil {
+// MyGo theme follows its Dark flag.
+func Current() *token.Theme {
+	return fromNative(mygo.Current().Theme())
+}
+
+// Bound captures the theme lookup at element construction time. Inside a
+// theme.ScopedFunc or theme.WithScope subtree it returns the dynamic scope
+// lookup; inside a static theme.Scoped subtree it pins that scoped theme so
+// later reactive style and material re-evaluations (hover, press, focus) keep
+// the scoped theme rather than falling back to the window theme. Outside a
+// scoped subtree it returns Current so window theme switches propagate
+// reactively.
+func Bound() func() *token.Theme {
+	c := mygo.Current()
+	native := mygo.Untrack(c.Theme)
+	if sc, ok := activeScope(c); ok && native == sc.native {
+		return sc.fn
+	}
+	tok := fromNative(native)
+	hasApplied, matches := isWindowTheme(c, native)
+	if (hasApplied && !matches) || (!hasApplied && source(native) != nil) {
+		return func() *token.Theme { return tok }
+	}
+	return func() *token.Theme { return fromNative(c.Theme()) }
+}
+
+func fromNative(native *mygo.Theme) *token.Theme {
+	if native != nil {
 		if t := source(native); t != nil {
 			return t
 		}
@@ -25,34 +51,168 @@ func Current(c *mygo.Context) *token.Theme {
 	return preset.Light()
 }
 
-// Apply sets the window's theme for the current frame. A nil theme selects
-// Quiet light. MyGo keeps any active subtree's local theme until it exits.
-func Apply(c *mygo.Context, t *token.Theme) {
-	if c.Valid() {
-		c.SetTheme(Project(t))
+type scopeEntry struct {
+	fn     func() *token.Theme
+	native *mygo.Theme
+}
+
+var (
+	appliedMu sync.RWMutex
+	applied   = make(map[weak.Pointer[mygo.Context]][]weak.Pointer[mygo.Theme])
+
+	scopesMu sync.Mutex
+	scopes   = make(map[*mygo.Context][]scopeEntry)
+)
+
+func activeScope(c *mygo.Context) (scopeEntry, bool) {
+	if c == nil {
+		return scopeEntry{}, false
 	}
+	scopesMu.Lock()
+	defer scopesMu.Unlock()
+	stack := scopes[c]
+	if len(stack) == 0 {
+		return scopeEntry{}, false
+	}
+	return stack[len(stack)-1], true
+}
+
+func recordWindowThemes(c *mygo.Context, natives ...*mygo.Theme) {
+	key := weak.Make(c)
+	refs := make([]weak.Pointer[mygo.Theme], 0, len(natives))
+	for _, n := range natives {
+		if n != nil {
+			refs = append(refs, weak.Make(n))
+		}
+	}
+	appliedMu.Lock()
+	_, existed := applied[key]
+	if len(refs) == 0 {
+		delete(applied, key)
+	} else {
+		applied[key] = refs
+	}
+	appliedMu.Unlock()
+	if !existed && len(refs) > 0 {
+		runtime.AddCleanup(c, func(k weak.Pointer[mygo.Context]) {
+			appliedMu.Lock()
+			delete(applied, k)
+			appliedMu.Unlock()
+		}, key)
+	}
+}
+
+func isWindowTheme(c *mygo.Context, native *mygo.Theme) (hasApplied, matches bool) {
+	appliedMu.RLock()
+	refs := applied[weak.Make(c)]
+	appliedMu.RUnlock()
+	if len(refs) == 0 {
+		return false, false
+	}
+	for _, ref := range refs {
+		if ref.Value() == native {
+			return true, true
+		}
+	}
+	return true, false
+}
+
+// Apply sets the window's theme. A nil theme selects Quiet light.
+func Apply(t *token.Theme) {
+	c := mygo.Current()
+	native := Project(t)
+	recordWindowThemes(c, native)
+	c.SetTheme(native)
+}
+
+// ApplyThemes has the window follow the system's appearance using light and
+// dark. Passing nil for either reverts to MyGo's default light and dark themes.
+func ApplyThemes(light, dark *token.Theme) {
+	c := mygo.Current()
+	if light == nil || dark == nil {
+		recordWindowThemes(c)
+		c.SetThemes(nil, nil)
+		return
+	}
+	ln, dn := Project(light), Project(dark)
+	recordWindowThemes(c, ln, dn)
+	c.SetThemes(ln, dn)
 }
 
 // Scoped returns a themed column. Its Children callback, descendant native
 // widgets, and overlays opened there share t. A nil theme inherits the scope.
-func Scoped(c *mygo.Context, t *token.Theme) mygo.Element {
-	if !c.Valid() {
-		return mygo.Element{}
-	}
+func Scoped(t *token.Theme) mygo.Element {
 	if t == nil {
-		return mygo.Themed(c, nil)
+		return mygo.Themed((*mygo.Theme)(nil))
 	}
-	return mygo.Themed(c, Project(t))
+	return mygo.Themed(Project(t))
+}
+
+// ScopedFunc returns a themed column whose theme reactively follows fn without
+// remounting its children. Descendants that capture theme.Bound() during
+// children (or inside a nested WithScope) follow fn reactively as well.
+func ScopedFunc(fn func() *token.Theme, children func()) mygo.Element {
+	el := mygo.Themed(func() *mygo.Theme {
+		if fn == nil {
+			return nil
+		}
+		t := fn()
+		if t == nil {
+			return nil
+		}
+		return Project(t)
+	})
+	if children != nil {
+		el.Children(func() {
+			WithScope(fn, children)
+		})
+	}
+	return el
+}
+
+// WithScope binds fn as the active reactive theme lookup for theme.Bound()
+// during children. Use it inside dynamic subtrees (such as ui.DynamicOn or
+// ui.Show) mounted under a ScopedFunc when children are built after initial
+// mount.
+func WithScope(fn func() *token.Theme, children func()) {
+	if children == nil {
+		return
+	}
+	c := mygo.Current()
+	if c == nil || fn == nil {
+		children()
+		return
+	}
+	tok := mygo.Untrack(fn)
+	if tok == nil {
+		children()
+		return
+	}
+	native := Project(tok)
+	scopesMu.Lock()
+	scopes[c] = append(scopes[c], scopeEntry{fn: fn, native: native})
+	scopesMu.Unlock()
+	defer func() {
+		scopesMu.Lock()
+		stack := scopes[c]
+		if len(stack) <= 1 {
+			delete(scopes, c)
+		} else {
+			scopes[c] = stack[:len(stack)-1]
+		}
+		scopesMu.Unlock()
+	}()
+	children()
 }
 
 // Color projects a straight-alpha token. OKLCH retains MyGo's native wide
 // color for displays that support it, including a mapped sRGB fallback.
-func Color(c token.Color) mygo.Color {
+func Color(c token.Color) s.Color {
 	if c.Space == token.SpaceOKLCH {
-		return mygo.Oklch(c.C1, c.C2, c.C3).Alpha(c.A)
+		return s.Oklch(c.C1, c.C2, c.C3).Alpha(c.A)
 	}
 	r, g, b, a := c.ToSRGB()
-	return mygo.Color{R: r, G: g, B: b, A: a}
+	return s.RGBA(r, g, b, float32(a)/255)
 }
 
 // Pointing at native keeps the entire allocation live, including its source.

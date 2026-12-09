@@ -6,13 +6,29 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	mygostyle "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 )
 
-func codePalette(colors *token.Colors, ink mygo.Color) editor.Theme {
+type codeSpan struct {
+	text   string
+	color  mygostyle.Color
+	weight mygostyle.Weight
+	italic bool
+}
+
+func (cs codeSpan) span() mygo.Span {
+	attrs := []mygostyle.Attr{mygostyle.TextColor(cs.color), mygostyle.Italic(cs.italic)}
+	if cs.weight != 0 {
+		attrs = append(attrs, mygostyle.FontWeight(cs.weight))
+	}
+	return mygo.Span{Text: cs.text, Style: mygostyle.Of(attrs...)}
+}
+
+func codePalette(colors *token.Colors, ink mygostyle.Color) editor.Theme {
 	s := &colors.Syntax
 	palette := editor.Theme{Text: ink}
 	for kind, role := range [...]token.Color{
@@ -33,13 +49,13 @@ func codePalette(colors *token.Colors, ink mygo.Color) editor.Theme {
 	return palette
 }
 
-func highlightCode(t *token.Theme, language string, lines []string, ink mygo.Color) [][]mygo.Span {
+func highlightCodeSpans(t *token.Theme, language string, lines []string, ink mygostyle.Color) [][]codeSpan {
 	lang := editor.LanguageNamed(language)
 	palette := codePalette(&t.Colors, ink)
 	var state uint64
 	var python pythonSyntax
 	var tokens []editor.Token
-	result := make([][]mygo.Span, len(lines))
+	result := make([][]codeSpan, len(lines))
 	for i, line := range lines {
 		switch {
 		case strings.EqualFold(language, "mermaid"):
@@ -53,19 +69,36 @@ func highlightCode(t *token.Theme, language string, lines []string, ink mygo.Col
 		}
 		at := 0
 		for _, tok := range tokens {
-			style := palette.Tokens[tok.Kind]
-			span := mygo.Span{Text: line[at:tok.End], Color: palette.TokenColor(tok.Kind), Italic: style.Italic}
-			if style.Bold {
-				span.Weight = 700
+			st := palette.Tokens[tok.Kind]
+			span := codeSpan{
+				text:   line[at:tok.End],
+				color:  palette.TokenColor(tok.Kind),
+				italic: st.Italic,
+			}
+			if st.Bold {
+				span.weight = 700
 			}
 			result[i] = append(result[i], span)
 			at = tok.End
 		}
 		if at < len(line) || len(result[i]) == 0 {
-			result[i] = append(result[i], mygo.Span{Text: line[at:], Color: ink})
+			result[i] = append(result[i], codeSpan{text: line[at:], color: ink})
 		}
 	}
 	return result
+}
+
+func highlightCode(t *token.Theme, language string, lines []string, ink mygostyle.Color) [][]mygo.Span {
+	raw := highlightCodeSpans(t, language, lines, ink)
+	out := make([][]mygo.Span, len(raw))
+	for i, row := range raw {
+		spans := make([]mygo.Span, len(row))
+		for j, cs := range row {
+			spans[j] = cs.span()
+		}
+		out[i] = spans
+	}
+	return out
 }
 
 // Quiet's Python rules color definition names and a fixed set of builtins.
@@ -180,6 +213,7 @@ func mermaidTokens(line string, dst []editor.Token) []editor.Token {
 	}
 	return dst
 }
+
 func mermaidWord(word string, end int) editor.Token {
 	kind := editor.TokenText
 	switch word {

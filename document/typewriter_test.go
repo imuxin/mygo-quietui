@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -24,8 +25,8 @@ func TestTypewriterCentersTheEditableCaretLine(t *testing.T) {
 			para := P(label)
 			page := &Page{Title: Plain(title), Blocks: Blocks{P("来到渡口。"), P("架起录音机。"), para, P("继续沿着堤岸行走。"), P("走到旧灯塔。")}}
 			prefs := ReadingPreferences{Typewriter: true}
-			tt := mygo.NewTesterWith(func(c *mygo.Context) { page.Viewport(c, &prefs).Fill() }, 315, 320,
-				mygo.TesterOptions{Now: time.Unix(100, 0), Preferences: mygo.Preferences{ReduceMotion: reduced}})
+			tt := mygo.NewTesterWith(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 315, 320,
+				mygo.TesterOptions{Now: time.Unix(100, 0), ReduceMotion: reduced, Preferences: mygo.Preferences{ReduceMotion: reduced}})
 			y := func() float32 {
 				b, ok := tt.TextCaret()
 				if !ok {
@@ -56,7 +57,7 @@ func TestTypewriterCentersTheEditableCaretLine(t *testing.T) {
 			if math.Abs(float64(field.Y+field.H/2-end)) < 17 {
 				t.Fatal("the test did not distinguish the caret line from the whole editor")
 			}
-			tt.Scroll(270, 150, 0, 36)
+			tt.Scroll(pt(270, 150), 0, 36)
 			wheel := y()
 			tt.Advance(350 * time.Millisecond)
 			if math.Abs(float64(wheel-end)) < 28 || math.Abs(float64(y()-wheel)) > 1 {
@@ -72,7 +73,7 @@ func TestTypewriterCentersTheEditableCaretLine(t *testing.T) {
 			if math.Abs(float64(y()-160)) > 2 {
 				t.Fatal("a collapsed keyboard caret did not return to the middle")
 			}
-			tt.SetSize(310, 280)
+			tt.Resize(310, 280)
 			tt.Frame()
 			if math.Abs(float64(y()-140)) > 2 {
 				t.Fatalf("a centered caret did not follow resize: %.2f", y())
@@ -88,7 +89,7 @@ func TestTypewriterCentersTheEditableCaretLine(t *testing.T) {
 func TestTypewriterLargePasteAndComposition(t *testing.T) {
 	page := &Page{Title: Plain("手记"), Blocks: Blocks{P("开头"), P("下一段")}}
 	prefs := ReadingPreferences{Typewriter: true}
-	tt := mygo.NewTester(func(c *mygo.Context) { page.Viewport(c, &prefs).Fill() }, 400, 260)
+	tt := mygo.NewTester(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 400, 260)
 	for range 8 {
 		if tt.Focused("开头") {
 			break
@@ -108,7 +109,7 @@ func TestTypewriterLargePasteAndComposition(t *testing.T) {
 	if !ok || math.Abs(float64(r.Y+r.H/2-130)) > 2 {
 		t.Fatalf("a jump exceeding a page did not land on the caret line: %v", r)
 	}
-	tt.Scroll(28, 180, 0, -38)
+	tt.Scroll(pt(28, 180), 0, -38)
 	top := bounds(t, tt, "编辑文字").Y
 	tt.Compose("chao", 4)
 	tt.Advance(240 * time.Millisecond)
@@ -119,20 +120,23 @@ func TestTypewriterLargePasteAndComposition(t *testing.T) {
 
 func TestParagraphFocusFramesAndReversal(t *testing.T) {
 	other := P("停泊的船只")
-	other.Background = mygo.RGB(40, 40, 40)
+	other.Background = s.RGB(40, 40, 40)
 	prefs := ReadingPreferences{}
 	page := &Page{Title: Plain("观测"), Blocks: Blocks{Line(&Todo{}, "开始录音"), other}}
-	tt := mygo.NewTesterWith(func(c *mygo.Context) { page.Viewport(c, &prefs).Fill() }, 420, 300, mygo.TesterOptions{Now: time.Unix(100, 0)})
+	tt := mygo.NewTesterWith(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 420, 300, mygo.TesterOptions{Now: time.Unix(100, 0)})
 	click(t, tt, "任务「开始录音」")
 	r := bounds(t, tt, "停泊的船只")
 	x, y := int(r.X+170), int(r.Y+r.H/2)
 	ink := func() int { return int(tt.Image().RGBAAt(x, y).R) }
 	full := ink()
+	// MyGo 1.0 Tester.Key and Tester.Advance each end with a 16ms Frame(), so
+	// Advance(d - 32ms) samples the animation at exact elapsed time d after Key.
+	const testerStep = 16 * time.Millisecond
 	tt.Key(mygo.Cmd|mygo.Shift, mygo.KeyF)
-	tt.Advance(75 * time.Millisecond)
+	tt.Advance(75*time.Millisecond - 2*testerStep)
 	half := ink()
 	tt.Key(mygo.Cmd|mygo.Shift, mygo.KeyF)
-	tt.Advance(50 * time.Millisecond)
+	tt.Advance(50*time.Millisecond - 2*testerStep)
 	back := ink()
 	tt.Advance(120 * time.Millisecond)
 	if full != ink() || !(back > full && back < half) {
@@ -152,7 +156,7 @@ func TestParagraphFocusFramesAndReversal(t *testing.T) {
 	tt.SetPreferences(mygo.Preferences{})
 	click(t, tt, "停泊的船只")
 	click(t, tt, "停泊的船只")
-	tt.Advance(75 * time.Millisecond)
+	tt.Advance(75*time.Millisecond - 3*testerStep)
 	writing := ink()
 	tt.Advance(85 * time.Millisecond)
 	if !tt.Focused("编辑文字") || !(full < writing && writing < end) || ink() != full {
@@ -166,22 +170,24 @@ func TestPictureViewerFitsTallImageAtItsTop(t *testing.T) {
 	draw.Draw(source, image.Rect(0, 0, 500, 240), image.NewUniform(top), image.Point{}, draw.Src)
 	draw.Draw(source, image.Rect(0, 1560, 500, 1800), image.NewUniform(bottom), image.Point{}, draw.Src)
 	block := New(&Picture{Alt: "长卷", Width: 60, Bitmap: mygo.NewBitmap(source)})
-	tt := mygo.NewTesterWith(func(c *mygo.Context) { mygo.Column(c).Fill().Padding(8).Children(func() { block.View(c) }) }, 400, 240,
-		mygo.TesterOptions{Preferences: mygo.Preferences{ReduceMotion: true}})
+	tt := mygo.NewTesterWith(func() {
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8)).Children(func() { block.View() })
+	}, 400, 240,
+		mygo.TesterOptions{ReduceMotion: true, Preferences: mygo.Preferences{ReduceMotion: true}})
 	click(t, tt, "选择图片「长卷」")
 	click(t, tt, "选择图片「长卷」")
 	if !tt.HasText("76%") || tt.Image().RGBAAt(180, 70) != top {
 		t.Fatalf("initial fit did not start the long image at its top: %v", tt.Texts())
 	}
-	tt.Scroll(180, 80, 800, 6000)
+	tt.Scroll(pt(180, 80), 800, 6000)
 	if got := tt.Image().RGBAAt(180, 150); got != bottom {
 		t.Fatalf("wheel did not clamp at the bottom of the image: %v", got)
 	}
-	tt.Pinch(180, 80, 90)
+	tt.Pinch(pt(180, 80), 90)
 	if !tt.HasText("500%") {
 		t.Fatal("native pinch exceeded the 5× limit")
 	}
-	tt.Pinch(180, 80, .001)
+	tt.Pinch(pt(180, 80), .001)
 	if !tt.HasText("10%") {
 		t.Fatal("native pinch crossed the 0.1× limit")
 	}
@@ -194,8 +200,10 @@ func TestPictureViewerFitZoomScrollAndExit(t *testing.T) {
 		draw.Draw(source, image.Rect(362, 232, 398, 268), image.NewUniform(color.RGBA{255, 20, 20, 255}), image.Point{}, draw.Src)
 		pic := &Picture{Bitmap: mygo.NewBitmap(source), Alt: "底片", Width: 160, Crop: [4]float32{.1, .1, .85, .9}}
 		block := New(pic)
-		tt := mygo.NewTesterWith(func(c *mygo.Context) { mygo.Column(c).Fill().Padding(28).Children(func() { block.View(c) }) }, 360, 250,
-			mygo.TesterOptions{Now: time.Unix(100, 0), Preferences: mygo.Preferences{ReduceMotion: reduced}})
+		tt := mygo.NewTesterWith(func() {
+			mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(28)).Children(func() { block.View() })
+		}, 360, 250,
+			mygo.TesterOptions{Now: time.Unix(100, 0), ReduceMotion: reduced, Preferences: mygo.Preferences{ReduceMotion: reduced}})
 		const selectImage, enlarged = "选择图片「底片」", "查看「底片」"
 		click(t, tt, selectImage)
 		if _, ok := tt.Find(enlarged); ok {
@@ -231,9 +239,9 @@ func TestPictureViewerFitZoomScrollAndExit(t *testing.T) {
 			t.Fatalf("200ms viewer entrance, reduced=%t: %d / %d / %d", reduced, clear, middle, black)
 		}
 		fitted := mark()
-		tt.Pinch(140, 100, 2)
+		tt.Pinch(pt(140, 100), 2)
 		zoom := mark()
-		tt.Scroll(140, 100, 10, 15)
+		tt.Scroll(pt(140, 100), 10, 15)
 		pan := mark()
 		if math.Abs(float64(zoom.Dx()-2*fitted.Dx())) > 2 || pan != zoom.Sub(image.Pt(30, 45)) {
 			t.Fatalf("pinch and 3× wheel pan moved the painted landmark to %v / %v / %v", fitted, zoom, pan)
@@ -243,9 +251,9 @@ func TestPictureViewerFitZoomScrollAndExit(t *testing.T) {
 		if math.Abs(float64(key.Dx())-float64(zoom.Dx())*1.15) > 2 {
 			t.Fatalf("keyboard zoom: %v", key)
 		}
-		tt.Press(125, 100)
-		tt.Move(155, 118)
-		tt.Release(155, 118)
+		tt.Press(pt(125, 100), 0)
+		tt.MoveTo(pt(155, 118))
+		tt.Release(pt(155, 118))
 		if got := mark(); got != key.Add(image.Pt(30, 18)) {
 			t.Fatalf("pointer drag moved the landmark from %v to %v", key, got)
 		}

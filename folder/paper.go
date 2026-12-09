@@ -46,79 +46,40 @@ func (r *inkLines) next() float32 {
 	return float32(*r%1000) / 1000
 }
 
-// The source rounds a sheet with six 15-degree segments per corner, all
-// transformed about the sheet's centre, including the rounded text lines.
-type paperSpace struct {
-	paper
-	sin, cos float32
-}
-
-func (s paper) space() paperSpace {
-	sin, cos := math.Sincos(float64(s.rot))
-	return paperSpace{s, float32(sin), float32(cos)}
-}
-
-func (s paperSpace) rounded(path *mygo.Path, x, y, w, h, radius float32) {
-	if w <= 0 || h <= 0 {
-		return
-	}
-	r := min(radius, w/2, h/2)
-	arc := [...]float32{0, .2588190451, .5, .7071067812, .8660254038, .9659258263, 1}
-	for corner := range 4 {
-		for k := range arc {
-			a, b := r*arc[k], r*arc[6-k]
-			var dx, dy float32
-			switch corner {
-			case 0:
-				dx, dy = w/2-r+a, -h/2+r-b
-			case 1:
-				dx, dy = w/2-r+b, h/2-r+a
-			case 2:
-				dx, dy = -w/2+r-a, h/2-r+b
-			case 3:
-				dx, dy = -w/2+r-b, -h/2+r-a
-			}
-			dx, dy = dx+x-s.w/2, dy+y-s.h/2
-			px, py := s.cx+dx*s.cos-dy*s.sin, s.cy+dx*s.sin+dy*s.cos
-			if corner == 0 && k == 0 {
-				path.MoveTo(px, py)
-			} else {
-				path.LineTo(px, py)
-			}
-		}
-	}
-	path.Close()
-}
-
+// drawPaper paints a rotated rounded paper sheet and its sketch lines using
+// GPU-native transformed rounded rects (OpFill) rather than rasterizing per-frame
+// path masks into the shared coverage atlas.
 func drawPaper(p *mygo.Painter, s paper, id string, sketch, titled bool, mat material) {
 	b := s.bounds()
 	p.Shadow(b, 10, 0, 3, 20, 0, mat.paperShadow)
-	space := s.space()
-	var path mygo.Path
-	space.rounded(&path, s.w/2, s.h/2, s.w+1, s.h+1, 10.5)
-	p.FillPath(&path, mat.tint.Alpha(.08))
-	space.rounded(path.Reset(), s.w/2, s.h/2, s.w, s.h, 10)
-	p.FillPath(&path, mat.paper)
-	if !sketch || s.w <= 24 {
-		return
-	}
-	rng := inkLines(paperSeed(id))
-	full, y := s.w-24, float32(36)
-	if !titled {
-		length := full * (.42 + .3*rng.next())
-		space.rounded(path.Reset(), 12+length/2, 16, length, 4, 2)
-		p.FillPath(&path, mat.ink.Alpha(.55))
-		y = 30
-	}
-	path.Reset()
-	for ; y < s.h-14; y += 8.5 {
-		short := rng.next() < .2
-		u := rng.next()
-		length := full * (.72 + .28*u)
-		if short {
-			length = full * (.3 + .3*u)
+	x0, y0 := s.cx-s.w/2, s.cy-s.h/2
+	paint := func() {
+		p.Fill(mygo.Rect{X: x0 - .5, Y: y0 - .5, W: s.w + 1, H: s.h + 1}, mat.tint.Alpha(.08), 10.5)
+		p.Fill(mygo.Rect{X: x0, Y: y0, W: s.w, H: s.h}, mat.paper, 10)
+		if !sketch || s.w <= 24 {
+			return
 		}
-		space.rounded(&path, 12+length/2, y, length, 3, 1.5)
+		rng := inkLines(paperSeed(id))
+		full, y := s.w-24, float32(36)
+		if !titled {
+			length := full * (.42 + .3*rng.next())
+			p.Fill(mygo.Rect{X: x0 + 12, Y: y0 + 14, W: length, H: 4}, mat.ink.Alpha(.55), 2)
+			y = 30
+		}
+		lineInk := mat.tint.Alpha(.10)
+		for ; y < s.h-14; y += 8.5 {
+			short := rng.next() < .2
+			u := rng.next()
+			length := full * (.72 + .28*u)
+			if short {
+				length = full * (.3 + .3*u)
+			}
+			p.Fill(mygo.Rect{X: x0 + 12, Y: y0 + y - 1.5, W: length, H: 3}, lineInk, 1.5)
+		}
 	}
-	p.FillPath(&path, mat.tint.Alpha(.10))
+	if s.rot != 0 {
+		p.Transform(mygo.Rotation(s.rot*180/math.Pi).Around(s.cx, s.cy), paint)
+	} else {
+		paint()
+	}
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 )
@@ -17,35 +18,88 @@ type SliderProps struct {
 
 // Slider binds a horizontal range to value. The native base handles dragging, arrow keys,
 // Home and End. The drawing and the pointer both measure between the thumb centers.
-func Slider(c *mygo.Context, value *float64, lo, hi float64, props ...SliderProps) mygo.Element {
+func Slider(value *mygo.Signal[float64], lo, hi float64, props ...SliderProps) mygo.Element {
 	p := controlOption(props)
 	p.Disabled = p.Disabled || value == nil || !(hi > lo)
-	value = controlBinding(value)
-	el := mygo.SliderBase(c, value, lo, hi)
+	value = controlSignal(value)
+	var opts []mygo.SliderOptions
+	if p.Step > 0 {
+		opts = append(opts, mygo.SliderOptions{Step: p.Step})
+	}
+	el := mygo.SliderBase(value, lo, hi, opts...)
 	if !el.Valid() {
 		return el
 	}
-	t := theme.Current(c)
-	el.Label(p.AriaLabel).Height(SliderThumb).FillWidth().PaddingX(SliderThumb / 2).Step(p.Step).FocusRing(false)
-	setControlAvailability(el, p.Disabled)
-	var fraction float32
-	if hi > lo && *value > lo {
-		fraction = float32(min(1, (*value-lo)/(hi-lo)))
+	curTheme := theme.Bound()
+	hovered := mygo.NewSignal(false)
+	if !p.Disabled {
+		el.OnHover(func(on bool) { hovered.Set(on) })
 	}
+	el.Label(p.AriaLabel).FocusRing(false).Style(
+		s.Height(SliderThumb), s.Width(s.Fill), s.PaddingX(SliderThumb/2),
+	)
+	setControlAvailability(el, p.Disabled)
+
+	fraction := mygo.NewMemo(func() float32 {
+		v := value.Get()
+		if hi > lo && v > lo {
+			return float32(min(1, (v-lo)/(hi-lo)))
+		}
+		return 0
+	})
+
 	return el.Children(func() {
-		track := mygo.Row(c).Absolute().Start(0).End(0).TopPercent(50).MarginY(-3).Height(6).
-			Radius(3).Clip().Background(theme.Color(t.Colors.Muted)).AccessHidden(true)
+		track := mygo.Row().Style(
+			s.Position(s.Absolute),
+			s.InsetStart(0), s.InsetEnd(0),
+			s.Top(s.Percent(50)), s.MarginY(-3), s.Height(6),
+			s.Radius(3), s.Overflow(s.Clip),
+			s.Background(func() s.Color { return theme.Color(curTheme().Colors.Muted) }),
+		).AccessHidden(true)
 		if !p.Mixed {
 			track.Children(func() {
-				mygo.Box(c).WidthPercent(100 * fraction).FillHeight().Background(theme.Color(t.Colors.Primary))
+				mygo.Box().Style(
+					s.Width(func() s.Length { return s.Percent(100 * fraction.Get()) }),
+					s.Height(s.Fill),
+					s.Background(func() s.Color { return theme.Color(curTheme().Colors.Primary) }),
+				)
 			})
 		}
-		thumb := mygo.Box(c).Absolute().Size(SliderThumb, SliderThumb).Radius(SliderThumb/2).
-			StartPercent(100*fraction).MarginStart(-SliderThumb*fraction).TopPercent(50).MarginY(-SliderThumb/2).
-			Background(theme.Color(t.Colors.Background)).Border(1, theme.Color(t.Colors.Primary)).AccessHidden(true)
-		theme.ApplyShadow(thumb, t.Shadows.Small)
-		if !el.IsDisabled() && (el.Hovered() || el.FocusVisible()) {
-			thumb.Shadow(0, 0, 0, 4, theme.Color(t.Colors.Ring).Alpha(0.5))
-		}
+		mygo.Box().Style(
+			s.Position(s.Absolute),
+			s.Width(SliderThumb), s.Height(SliderThumb), s.Radius(SliderThumb/2),
+			s.Top(s.Percent(50)), s.MarginY(-SliderThumb/2),
+			s.BorderWidth(1),
+			s.Dynamic(func() s.Attr {
+				t := curTheme()
+				f := fraction.Get()
+				attrs := []s.Attr{
+					s.InsetStart(s.Percent(100 * f)),
+					s.MarginStart(-SliderThumb * f),
+					s.Background(theme.Color(t.Colors.Background)),
+					s.BorderColor(theme.Color(t.Colors.Primary)),
+				}
+				if !p.Disabled && (hovered.Get() || el.FocusVisible()) {
+					shadows := make([]s.BoxShadow, 0, len(t.Shadows.Small.Layers)+2)
+					for i := len(t.Shadows.Small.Layers) - 1; i >= 0; i-- {
+						layer := t.Shadows.Small.Layers[i]
+						if layer.Color.A > 0 {
+							shadows = append(shadows, s.BoxShadow{
+								X: layer.X, Y: layer.Y, Blur: layer.Blur, Spread: layer.Spread,
+								Color: theme.Color(layer.Color),
+							})
+						}
+					}
+					if t.Shadows.Small.RingWidth > 0 && t.Shadows.Small.Ring.A > 0 {
+						shadows = append(shadows, s.BoxShadow{Spread: t.Shadows.Small.RingWidth, Color: theme.Color(t.Shadows.Small.Ring)})
+					}
+					shadows = append(shadows, s.BoxShadow{Spread: 4, Color: theme.Color(t.Colors.Ring).Alpha(0.5)})
+					attrs = append(attrs, s.Shadow(shadows))
+				} else {
+					attrs = append(attrs, theme.ShadowAttr(t.Shadows.Small))
+				}
+				return s.Of(attrs...)
+			}),
+		).AccessHidden(true)
 	})
 }

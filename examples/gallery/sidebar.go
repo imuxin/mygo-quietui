@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/folder"
 	"github.com/imuxin/mygo-quietui/icon"
@@ -133,24 +134,37 @@ func (g *gallery) libraryRows(parent string) []workspace.Entry {
 	return rows
 }
 
-func (g *gallery) navigation(c *mygo.Context) mygo.Element {
+func (g *gallery) navigation() mygo.Element {
+	c := mygo.Current()
 	for _, open := range []string{pinsID, libFolder} {
 		if _, initialized := g.expanded[open]; !initialized {
 			g.expanded[open] = true
 		}
 	}
-	return workspace.Sidebar(c, g.sidebarTree(), workspace.SidebarProps{
-		Selected: g.selectedRow(), Expanded: g.expanded, OnSelect: func(id string) { g.openRow(id, c.Now()) }, OnMove: g.moveRow,
-		Menu: func(e workspace.Entry) []ui.MenuItem { return g.rowMenu(c, e.ID) },
-		New: func(e workspace.Entry) []ui.MenuItem {
-			if item, ok := g.libraryItem(e.ID); ok && item.IsFolder {
-				return g.createItems(c, item.ID)
-			}
-			return nil
+	return workspace.SidebarFunc(
+		func() []workspace.Entry {
+			g.treeRevSig.Get()
+			return g.sidebarTree()
 		},
-		Renaming: g.renamingRow,
-		OnRename: func(row, title string, commit bool) { g.finishRename(row, title, commit, c.Now()) },
-	}).Grow(1).MinHeight(0).Label("组件库目录")
+		func() workspace.SidebarProps {
+			g.treeRevSig.Get()
+			return workspace.SidebarProps{
+				Selected: g.selectedRow(),
+				Expanded: g.expanded,
+				OnSelect: func(id string) { g.openRow(id, c.Now()) },
+				OnMove:   g.moveRow,
+				Menu:     func(e workspace.Entry) []ui.MenuItem { return g.rowMenu(e.ID) },
+				New: func(e workspace.Entry) []ui.MenuItem {
+					if item, ok := g.libraryItem(e.ID); ok && item.IsFolder {
+						return g.createItems(item.ID)
+					}
+					return nil
+				},
+				Renaming: g.renamingRow,
+				OnRename: func(row, title string, commit bool) { g.finishRename(row, title, commit, c.Now()) },
+			}
+		},
+	).Style(style.Grow(1), style.MinHeight(0)).Label("组件库目录")
 }
 
 func (g *gallery) openRow(row string, now time.Time) {
@@ -163,7 +177,7 @@ func (g *gallery) openRow(row string, now time.Time) {
 		return
 	}
 	if _, ok := g.byID[target]; ok || g.section(target) != nil {
-		g.navigate(galleryRoute{pageID: target, folderID: g.route().folderID, row: row})
+		g.navigate(galleryRoute{pageID: target, folderID: g.routePeek().folderID, row: row})
 	}
 }
 
@@ -181,6 +195,7 @@ func (g *gallery) moveRow(id, parent, before string) bool {
 			at = slices.Index(pins, b)
 		}
 		g.pinned = slices.Insert(pins, max(0, at), target)
+		g.bumpTree()
 		return true
 	}
 	item, ok := g.libraryItem(id)
@@ -194,7 +209,11 @@ func (g *gallery) moveRow(id, parent, before string) bool {
 			return false
 		}
 	}
-	return g.library.library.Place(item, dest.ID, next)
+	if !g.library.library.Place(item, dest.ID, next) {
+		return false
+	}
+	g.bumpLibrary()
+	return true
 }
 
 func (g *gallery) togglePin(row string) {
@@ -203,6 +222,7 @@ func (g *gallery) togglePin(row string) {
 	} else {
 		g.pinned = append(g.pinned, row)
 	}
+	g.bumpTree()
 }
 
 func (g *gallery) pinItem(row string) ui.MenuItem {
@@ -222,7 +242,7 @@ var revealItem = ui.MenuItem{Label: "在访达中显示", Icon: "folder", Disabl
 
 // rowMenu is the row's "…" and secondary-click menu, after Quiet's row,
 // folder and top-level folder menus.
-func (g *gallery) rowMenu(c *mygo.Context, row string) []ui.MenuItem {
+func (g *gallery) rowMenu(row string) []ui.MenuItem {
 	target := strings.TrimPrefix(row, pinPrefix)
 	item, ok := g.libraryItem(target)
 	switch {
@@ -233,28 +253,30 @@ func (g *gallery) rowMenu(c *mygo.Context, row string) []ui.MenuItem {
 	case item.IsFolder && item.ID == "":
 		return []ui.MenuItem{g.windowItem(target), revealItem}
 	case item.IsFolder:
-		return g.folderMenu(c, row, item)
+		return g.folderMenu(row, item)
 	}
-	return g.documentMenu(c, row, item)
+	return g.documentMenu(row, item)
 }
 
-func (g *gallery) folderMenu(c *mygo.Context, row string, item folder.Item) []ui.MenuItem {
+func (g *gallery) folderMenu(row string, item folder.Item) []ui.MenuItem {
+	c := mygo.Current()
 	s := &g.library
 	return []ui.MenuItem{
 		g.windowItem(rowOf(item)),
 		{Label: "重命名", Icon: "pen-line", OnSelect: func() { g.startRename(row, item) }},
-		{Label: "创建副本", Icon: "copy", OnSelect: func() { s.duplicate(item, c.Now()) }},
+		{Label: "创建副本", Icon: "copy", OnSelect: func() { s.duplicate(item, c.Now()); g.bumpLibrary() }},
 		{Label: "移动到", Icon: "folder-input", OnSelect: func() { g.askMove(item) }},
 		revealItem,
-		{Label: "删除", Icon: "bin", OnSelect: func() { g.deleting = &item }},
+		{Label: "删除", Icon: "bin", OnSelect: func() { g.askDelete(item) }},
 	}
 }
 
-func (g *gallery) documentMenu(c *mygo.Context, row string, item folder.Item) []ui.MenuItem {
+func (g *gallery) documentMenu(row string, item folder.Item) []ui.MenuItem {
+	c := mygo.Current()
 	s := &g.library
 	return []ui.MenuItem{
 		g.windowItem(rowOf(item)),
-		{Label: "创建副本", Icon: "copy", OnSelect: func() { s.duplicate(item, c.Now()) }},
+		{Label: "创建副本", Icon: "copy", OnSelect: func() { s.duplicate(item, c.Now()); g.bumpLibrary() }},
 		{Label: "移动到", Icon: "folder-input", OnSelect: func() { g.askMove(item) }},
 		revealItem,
 		g.pinItem(rowOf(item)),
@@ -265,25 +287,33 @@ func (g *gallery) documentMenu(c *mygo.Context, row string, item folder.Item) []
 		}},
 		{Label: "重命名", Icon: "pen-line", OnSelect: func() { g.startRename(row, item) }},
 		{Kind: ui.MenuSeparator},
-		{Label: "删除", Icon: "bin", Destructive: true, OnSelect: func() { g.deleting = &item }},
+		{Label: "删除", Icon: "bin", Destructive: true, OnSelect: func() { g.askDelete(item) }},
 	}
 }
 
 // sideHeader holds Quiet's two actions at the sidebar's end, clear of the
 // window controls: 添加文件夹, then the toggle that hides the sidebar.
-func (g *gallery) sideHeader(c *mygo.Context) {
-	mygo.Row(c).Height(workspace.HeaderHeight).FillWidth().Shrink(0).Padding(0, sidebarInset+4, 0, max(18, c.TitleBar().Left+6)).
-		Margin(0, 0, -4, 0).AlignItems(mygo.Center).Justify(mygo.End).Gap(2).DragWindow().Children(func() {
-		add := ui.IconButton(c, "folder-plus", "添加文件夹").Size(32, 32).AlignSelf(mygo.Center)
-		ui.Tooltip(c, add, "添加文件夹")
-		if add.Clicked() {
-			g.askFolder("")
-		}
-		hide := ui.IconButton(c, "sidebar", "收起侧栏").Size(32, 32).AlignSelf(mygo.Center)
-		ui.Tooltip(c, hide, "收起侧栏")
-		if hide.Clicked() {
-			g.sideHidden = true
-		}
+func (g *gallery) sideHeader() {
+	c := mygo.Current()
+	titleBar := c.TitleBar()
+	mygo.Row().Style(
+		style.Height(workspace.HeaderHeight),
+		style.Width(style.Fill),
+		style.NoShrink(true),
+		style.Padding(func() style.Edges {
+			return style.Pad(0, sidebarInset+4, 0, max(18, titleBar.Get().Left+6))
+		}),
+		style.Margin(0, 0, -4, 0),
+		style.Align(style.Center),
+		style.Justify(style.End),
+		style.Gap(2),
+	).DragWindow().Children(func() {
+		add := ui.IconButton("folder-plus", "添加文件夹").Style(style.Width(32), style.Height(32), style.AlignSelf(style.Center))
+		ui.Tooltip(add, "添加文件夹")
+		add.OnClick(func() { g.askFolder("") })
+		hide := ui.IconButton("sidebar", "收起侧栏").Style(style.Width(32), style.Height(32), style.AlignSelf(style.Center))
+		ui.Tooltip(hide, "收起侧栏")
+		hide.OnClick(func() { g.setSideHidden(true) })
 	})
 }
 
@@ -291,48 +321,109 @@ func (g *gallery) sideHeader(c *mygo.Context) {
 const sidebarInset = 14
 
 // sideFooter is Quiet's single footer row. In 设置 the same spot reads 返回.
-func (g *gallery) sideFooter(c *mygo.Context) {
-	t := theme.Current(c)
-	label, glyph := "设置", icon.Name("settings-gear")
-	if g.current() == settingsID {
-		label, glyph = "返回", "arrow-left"
-	}
-	mygo.Column(c).Shrink(0).Padding(6, sidebarInset, 10).Children(func() {
-		row := mygo.ButtonBase(c.Key("footer")).Label(label).FillWidth().Justify(mygo.Start).Height(30).PaddingStart(6).PaddingEnd(4).Radius(9).AlignItems(mygo.Center)
-		if row.Hovered() {
-			row.Background(theme.Color(t.Colors.Foreground).Alpha(.045))
+func (g *gallery) sideFooter() {
+	getTheme := theme.Bound()
+	inSettings := func() bool { return g.current() == settingsID }
+	labelFn := func() string {
+		if inSettings() {
+			return "返回"
 		}
+		return "设置"
+	}
+	mygo.Column().Style(style.NoShrink(true), style.Padding(6, sidebarInset, 10)).Children(func() {
+		hovered := mygo.NewSignal(false)
+		row := mygo.ButtonBase().Key("footer").Label(labelFn).Style(
+			style.Width(style.Fill),
+			style.Justify(style.Start),
+			style.Height(30),
+			style.PaddingStart(6),
+			style.PaddingEnd(4),
+			style.Radius(9),
+			style.Align(style.Center),
+			style.Background(func() style.Color {
+				if hovered.Get() {
+					return theme.Color(getTheme().Colors.Foreground).Alpha(.045)
+				}
+				return style.Transparent
+			}),
+		)
+		row.OnHover(hovered.Set)
 		row.Children(func() {
-			mygo.Box(c).Size(20, 20).Shrink(0).Center().MarginEnd(9).Children(func() {
-				icon.Glyph(c, glyph, 18, theme.Color(t.Colors.MutedForeground))
+			mygo.Box().Style(style.Width(20), style.Height(20), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.MarginEnd(9)).Children(func() {
+				mygo.Show(inSettings, func() {
+					icon.Glyph("arrow-left", 18, style.Transparent).Style(
+						style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+					)
+				}, func() {
+					icon.Glyph("settings-gear", 18, style.Transparent).Style(
+						style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+					)
+				})
 			})
-			mygo.Text(c, label).FontSize(13).TextColor(theme.Color(t.Colors.Foreground).Alpha(.85))
+			mygo.Text(labelFn).Style(
+				style.FontSize(13),
+				style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.Foreground).Alpha(.85) }),
+			)
 		})
-		if row.Clicked() {
-			if g.current() == settingsID {
+		row.OnClick(func() {
+			if g.currentPeek() == settingsID {
 				g.travel(-1)
 			} else {
 				g.open(settingsID)
 			}
-		}
+		})
 	})
 }
 
 // sideResizer is a 15-point strip straddling the sidebar's edge. Only the
 // cursor changes at rest; a line shows while it is hovered or dragged.
-func (g *gallery) sideResizer(c *mygo.Context, window float32) {
-	t := theme.Current(c)
-	edge := mygo.Box(c.Key("sidebar-resize")).Absolute().Top(0).Bottom(0).Left(g.sideWidth - 6).Width(15).
-		Cursor(mygo.CursorResizeEW).AccessHidden(true)
-	dx, _, dragging := edge.Dragged()
-	if dragging {
-		g.sideWidth = clampSide(g.sideWidth+dx, window)
-	}
-	if dragging || edge.Hovered() {
-		edge.Children(func() {
-			mygo.Box(c).Absolute().Top(0).Bottom(0).Left(5).Width(2).Radius(1).Background(theme.Color(t.Colors.Primary))
+func (g *gallery) sideResizer(winSize mygo.Reader[mygo.Size]) {
+	getTheme := theme.Bound()
+	hovered := mygo.NewSignal(false)
+	dragging := mygo.NewSignal(false)
+	var lastWinX float32
+
+	edge := mygo.Box().Key("sidebar-resize").Style(
+		style.Position(style.Absolute),
+		style.Top(0),
+		style.Bottom(0),
+		style.Left(func() float32 { return clampSide(g.sideWidthSig.Get(), winSize.Get().Width) - 6 }),
+		style.Width(15),
+		style.Cursor(style.CursorResizeEW),
+	).AccessHidden(true)
+	edge.OnHover(hovered.Set)
+	edge.OnPointer(func(ev mygo.PointerEvent) {
+		if ev.Button != 0 {
+			return
+		}
+		switch ev.Kind {
+		case mygo.PointerPress:
+			dragging.Set(true)
+			lastWinX = ev.Window.X
+		case mygo.PointerMove:
+			if !dragging.Peek() {
+				return
+			}
+			dx := ev.Window.X - lastWinX
+			lastWinX = ev.Window.X
+			g.setSideWidth(clampSide(g.sideWidthSig.Peek()+dx, winSize.Peek().Width))
+		case mygo.PointerRelease, mygo.PointerCancel:
+			dragging.Set(false)
+		}
+	})
+	edge.Children(func() {
+		mygo.Show(func() bool { return dragging.Get() || hovered.Get() }, func() {
+			mygo.Box().Style(
+				style.Position(style.Absolute),
+				style.Top(0),
+				style.Bottom(0),
+				style.Left(5),
+				style.Width(2),
+				style.Radius(1),
+				style.Background(func() style.Color { return theme.Color(getTheme().Colors.Primary) }),
+			)
 		})
-	}
+	})
 }
 
 func clampSide(w, window float32) float32 {
@@ -340,32 +431,44 @@ func clampSide(w, window float32) float32 {
 }
 
 // settings is the page behind the footer row: the gallery's display options.
-func (g *gallery) settings(c *mygo.Context) {
-	t := theme.Current(c)
-	mygo.Column(c.Key(settingsID)).FillWidth().Padding(20, 24, 36).Gap(20).Children(func() {
-		mygo.Text(c, "设置").FontSize(26).FontWeight(600).FixedLineHeight(34).Role(mygo.RoleHeading).Level(1)
-		option := func(label string, selected *int, segments []ui.Segment) bool {
-			changed := false
-			mygo.Column(c.Key(label)).Gap(8).Children(func() {
-				mygo.Text(c, label).FontSize(t.Geo.Caption).TextColor(theme.Color(t.Colors.MutedForeground))
-				changed = ui.Segmented(c, selected, segments, ui.ControlProps{AriaLabel: label}).Changed()
+func (g *gallery) settings() {
+	getTheme := theme.Bound()
+	mygo.Column().Key(settingsID).Style(style.Width(style.Fill), style.Gap(20), style.Padding(20, 24, 36)).Children(func() {
+		mygo.Text("设置").Style(style.FontSize(26), style.FontWeight(600), style.FixedLineHeight(34)).Role(mygo.RoleHeading).Level(1)
+		option := func(label string, selected *mygo.Signal[int], segments []ui.Segment, onChange func(int)) {
+			mygo.Column().Key(label).Style(style.Gap(8)).Children(func() {
+				mygo.Text(label).Style(
+					style.FontSize(func() float32 { return getTheme().Geo.Caption }),
+					style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+				)
+				ui.Segmented(selected, segments, ui.ControlProps{AriaLabel: label}).OnChange(func() {
+					onChange(selected.Peek())
+				})
 			})
-			return changed
 		}
-		look := slices.IndexFunc(looks, func(l look) bool { return l.mode == g.look })
+		lookIndex := func(m appearance) int {
+			return max(0, slices.IndexFunc(looks, func(l look) bool { return l.mode == m }))
+		}
+		lookIdx := mygo.NewSignal(lookIndex(g.lookSig.Peek()))
+		mygo.Watch(g.lookSig.Get, func(m, _ appearance) { lookIdx.Set(lookIndex(m)) })
 		var lookSegments []ui.Segment
 		for _, l := range looks {
 			lookSegments = append(lookSegments, ui.Segment{Label: l.label})
 		}
-		if option("外观", &look, lookSegments) {
-			g.appearance(looks[look].mode)
+		option("外观", lookIdx, lookSegments, func(i int) {
+			g.appearance(looks[i].mode)
+		})
+
+		codeIndex := func(craft bool) int {
+			if craft {
+				return 1
+			}
+			return 0
 		}
-		code := 0
-		if g.craftCodeBlocks {
-			code = 1
-		}
-		if option("代码块样式", &code, []ui.Segment{{Label: "飞书"}, {Label: "Craft"}}) {
-			g.craftCodeBlocks = code == 1
-		}
+		codeIdx := mygo.NewSignal(codeIndex(g.craftCodeBlocksSig.Peek()))
+		mygo.Watch(g.craftCodeBlocksSig.Get, func(craft, _ bool) { codeIdx.Set(codeIndex(craft)) })
+		option("代码块样式", codeIdx, []ui.Segment{{Label: "飞书"}, {Label: "Craft"}}, func(i int) {
+			g.setCraftCodeBlocks(i == 1)
+		})
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/document"
 	"github.com/imuxin/mygo-quietui/document/sample"
@@ -27,6 +28,7 @@ func editorMotionStories() []story {
 		{"table-pins", "表格选择与插入", "拖选一片单元格，再点击表格边缘的小圆点插入行或列。", 108, 456},
 		{"image", "图片选择与缩放", "拖动图片四角调整尺寸。要并排放置，请拖住左侧手柄，将图片移到另一张的左边缘或右边缘。", 92, 348},
 	} {
+		scene := scene
 		stories = append(stories, story{ID: "editor-motion-" + scene.id, Group: "动效", Title: scene.title, Draw: scene.draw})
 	}
 	return stories
@@ -65,33 +67,33 @@ func (s editorScene) page() *document.Page {
 	}
 }
 
-func (s editorScene) mount() func(*mygo.Context) {
+func (s editorScene) mount() func() {
 	page := s.page()
 	opts := document.ViewOptions{ParagraphFocus: s.id == "fold-focus"}
-	return func(c *mygo.Context) { page.ViewWithOptions(c, opts) }
+	return func() { page.ViewWithOptions(opts) }
 }
 
-func (s editorScene) draw(c *mygo.Context) {
-	root := mygo.Column(c).FillWidth().Gap(10)
+func (s editorScene) draw() {
+	root := mygo.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10))
 	if !root.Valid() {
 		return
 	}
-	type study struct {
-		live func(*mygo.Context)
-		film motionPlayback
-	}
-	state := mygo.Local(root, s.id, func() study { return study{live: s.mount(), film: newMotionPlayback(s)} })
+	live := s.mount()
+	film := newMotionPlayback(s)
 	root.Children(func() {
-		ui.Label(c, s.instruction, ui.LabelProps{Muted: true})
-		preview := state.film.controls(c, s.last)
-		stage := mygo.Column(c).FillWidth().MaxWidth(640).MinWidth(0).Height(float32(s.height)).AlignSelf(mygo.Start)
+		ui.Label(s.instruction, ui.LabelProps{Muted: true})
+		film.controls(s.last)
+		stage := mygo.Column().Style(
+			mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(640), mygostyle.MinWidth(0),
+			mygostyle.Height(float32(s.height)), mygostyle.AlignSelf(mygostyle.Start),
+		)
 		stage.Children(func() {
-			if preview {
+			mygo.Show(film.previewing, func() {
 				// Keep both cells of the table gesture on screen in a narrow pane.
-				state.film.drawFrame(c, stage, 360, s.title)
-				return
-			}
-			state.live(c)
+				film.drawFrame(360, s.title)
+			}, func() {
+				live()
+			})
 		})
 	})
 }
@@ -104,74 +106,188 @@ func motionFrameTime(frame int) time.Duration {
 }
 
 type motionPlayback struct {
-	preview, playing bool
-	frame            int
-	started          time.Time
-	recording        motionRecording
+	previewSig *mygo.Signal[bool]
+	playingSig *mygo.Signal[bool]
+	frameSig   *mygo.Signal[int]
+	sliderSig  *mygo.Signal[float64]
+	replayRev  *mygo.Signal[int]
+	started    time.Time
+	recording  motionRecording
 }
 
-func newMotionPlayback(scene motionScene) motionPlayback {
-	return motionPlayback{recording: motionRecording{scene: scene}}
-}
-
-func (s *motionPlayback) controls(c *mygo.Context, last int) bool {
-	if s.playing {
-		s.frame = min(last, int(c.Now().Sub(s.started)*motionFrameRate/time.Second))
-		s.playing = s.frame < last
+func newMotionPlayback(scene motionScene) *motionPlayback {
+	return &motionPlayback{
+		previewSig: mygo.NewSignal(false),
+		playingSig: mygo.NewSignal(false),
+		frameSig:   mygo.NewSignal(0),
+		sliderSig:  mygo.NewSignal(0.0),
+		replayRev:  mygo.NewSignal(0),
+		recording:  motionRecording{scene: scene},
 	}
-	seek := func(n int) { s.frame, s.preview, s.playing = max(0, min(n, last)), true, false }
-	mygo.Row(c).Wrap().FillWidth().Gap(6).AlignItems(mygo.Center).Children(func() {
-		if ui.Button(c, "重播", ui.ButtonProps{Icon: "play", Variant: ui.ButtonOutline, Size: ui.SizeSM}).Clicked() {
-			s.frame, s.started, s.preview, s.playing = 0, c.Now(), true, true
+}
+
+func (s *motionPlayback) previewing() bool { return s.previewSig.Get() }
+
+func (s *motionPlayback) controls(last int) {
+	c := mygo.Current()
+	seek := func(n int) {
+		clamped := max(0, min(n, last))
+		s.frameSig.Set(clamped)
+		s.sliderSig.Set(float64(clamped))
+		s.previewSig.Set(true)
+		s.playingSig.Set(false)
+	}
+	loop := mygo.OnFrame(func(fr mygo.Frame) bool {
+		if !s.playingSig.Peek() {
+			return false
 		}
-		toggle := "继续"
-		if s.playing {
-			toggle = "暂停"
+		elapsed := max(0, fr.Now.Sub(s.started))
+		f := min(last, int(elapsed*motionFrameRate/time.Second))
+		s.frameSig.Set(f)
+		s.sliderSig.Set(float64(f))
+		if f >= last {
+			s.playingSig.Set(false)
+			return false
 		}
-		if ui.Button(c, toggle, ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeSM, Disabled: !s.preview || s.frame == last}).Clicked() {
-			s.playing = !s.playing
-			s.started = c.Now().Add(-motionFrameTime(s.frame))
-		}
-		if ui.IconButton(c, "chevron-left", "上一帧", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeSM, Disabled: s.frame <= 0}).Clicked() {
-			seek(s.frame - 1)
-		}
-		if ui.IconButton(c, "chevron-right", "下一帧", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeSM, Disabled: s.frame == last}).Clicked() {
-			seek(s.frame + 1)
-		}
-		value := float64(s.frame)
-		if mygo.Slider(c, &value, 0, float64(last)).Step(1).Width(118).Label("动效帧").Changed() {
-			seek(int(value))
-		}
-		ui.Label(c, fmt.Sprintf("%d / %d 帧", s.frame, last), ui.LabelProps{Muted: true})
-		if ui.Button(c, "实操", ui.ButtonProps{Variant: ui.ButtonOutline, Size: ui.SizeSM, Disabled: !s.preview}).Clicked() {
-			s.preview, s.playing, s.frame = false, false, 0
+		return true
+	})
+	if !s.playingSig.Peek() {
+		loop.Stop()
+	}
+	mygo.Watch(s.playingSig.Get, func(playing, _ bool) {
+		if playing {
+			loop.Start()
+		} else {
+			loop.Stop()
 		}
 	})
-	if s.playing {
-		c.AnimationFrame()
-	}
-	return s.preview
+	mygo.OnCleanup(loop.Stop)
+
+	mygo.Row().Style(mygostyle.Wrap(true), mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
+		ui.Button("重播", ui.ButtonProps{Icon: "play", Variant: ui.ButtonOutline, Size: ui.SizeSM}).OnClick(func() {
+			s.frameSig.Set(0)
+			s.sliderSig.Set(0)
+			s.started = c.Now()
+			s.replayRev.Set(s.replayRev.Peek() + 1)
+			s.previewSig.Set(true)
+			s.playingSig.Set(true)
+		})
+		mygo.Show(s.playingSig, func() {
+			ui.Button("暂停", ui.ButtonProps{
+				Variant:      ui.ButtonGhost,
+				Size:         ui.SizeSM,
+				DisabledWhen: func() bool { return !s.previewSig.Get() || s.frameSig.Get() == last },
+			}).OnClick(func() {
+				s.playingSig.Set(false)
+				s.started = c.Now().Add(-motionFrameTime(s.frameSig.Peek()))
+			})
+		}, func() {
+			ui.Button("继续", ui.ButtonProps{
+				Variant:      ui.ButtonGhost,
+				Size:         ui.SizeSM,
+				DisabledWhen: func() bool { return !s.previewSig.Get() || s.frameSig.Get() == last },
+			}).OnClick(func() {
+				s.started = c.Now().Add(-motionFrameTime(s.frameSig.Peek()))
+				s.playingSig.Set(true)
+			})
+		})
+		ui.IconButton("chevron-left", "上一帧", ui.ButtonProps{
+			Variant:      ui.ButtonGhost,
+			Size:         ui.SizeSM,
+			DisabledWhen: func() bool { return s.frameSig.Get() <= 0 },
+		}).OnClick(func() {
+			seek(s.frameSig.Peek() - 1)
+		})
+		ui.IconButton("chevron-right", "下一帧", ui.ButtonProps{
+			Variant:      ui.ButtonGhost,
+			Size:         ui.SizeSM,
+			DisabledWhen: func() bool { return s.frameSig.Get() == last },
+		}).OnClick(func() {
+			seek(s.frameSig.Peek() + 1)
+		})
+		mygo.StepSlider(s.sliderSig, 0, float64(last), 1).Style(mygostyle.Width(118)).Label("动效帧").OnChange(func() {
+			seek(int(s.sliderSig.Peek()))
+		})
+		mygo.Dynamic(func() {
+			ui.Label(fmt.Sprintf("%d / %d 帧", s.frameSig.Get(), last), ui.LabelProps{Muted: true})
+		})
+		ui.Button("实操", ui.ButtonProps{
+			Variant:      ui.ButtonOutline,
+			Size:         ui.SizeSM,
+			DisabledWhen: func() bool { return !s.previewSig.Get() },
+		}).OnClick(func() {
+			s.previewSig.Set(false)
+			s.playingSig.Set(false)
+			s.frameSig.Set(0)
+			s.sliderSig.Set(0)
+			s.replayRev.Set(s.replayRev.Peek() + 1)
+		})
+	})
 }
 
-func (s *motionPlayback) drawFrame(c *mygo.Context, stage mygo.Element, minWidth int, title string) {
-	bounds := stage.Bounds()
-	width, height := int(math.Round(float64(bounds.W))), int(math.Round(float64(bounds.H)))
-	if width < 1 || height < 1 {
-		c.Invalidate()
-		return
+func (s *motionPlayback) drawFrame(minWidth int, title string) {
+	c := mygo.Current()
+	getTheme := theme.Bound()
+	errSig := mygo.NewSignal("")
+	var canvas mygo.Element
+	var targetFrame, targetRev int
+	var targetStyle *token.Theme
+	var targetPrefs mygo.Preferences
+
+	type drawKey struct {
+		frame int
+		rev   int
+		style *token.Theme
+		prefs mygo.Preferences
 	}
-	format := recordingFormat{width: max(width, minWidth), height: height, style: theme.Current(c), prefs: c.Preferences()}
-	pixels, err := s.recording.seek(s.frame, format)
-	if err != nil {
-		s.playing = false
-		mygo.Text(c, err.Error()).Role(mygo.RoleAlert)
-		return
-	}
-	mygo.Image(c, pixels).Fill().Fit(mygo.Contain).Label(title + "回放")
+	mygo.Watch(func() drawKey {
+		return drawKey{
+			frame: s.frameSig.Get(),
+			rev:   s.replayRev.Get(),
+			style: getTheme(),
+			prefs: c.Preferences(),
+		}
+	}, func(k, _ drawKey) {
+		targetFrame, targetRev, targetStyle, targetPrefs = k.frame, k.rev, k.style, k.prefs
+		if errSig.Peek() != "" && (k.frame < s.recording.frame || k.rev != s.recording.rev || k.style != s.recording.format.style || k.prefs != s.recording.format.prefs) {
+			errSig.Set("")
+		}
+		if canvas.Valid() {
+			canvas.Repaint()
+		}
+	})
+
+	mygo.Show(func() bool { return errSig.Get() != "" }, func() {
+		mygo.Text(errSig).Role(mygo.RoleAlert)
+	}, func() {
+		canvas = mygo.Box().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).
+			Role(mygo.RoleImage).Label(title + "回放")
+		mygo.OnCleanup(func() { canvas = mygo.Element{} })
+		canvas.Draw(func(p *mygo.Painter, r mygo.Rect) {
+			width, height := int(math.Round(float64(r.W))), int(math.Round(float64(r.H)))
+			if width < 1 || height < 1 || targetStyle == nil {
+				return
+			}
+			format := recordingFormat{width: max(width, minWidth), height: height, style: targetStyle, prefs: targetPrefs}
+			// Drive the offscreen Tester during paint, outside any reactive Watch or
+			// Handle batch, so the inner engine gets its own root owner and flushes
+			// every reactive effect synchronously between scripted frames.
+			pixels, err := s.recording.seek(targetFrame, targetRev, format)
+			if err != nil {
+				msg := err.Error()
+				c.Post(func() {
+					s.playingSig.Set(false)
+					errSig.Set(msg)
+				})
+				return
+			}
+			p.Image(pixels, r, mygo.Contain)
+		})
+	})
 }
 
 type motionScene interface {
-	mount() func(*mygo.Context)
+	mount() func()
 	input(*motionInput, int) error
 }
 
@@ -186,21 +302,29 @@ type recordingFormat struct {
 type motionRecording struct {
 	scene  motionScene
 	format recordingFormat
+	rev    int
 	window *motionInput
 	frame  int
 	pixels *mygo.Bitmap
 	err    error
 }
 
-func (r *motionRecording) seek(frame int, format recordingFormat) (*mygo.Bitmap, error) {
-	if r.window == nil || r.format != format || frame < r.frame {
+func (r *motionRecording) seek(frame, rev int, format recordingFormat) (*mygo.Bitmap, error) {
+	if r.window == nil || r.format != format || r.rev != rev || frame < r.frame {
 		view := r.scene.mount()
-		t := mygo.NewTesterWith(func(c *mygo.Context) {
-			theme.Apply(c, format.style)
-			mygo.Column(c).Fill().Background(theme.Color(format.style.Colors.Background)).Children(func() { view(c) })
-		}, format.width, format.height, mygo.TesterOptions{Now: time.Unix(946684800, 0), Preferences: format.prefs})
+		t := mygo.NewTesterWith(func() {
+			theme.Apply(format.style)
+			mygo.Column().Style(
+				mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),
+				mygostyle.Background(theme.Color(format.style.Colors.Background)),
+			).Children(func() { view() })
+		}, float32(format.width), float32(format.height), mygo.TesterOptions{
+			Now:          time.Unix(946684800, 0),
+			ReduceMotion: format.prefs.ReduceMotion,
+			Preferences:  format.prefs,
+		})
 		r.window = &motionInput{Tester: t}
-		r.format, r.frame, r.pixels, r.err = format, 0, nil, nil
+		r.format, r.rev, r.frame, r.pixels, r.err = format, rev, 0, nil, nil
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -240,7 +364,7 @@ func (r *motionInput) point(label string, x, y float32) (mygo.Point, error) {
 func (r *motionInput) hover(label string) error {
 	p, err := r.point(label, .5, .5)
 	if err == nil {
-		r.Move(p.X, p.Y)
+		r.MoveTo(p)
 	}
 	return err
 }
@@ -255,9 +379,9 @@ func (s editorScene) input(r *motionInput, n int) error {
 		case n == 42:
 			return r.pressToward(grip, .3, .65, "在岸边补拍渡船。", .35, .75)
 		case n == 43:
-			r.Move(r.from.X+2, r.from.Y)
+			r.MoveTo(mygo.Point{X: r.from.X + 2, Y: r.from.Y})
 		case n == 44:
-			r.Move(r.from.X+2.25, r.from.Y)
+			r.MoveTo(mygo.Point{X: r.from.X + 2.25, Y: r.from.Y})
 		case n > 44 && n <= 60:
 			r.moveAlong(float32(n-44) / 16)
 		case s.id == "block-return" && n > 60 && n <= 67:
@@ -266,7 +390,7 @@ func (s editorScene) input(r *motionInput, n int) error {
 			if s.id == "block-return" {
 				r.Key(0, mygo.KeyEscape)
 			}
-			r.Release(r.to.X, r.to.Y)
+			r.Release(r.to)
 		}
 	case "fold-focus":
 		switch n {
@@ -288,7 +412,7 @@ func (s editorScene) input(r *motionInput, n int) error {
 		case n > 5 && n <= 15:
 			r.moveAlong(float32(n-5) / 10)
 		case n == 18:
-			r.Release(r.to.X, r.to.Y)
+			r.Release(r.to)
 		case n == 30:
 			return r.hover("在第 2 列前插入列")
 		case n == 49:
@@ -311,13 +435,13 @@ func (s editorScene) input(r *motionInput, n int) error {
 				return err
 			}
 			r.from, r.to = corner, mygo.Point{X: corner.X + 54, Y: corner.Y + 20}
-			r.Press(corner.X, corner.Y)
+			r.Press(corner, 0)
 		case n > 38 && n <= 60:
 			r.moveAlong(float32(n-38) / 22)
 		case n == 64:
-			r.Release(r.to.X, r.to.Y)
+			r.Release(r.to)
 		case n == 78:
-			r.Move(4, 4)
+			r.MoveTo(mygo.Point{X: 4, Y: 4})
 		}
 	}
 	return nil
@@ -333,10 +457,10 @@ func (r *motionInput) pressToward(label string, x, y float32, target string, tx,
 		return err
 	}
 	r.from, r.to = from, to
-	r.Press(from.X, from.Y)
+	r.Press(from, 0)
 	return nil
 }
 
 func (r *motionInput) moveAlong(k float32) {
-	r.Move(r.from.X+(r.to.X-r.from.X)*k, r.from.Y+(r.to.Y-r.from.Y)*k)
+	r.MoveTo(mygo.Point{X: r.from.X + (r.to.X-r.from.X)*k, Y: r.from.Y + (r.to.Y-r.from.Y)*k})
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 )
@@ -13,46 +14,47 @@ type PopoverProps struct {
 	AriaLabel string
 }
 
-type popoverOpenKey struct{}
-
 // Popover binds anchor's activation to a padded panel. Pass the button itself
-// without separately toggling open on its click. A nil open stores the flag on
-// anchor. The native popover places its tab stops after anchor, flips at a window
-// edge, and dismisses on Escape or an outside press.
-func Popover(c *mygo.Context, open *bool, anchor mygo.Element, body func(), props ...PopoverProps) mygo.Element {
-	if !c.Valid() || !anchor.Valid() {
-		return mygo.Element{}
+// without separately toggling open on its click. A nil open stores the flag locally.
+// The native popover places its tab stops after anchor, flips at a window edge,
+// and dismisses on Escape or an outside press.
+func Popover(open *mygo.Signal[bool], anchor mygo.Element, body func(), props ...PopoverProps) {
+	if !anchor.Valid() {
+		return
 	}
 	if open == nil {
-		open = mygo.Local(anchor, popoverOpenKey{}, func() bool { return false })
+		open = mygo.NewSignal(false)
 	}
-	if anchor.IsDisabled() {
-		*open = false
-	} else if anchor.Clicked() {
-		*open = !*open
-	}
+	anchor.OnClick(func() {
+		open.Set(!open.Peek())
+	})
 	anchor.HasPopup(mygo.PopupDialog)
-	p, t := controlOption(props), theme.Current(c)
-	panel := mygo.PopoverBase(c, anchor, open, func(panel mygo.Element) {
-		if p.AlignEnd {
-			panel.AttachTo(anchor, mygo.AnchorBottomEnd, mygo.AnchorTopEnd)
-		}
-		width, _ := c.Size()
+	p := controlOption(props)
+	place := mygo.Placement{Side: mygo.SideBottom, Align: s.Start, Offset: 4, EdgeMargin: 8}
+	if p.AlignEnd {
+		place.Align = s.End
+	}
+	c := mygo.Current()
+	curTheme := theme.Bound()
+	winSize := c.Size()
+	mygo.PopoverBase(anchor, open, func(panel mygo.Element) {
+		t := mygo.Untrack(curTheme)
 		preferred := p.Width
 		if preferred <= 0 {
 			preferred = 288
 		}
-		panel.Column().Width(min(preferred, max(0, width-16))).AttachEdgeMargin(8).Margin(4, 0, 0, 0).
-			Role(mygo.RoleDialog).Label(p.AriaLabel).TextColor(theme.Color(t.Colors.Foreground)).FontSize(t.Geo.Body)
+		panel.Style(
+			s.Direction(s.Vertical),
+			s.Width(func() s.Length { return s.Px(min(preferred, max(0, winSize.Get().Width-16))) }),
+			s.TextColor(theme.Color(t.Colors.Foreground)),
+			s.FontSize(t.Geo.Body),
+			theme.ShadowAttr(t.Shadows.Popover),
+		).Role(mygo.RoleDialog).Label(p.AriaLabel)
 		theme.Surface(panel, theme.Color(t.Colors.Popover), t.Geo.ControlRadius)
-		theme.ApplyShadow(panel, t.Shadows.Popover)
-		ScrollArea(c, nil, body, ScrollAreaProps{Padding: 16, Radius: t.Geo.ControlRadius}).Gap(16).MinHeight(0).Shrink(1)
-	})
-	anchor.Expanded(*open)
-	if panel.Valid() {
 		anchor.Controls(panel)
-	}
-	return panel
+		ScrollArea(nil, body, ScrollAreaProps{Padding: 16, Radius: t.Geo.ControlRadius}).
+			Style(s.Gap(16), s.MinHeight(0))
+	}, place)
 }
 
 // DialogProps lays out a heading and description, optional body, and trailing
@@ -67,24 +69,27 @@ type DialogProps struct {
 
 // Dialog shows a modal card while open is true. The native backdrop traps and
 // restores keyboard focus, blocks the window behind it, and dismisses on Escape
-// or a backdrop click. A nil flag leaves the dialog closed.
-func Dialog(c *mygo.Context, open *bool, title string, props ...DialogProps) mygo.Element {
-	return quietDialog(c, open, title, controlOption(props), false)
+// or a backdrop click. A nil signal leaves the dialog closed.
+func Dialog(open *mygo.Signal[bool], title string, props ...DialogProps) {
+	quietDialog(open, title, controlOption(props), false)
 }
 
 // AlertDialog shows a question answered by its footer. It has an alert-dialog
 // role, a larger heading and no close button. Escape and a backdrop click cancel.
-func AlertDialog(c *mygo.Context, open *bool, title string, props ...DialogProps) mygo.Element {
-	return quietDialog(c, open, title, controlOption(props), true)
+func AlertDialog(open *mygo.Signal[bool], title string, props ...DialogProps) {
+	quietDialog(open, title, controlOption(props), true)
 }
 
-func quietDialog(c *mygo.Context, open *bool, title string, p DialogProps, alert bool) mygo.Element {
-	if !c.Valid() || open == nil || !*open {
-		return mygo.Element{}
+func quietDialog(open *mygo.Signal[bool], title string, p DialogProps, alert bool) {
+	if open == nil {
+		return
 	}
-	t := theme.Current(c)
-	return mygo.DialogBase(c, open, func(back, panel mygo.Element) {
-		back.Background(theme.Color(t.Colors.Overlay))
+	c := mygo.Current()
+	curTheme := theme.Bound()
+	winSize := c.Size()
+	mygo.DialogBase(open, func(back, panel mygo.Element) {
+		t := mygo.Untrack(curTheme)
+		back.Style(s.Background(theme.Color(t.Colors.Overlay)))
 		role, width, titleSize, titleLine, headerGap := mygo.RoleDialog, float32(448), t.Geo.Body, t.Geo.Body, float32(8)
 		if alert {
 			role, width, titleSize, titleLine, headerGap = mygo.RoleAlertDialog, 512, 18, 28, 6
@@ -92,37 +97,45 @@ func quietDialog(c *mygo.Context, open *bool, title string, p DialogProps, alert
 		if p.Width > 0 {
 			width = p.Width
 		}
-		vw, vh := c.Size()
-		panel.Column().Role(role).Label(title).Description(p.Description).Width(min(width, max(0, vw-16))).MaxHeight(max(0, vh-16)).
-			Padding(24).Gap(24).FontSize(t.Geo.Body).TextColor(theme.Color(t.Colors.Foreground))
+		panel.Style(
+			s.Direction(s.Vertical),
+			s.Width(func() s.Length { return s.Px(min(width, max(0, winSize.Get().Width-16))) }),
+			s.MaxHeight(func() s.Length { return s.Px(max(0, winSize.Get().Height-16)) }),
+			s.Padding(24), s.Gap(24),
+			s.FontSize(t.Geo.Body), s.TextColor(theme.Color(t.Colors.Foreground)),
+			theme.ShadowAttr(t.Shadows.Dialog),
+		).Role(role).Label(title).Description(p.Description)
 		theme.Surface(panel, theme.Color(t.Colors.Popover), t.Geo.CardRadius)
-		theme.ApplyShadow(panel, t.Shadows.Dialog)
 		closable := !alert && !p.HideClose
 		if title != "" || p.Description != "" {
-			header := mygo.Column(c).Gap(headerGap)
+			header := mygo.Column().Style(s.Gap(headerGap))
 			if closable {
-				header.PaddingEnd(32)
+				header.Style(s.PaddingEnd(32))
 			}
 			header.Children(func() {
 				if title != "" {
-					mygo.Text(c, title).Role(mygo.RoleHeading).Level(2).FontSize(titleSize).FixedLineHeight(titleLine)
+					mygo.Text(title).Role(mygo.RoleHeading).Level(2).Style(
+						s.FontSize(titleSize), s.FixedLineHeight(titleLine),
+					)
 				}
 				if p.Description != "" {
-					mygo.Text(c, p.Description).FixedLineHeight(20).TextColor(theme.Color(t.Colors.MutedForeground))
+					mygo.Text(p.Description).Style(
+						s.FixedLineHeight(20), s.TextColor(theme.Color(t.Colors.MutedForeground)),
+					)
 				}
 			})
 		}
 		if p.Body != nil {
-			ScrollArea(c, nil, p.Body, ScrollAreaProps{Padding: 4}).Margin(-4).Shrink(1).MinHeight(0)
+			ScrollArea(nil, p.Body, ScrollAreaProps{Padding: 4}).Style(s.Margin(-4), s.MinHeight(0))
 		}
 		if p.Footer != nil {
-			mygo.Row(c).Wrap().Gap(8).Justify(mygo.End).Shrink(0).Children(p.Footer)
+			mygo.Row().Style(s.Wrap(true), s.Gap(8), s.Justify(s.End), s.NoShrink(true)).Children(p.Footer)
 		}
 		if closable {
 			label := controlName(p.CloseLabel, "关闭")
-			if IconButton(c, "x", label, ButtonProps{Variant: ButtonGhost, Size: SizeSM}).Absolute().Top(16).Right(16).Clicked() {
-				*open = false
-			}
+			IconButton("x", label, ButtonProps{Variant: ButtonGhost, Size: SizeSM}).
+				Style(s.Position(s.Absolute), s.Top(16), s.Right(16)).
+				OnClick(func() { open.Set(false) })
 		}
 	})
 }
@@ -141,41 +154,52 @@ type TooltipProps struct{ Side TooltipSide }
 // Tooltip attaches Quiet's arrow and inverted bubble to anchor. It supplies the
 // accessible description immediately. Quiet's presets show the bubble on hover
 // or keyboard focus. A press, Escape, or opening the anchor's popup hides it.
-func Tooltip(c *mygo.Context, anchor mygo.Element, text string, props ...TooltipProps) mygo.Element {
-	if !c.Valid() || !anchor.Valid() || text == "" {
-		return mygo.Element{}
+func Tooltip(anchor mygo.Element, text string, props ...TooltipProps) {
+	if !anchor.Valid() || text == "" {
+		return
 	}
-	anchor.Description(text)
-	p, t := controlOption(props), theme.Current(c)
-	return mygo.TooltipBase(c, anchor, func(tip mygo.Element) {
-		vw, _ := c.Size()
-		fill := theme.Color(t.Colors.Foreground)
-		tip.MaxWidth(max(0, vw-8)).Padding(6, 12).FontSize(t.Geo.Caption).FixedLineHeight(16).TextColor(theme.Color(t.Colors.Background)).Label(text)
-		theme.Surface(tip, fill, t.Geo.ControlRadius)
-		switch p.Side {
-		case TooltipAbove:
-			tip.AttachTo(anchor, mygo.AnchorTop, mygo.AnchorBottom).Margin(0, 0, 10, 0)
-		case TooltipRight:
-			tip.AttachTo(anchor, mygo.AnchorRight, mygo.AnchorLeft).Margin(0, 0, 0, 10)
-		default:
-			tip.AttachTo(anchor, mygo.AnchorBottom, mygo.AnchorTop).Margin(10, 0, 0, 0)
+	TooltipFunc(anchor, func() string { return text }, props...)
+}
+
+// TooltipFunc attaches Quiet's arrow and inverted bubble to anchor with text
+// read reactively from textFn.
+func TooltipFunc(anchor mygo.Element, textFn func() string, props ...TooltipProps) {
+	if !anchor.Valid() || textFn == nil {
+		return
+	}
+	c := mygo.Current()
+	curTheme := theme.Bound()
+	winSize := c.Size()
+	mygo.TooltipBase(anchor, textFn, func(tip mygo.Element) {
+		if mygo.Untrack(textFn) == "" {
+			return
 		}
-		tip.Children(func() { mygo.Text(c, text) })
-		a := anchor.Bounds()
+		t := mygo.Untrack(curTheme)
+		fill := theme.Color(t.Colors.Foreground)
+		tip.Style(
+			s.MaxWidth(func() s.Length { return s.Px(max(0, winSize.Get().Width-8)) }),
+			s.Padding(6, 12),
+			s.FontSize(t.Geo.Caption),
+			s.FixedLineHeight(16),
+			s.TextColor(theme.Color(t.Colors.Background)),
+		).Label(textFn)
+		theme.Surface(tip, fill, t.Geo.ControlRadius)
+		tip.Children(func() { mygo.Text(textFn) })
 		tip.DrawOver(func(p *mygo.Painter, r mygo.Rect) {
-			_, side := tip.AttachedAnchors()
+			a := anchor.Bounds()
+			side := tip.AttachedPlacement().Side
 			var path mygo.Path
-			if side == mygo.AnchorLeft || side == mygo.AnchorRight {
+			if side == mygo.SideLeft || side == mygo.SideRight {
 				y := max(r.Y+10, min(r.Y+r.H-10, a.Y+a.H/2))
 				x, dx := r.X, float32(-4.4)
-				if side == mygo.AnchorRight {
+				if side == mygo.SideLeft {
 					x, dx = r.X+r.W, -dx
 				}
 				path.MoveTo(x, y-5).LineTo(x+dx, y-.8).LineTo(x+dx, y+.8).LineTo(x, y+5)
 			} else {
 				x := max(r.X+10, min(r.X+r.W-10, a.X+a.W/2))
 				y, dy := r.Y, float32(-4.4)
-				if side == mygo.AnchorBottom {
+				if side == mygo.SideTop {
 					y, dy = r.Y+r.H, -dy
 				}
 				path.MoveTo(x-5, y).LineTo(x-.8, y+dy).LineTo(x+.8, y+dy).LineTo(x+5, y)

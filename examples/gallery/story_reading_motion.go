@@ -3,6 +3,7 @@ package main
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/document"
 	"github.com/imuxin/mygo-quietui/document/sample"
@@ -23,6 +24,7 @@ func readingMotionStories() []story {
 	}
 	stories := make([]story, 0, len(scenes))
 	for _, scene := range scenes {
+		scene := scene
 		stories = append(stories, story{ID: "reading-motion-" + scene.id, Group: "动效", Title: scene.title, Draw: scene.draw})
 	}
 	return stories
@@ -61,51 +63,62 @@ func (scene readingScene) sample() readingSample {
 	return readingSample{page: page, prefs: document.ReadingPreferences{Typewriter: true, ViewOptions: document.ViewOptions{ParagraphFocus: true}}}
 }
 
-func (s *readingSample) show(c *mygo.Context, scene readingScene) {
+func (s *readingSample) show(scene readingScene) {
 	if scene.id == "typewriter" {
-		s.page.Viewport(c, &s.prefs).Fill()
+		s.page.Viewport(&s.prefs).Style(style.Width(style.Fill), style.Height(style.Fill))
 	} else {
-		s.page.View(c)
+		s.page.View()
 	}
 }
 
-func (scene readingScene) mount() func(*mygo.Context) {
+func (scene readingScene) mount() func() {
 	s := scene.sample()
-	return func(c *mygo.Context) { s.show(c, scene) }
+	return func() { s.show(scene) }
 }
 
-func (scene readingScene) draw(c *mygo.Context) {
-	type study struct {
-		live readingSample
-		film motionPlayback
-	}
-	root := mygo.Column(c).FillWidth().MinWidth(0).Gap(8)
-	s := mygo.Local(root, scene.id, func() study { return study{live: scene.sample(), film: newMotionPlayback(scene)} })
+func (scene readingScene) draw() {
+	root := mygo.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8))
+	live := scene.sample()
+	liveRev := mygo.NewSignal[uint64](0)
+	typewriterSig := mygo.NewSignal(live.prefs.Typewriter)
+	paragraphFocusSig := mygo.NewSignal(live.prefs.ParagraphFocus)
+	film := newMotionPlayback(scene)
 	root.Children(func() {
-		ui.Label(c, scene.help, ui.LabelProps{Muted: true})
-		preview := s.film.controls(c, scene.last)
-		if !preview {
-			mygo.Row(c).Wrap().Gap(8).AlignItems(mygo.Center).Children(func() {
+		ui.Label(scene.help, ui.LabelProps{Muted: true})
+		film.controls(scene.last)
+		mygo.Show(func() bool { return !film.previewing() }, func() {
+			mygo.Row().Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if scene.id == "typewriter" {
-					ui.Checkbox(c, &s.live.prefs.Typewriter, "打字机模式")
-					ui.Checkbox(c, &s.live.prefs.ParagraphFocus, "段落聚焦")
+					ui.Checkbox(typewriterSig, "打字机模式").OnChange(func() {
+						live.prefs.Typewriter = typewriterSig.Peek()
+						liveRev.Set(liveRev.Peek() + 1)
+					})
+					ui.Checkbox(paragraphFocusSig, "段落聚焦").OnChange(func() {
+						live.prefs.ParagraphFocus = paragraphFocusSig.Peek()
+						liveRev.Set(liveRev.Peek() + 1)
+					})
 				}
-				if ui.Button(c, "重置样例", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS}).Clicked() {
-					s.live = scene.sample()
-				}
+				ui.Button("重置样例", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS}).OnClick(func() {
+					live = scene.sample()
+					typewriterSig.Set(live.prefs.Typewriter)
+					paragraphFocusSig.Set(live.prefs.ParagraphFocus)
+					liveRev.Set(liveRev.Peek() + 1)
+				})
 			})
-		}
-		stage := mygo.Column(c).FillWidth().MaxWidth(820).MinWidth(0).Height(320).AlignSelf(mygo.Start)
+		})
+		stage := mygo.Column().Style(style.Width(style.Fill), style.MaxWidth(820), style.MinWidth(0), style.Height(320), style.AlignSelf(style.Start))
 		stage.Children(func() {
-			if !preview {
-				s.live.show(c, scene)
-				return
-			}
-			minWidth := 0
-			if scene.id == "columns" {
-				minWidth = 720
-			}
-			s.film.drawFrame(c, stage, minWidth, scene.title)
+			mygo.Show(film.previewing, func() {
+				minWidth := 0
+				if scene.id == "columns" {
+					minWidth = 720
+				}
+				film.drawFrame(minWidth, scene.title)
+			}, func() {
+				mygo.DynamicOn(liveRev.Get, func(_ uint64) {
+					live.show(scene)
+				})
+			})
 		})
 	})
 }
@@ -117,7 +130,7 @@ func (scene readingScene) input(t *motionInput, n int) error {
 		case 2, 18:
 			return t.hover("潮汐预报")
 		case 12, 115:
-			t.Move(2, 2)
+			t.MoveTo(mygo.Point{X: 2, Y: 2})
 		case 92:
 			return t.hover("更多链接操作")
 		case 104:
@@ -146,7 +159,7 @@ func (scene readingScene) input(t *motionInput, n int) error {
 			t.Key(0, mygo.KeyEnter)
 			t.Type("是远处渡船的汽笛。")
 		case 50:
-			t.Scroll(80, 80, 0, 46)
+			t.Scroll(mygo.Point{X: 80, Y: 80}, 0, 46)
 		case 66:
 			t.Key(0, mygo.KeyUp)
 		case 90:
@@ -157,9 +170,9 @@ func (scene readingScene) input(t *motionInput, n int) error {
 		case 4, 18:
 			return t.Click("选择图片「极光观测底片」")
 		case 35:
-			t.Pinch(120, 90, 2)
+			t.Pinch(mygo.Point{X: 120, Y: 90}, 2)
 		case 46:
-			t.Scroll(120, 90, 36, 22)
+			t.Scroll(mygo.Point{X: 120, Y: 90}, 36, 22)
 		case 58:
 			t.Key(0, mygo.KeyUp)
 		case 72:

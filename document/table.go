@@ -3,14 +3,15 @@ package document
 import (
 	"slices"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
 // Cell owns its document blocks and its rectangular area. Every covered slot resolves to this cell.
 type Cell struct {
 	Blocks               Blocks
-	Background           mygo.Color
-	Vertical             mygo.Align
+	Background           s.Color
+	Vertical             s.Alignment
 	row, col, rows, cols int
 }
 
@@ -35,6 +36,33 @@ type Table struct {
 	widths                         []float32
 	anchor, cursor                 cellPoint
 	selected, editing, focusEditor bool
+	rev                            *mygo.Signal[uint64]
+	focus                          *editFocus
+}
+
+func (t *Table) revision() *mygo.Signal[uint64] {
+	if t.rev == nil {
+		t.rev = mygo.NewSignal[uint64](0)
+	}
+	return t.rev
+}
+
+func (t *Table) focusState() *editFocus {
+	if t.focus == nil {
+		t.focus = newEditFocus(t.focusEditor)
+	}
+	return t.focus
+}
+
+func (t *Table) bump() {
+	if t.rev != nil {
+		t.rev.Set(t.rev.Peek() + 1)
+	}
+}
+
+func (t *Table) isEditingCell(cell *Cell) bool {
+	t.revision().Get()
+	return t.editing && t.At(t.cursor.row, t.cursor.col) == cell
 }
 
 // NewTable creates a rectangular table, with at least one row and column. At returns its writable cells.
@@ -47,6 +75,7 @@ func NewTable(rows, cols int) *Table {
 	t.buildGrid(max(1, rows), nil)
 	return t
 }
+
 func (t *Table) Rows() int    { return len(t.grid) }
 func (t *Table) Columns() int { return len(t.widths) }
 
@@ -57,11 +86,14 @@ func (t *Table) At(row, col int) *Cell {
 	}
 	return t.grid[row][col]
 }
+
 func (t *Table) SetColumnWidth(col int, width float32) {
 	if col >= 0 && col < len(t.widths) && width > 0 {
 		t.widths[col] = max(50, width)
+		t.bump()
 	}
 }
+
 func (t *Table) buildGrid(rows int, cells []*Cell) {
 	t.grid = make([][]*Cell, rows)
 	for r := range t.grid {
@@ -82,6 +114,7 @@ func (t *Table) buildGrid(rows int, cells []*Cell) {
 		}
 	}
 }
+
 func (t *Table) origins() []*Cell {
 	var cells []*Cell
 	for r, row := range t.grid {
@@ -93,6 +126,7 @@ func (t *Table) origins() []*Cell {
 	}
 	return cells
 }
+
 func (t *Table) rectangle(a, b cellPoint) CellRange {
 	bounds := CellRange{min(a.row, b.row), min(a.col, b.col), max(a.row, b.row), max(a.col, b.col)}
 	for {
@@ -119,13 +153,17 @@ func (t *Table) Select(top, left, bottom, right int) bool {
 		return false
 	}
 	t.anchor, t.cursor = cellPoint{top, left}, cellPoint{bottom, right}
-	t.selected, t.editing = true, false
+	t.selected, t.editing, t.focusEditor = true, false, false
+	t.focus.clear()
+	t.bump()
 	return true
 }
 
 // ClearSelection leaves the table in reading mode.
 func (t *Table) ClearSelection() {
 	t.selected, t.editing, t.focusEditor = false, false, false
+	t.focus.clear()
+	t.bump()
 }
 
 func (t *Table) editAt(row, col int) {
@@ -135,11 +173,15 @@ func (t *Table) editAt(row, col int) {
 	}
 	t.anchor, t.cursor = cellPoint{cell.row, cell.col}, cellPoint{cell.row, cell.col}
 	t.selected, t.editing, t.focusEditor = false, true, true
+	t.focusState().request()
+	t.bump()
 }
 
 func (t *Table) exitEdit() {
 	t.editing, t.focusEditor = false, false
 	t.selected = true
+	t.focus.clear()
+	t.bump()
 }
 
 // stepCell moves the text caret to the next or previous cell in reading order.
@@ -178,6 +220,7 @@ func (t *Table) clearSelectionCells() {
 			cell.Blocks = Blocks{P("")}
 		}
 	}
+	t.bump()
 }
 
 func (t *Table) Selection() (CellRange, bool) {
@@ -215,6 +258,7 @@ func (t *Table) Merge(top, left, bottom, right int) bool {
 	t.Select(first.row, first.col, first.row, first.col)
 	return true
 }
+
 func emptyCell(bs Blocks) bool {
 	for _, b := range bs {
 		if b == nil {
@@ -251,6 +295,7 @@ func (t *Table) InsertRow(at int) bool    { return t.resize(true, at, 1) }
 func (t *Table) InsertColumn(at int) bool { return t.resize(false, at, 1) }
 func (t *Table) DeleteRow(at int) bool    { return t.resize(true, at, -1) }
 func (t *Table) DeleteColumn(at int) bool { return t.resize(false, at, -1) }
+
 func (t *Table) resize(row bool, at, delta int) bool {
 	count := t.Columns()
 	if row {
@@ -313,5 +358,6 @@ func (t *Table) resize(row bool, at, delta int) bool {
 		t.anchor, t.cursor = adjust(t.anchor), adjust(t.cursor)
 		t.editing = false
 	}
+	t.bump()
 	return true
 }

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -31,11 +32,10 @@ type HeaderProps struct {
 // Header draws the top row of a document pane. Mount it before the pane's
 // scrolling content. The title and free space drag the window. The native
 // links, buttons and menus take their own pointer and keyboard input.
-func Header(c *mygo.Context, title string, props ...HeaderProps) mygo.Element {
-	bar := mygo.Row(c).Direction(mygo.LeftToRight).FillWidth().MinWidth(0).Height(HeaderHeight).Shrink(0).
-		AlignItems(mygo.Center).DragWindow().Role(mygo.RoleGroup).Label("工作区顶栏")
-	if !bar.Valid() {
-		return bar
+func Header(title string, props ...HeaderProps) mygo.Element {
+	c := mygo.Current()
+	if c == nil {
+		return mygo.Element{}
 	}
 	var p HeaderProps
 	if len(props) > 0 {
@@ -44,59 +44,98 @@ func Header(c *mygo.Context, title string, props ...HeaderProps) mygo.Element {
 	if p.ViewIcon == "" {
 		p.ViewIcon = "view-grid"
 	}
+	titleBar := c.TitleBar()
+	leftInset := max(float32(18), p.LeftInset)
 	// Window control insets are measured from physical window edges.
-	bar.Padding(0, max((HeaderHeight-headerActionSize)/2, c.TitleBar().Right), 0, max(18, p.LeftInset))
+	bar := mygo.Row().Direction(mygo.LeftToRight).Style(
+		style.Width(style.Fill),
+		style.MinWidth(0),
+		style.Height(HeaderHeight),
+		style.NoShrink(true),
+		style.Align(style.Center),
+		style.Padding(func() style.Edges {
+			return style.Pad(0, max(float32(HeaderHeight-headerActionSize)/2, titleBar.Get().Right), 0, leftInset)
+		}),
+	).DragWindow().Role(mygo.RoleGroup).Label("工作区顶栏")
+	if !bar.Valid() {
+		return bar
+	}
 	return bar.Children(func() {
 		if p.Leading != nil {
-			mygo.Row(c).Shrink(0).AlignItems(mygo.Center).MarginEnd(12).Children(p.Leading)
+			mygo.Row().Style(style.NoShrink(true), style.Align(style.Center), style.MarginEnd(12)).Children(p.Leading)
 		}
-		headerBreadcrumbs(c, p.Parent, title, p.OnParent)
-		mygo.Row(c.Key("actions")).Height(headerActionSize).Shrink(0).Gap(2).AlignItems(mygo.Center).Children(func() {
+		headerBreadcrumbs(p.Parent, title, p.OnParent)
+		mygo.Row().Key("actions").Style(style.Height(headerActionSize), style.NoShrink(true), style.Gap(2), style.Align(style.Center)).Children(func() {
 			menu := func(label string, glyph icon.Name, items []ui.MenuItem) {
-				b := ui.Menu(c, nil, label, items, ui.MenuProps{Icon: glyph, IconOnly: true, AlignEnd: true})
-				b.Size(headerActionSize, headerActionSize)
-				ui.Tooltip(c, b, label)
+				b := ui.Menu(nil, label, items, ui.MenuProps{Icon: glyph, IconOnly: true, AlignEnd: true})
+				b.Style(style.Width(headerActionSize), style.Height(headerActionSize))
+				ui.Tooltip(b, label)
 			}
 			menu("新建", "plus", p.New)
 			menu("显示", p.ViewIcon, p.Display)
-			search := ui.IconButton(c, "search", "搜索", ui.ButtonProps{
+			search := ui.IconButton("search", "搜索", ui.ButtonProps{
 				Variant: ui.ButtonGhost, Size: ui.SizeSM, Disabled: p.OnSearch == nil,
-			}).Size(headerActionSize, headerActionSize)
-			ui.Tooltip(c, search, "搜索")
-			if p.OnSearch != nil && search.Clicked() {
-				p.OnSearch()
+			}).Style(style.Width(headerActionSize), style.Height(headerActionSize))
+			if p.OnSearch != nil {
+				search.OnClick(p.OnSearch)
 			}
+			ui.Tooltip(search, "搜索")
 			menu("更多", "ellipsis", p.More)
 		})
 	})
 }
 
-func headerBreadcrumbs(c *mygo.Context, parent, title string, onParent func()) {
-	colors := &theme.Current(c).Colors
-	page, muted := theme.Color(colors.Foreground), theme.Color(colors.MutedForeground)
-	mygo.Row(c.Key("path")).Grow(1).MinWidth(0).ClipX().MarginEnd(16).AlignItems(mygo.Center).
-		Role(mygo.RoleNavigation).Label("路径").FontSize(14).FixedLineHeight(20).Children(func() {
+func headerBreadcrumbs(parent, title string, onParent func()) {
+	getTheme := theme.Bound()
+	mygo.Row().Key("path").Style(
+		style.Grow(1),
+		style.MinWidth(0),
+		style.Overflow(style.ClipX),
+		style.MarginEnd(16),
+		style.Align(style.Center),
+		style.FontSize(14),
+		style.FixedLineHeight(20),
+	).Role(mygo.RoleNavigation).Label("路径").Children(func() {
 		// Quiet centers the capital height on the window lights. With 14pt
 		// system text in a 20pt line the native ink needs a half-point lift.
-		text := func(s string, ink mygo.Color) mygo.Element {
-			return mygo.Text(c, s).MinWidth(0).SingleLine().TextColor(ink).Top(-0.5)
+		text := func(s string, ink func() style.Color) mygo.Element {
+			return mygo.Text(s).Style(style.MinWidth(0), style.SingleLine(true), style.TextColor(ink), style.Top(-0.5))
 		}
 		if parent != "" {
-			link := mygo.ButtonBase(c).Role(mygo.RoleLink).Label(parent).Height(headerActionSize).Shrink(1).
-				MinWidth(0).MaxWidth(220).MaxWidthPercent(50).PaddingX(4).Radius(6).Disabled(onParent == nil)
-			ink := muted
-			if onParent != nil {
-				link.Cursor(mygo.CursorPointer)
-				if link.Hovered() {
-					ink = page
-				}
-				if link.Clicked() {
-					onParent()
-				}
+			hovered := mygo.NewSignal(false)
+			attrs := []style.Attr{
+				style.Height(headerActionSize),
+				style.Shrink(1),
+				style.MinWidth(0),
+				style.MaxWidth(style.Percent(50)),
+				style.Padding(0, 4, 0, 4),
+				style.Radius(6),
 			}
-			link.Children(func() { text(parent, ink) })
-			icon.Glyph(c, "chevron-right", 12, muted).MarginX(3).Shrink(0).AccessHidden(true)
+			if onParent != nil {
+				attrs = append(attrs, style.Cursor(style.CursorPointer))
+			}
+			link := mygo.ButtonBase().Role(mygo.RoleLink).Label(parent).Style(attrs...).Disabled(onParent == nil)
+			if onParent != nil {
+				link.OnHover(hovered.Set)
+				link.OnClick(onParent)
+			}
+			link.Children(func() {
+				text(parent, func() style.Color {
+					colors := &getTheme().Colors
+					if onParent != nil && hovered.Get() {
+						return theme.Color(colors.Foreground)
+					}
+					return theme.Color(colors.MutedForeground)
+				})
+			})
+			icon.Glyph("chevron-right", 12, style.Transparent).
+				Style(
+					style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+					style.MarginX(3),
+					style.NoShrink(true),
+				).AccessHidden(true)
 		}
-		text(title, page).PaddingX(4).Current(mygo.CurrentPage)
+		text(title, func() style.Color { return theme.Color(getTheme().Colors.Foreground) }).
+			Style(style.PaddingX(4)).Current(mygo.CurrentPage)
 	})
 }

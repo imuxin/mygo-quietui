@@ -1,35 +1,57 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 )
 
 // Card holds its children in a column on a raised surface with Quiet's frame edge.
-func Card(c *mygo.Context, children func()) mygo.Element {
-	el := mygo.Column(c)
+func Card(children func()) mygo.Element {
+	el := mygo.Column()
 	if !el.Valid() {
 		return el
 	}
-	t := theme.Current(c)
-	el.FontSize(t.Geo.Body).TextColor(theme.Color(t.Colors.Foreground))
-	theme.Surface(el, theme.Color(t.Colors.Card), t.Geo.CardRadius)
-	return theme.ApplyShadow(el, t.Shadows.Frame).Children(func() { raisedControls(c, children) })
+	curTheme := theme.Bound()
+	el.Style(s.Dynamic(func() s.Attr {
+		t := curTheme()
+		return s.Of(
+			s.FontSize(t.Geo.Body),
+			s.TextColor(theme.Color(t.Colors.Foreground)),
+			theme.ShadowAttr(t.Shadows.Frame),
+		)
+	}))
+	theme.SurfaceFunc(el,
+		func() s.Color { return theme.Color(curTheme().Colors.Card) },
+		func() float32 { return curTheme().Geo.CardRadius },
+	)
+	return el.Children(func() { raisedControls(children) })
 }
 
 // Item is a card row with a title, optional description and trailing actions.
-func Item(c *mygo.Context, title, description string, actions func()) mygo.Element {
-	row := mygo.Row(c).FillWidth().Padding(14, 16).AlignItems(mygo.Center).Justify(mygo.SpaceBetween).Gap(14)
+func Item(title, description string, actions func()) mygo.Element {
+	row := mygo.Row().Style(
+		s.Width(s.Fill), s.Padding(14, 16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(14),
+	)
+	if !row.Valid() {
+		return row
+	}
+	curTheme := theme.Bound()
 	return row.Children(func() {
-		t := theme.Current(c)
-		mygo.Column(c).MinWidth(0).Grow(1).Gap(4).Children(func() {
-			mygo.Text(c, title).FontSize(t.Geo.Body).LineHeight(1.375).TextColor(theme.Color(t.Colors.Foreground))
+		mygo.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(4)).Children(func() {
+			mygo.Text(title).Style(s.Dynamic(func() s.Attr {
+				t := curTheme()
+				return s.Of(
+					s.FontSize(t.Geo.Body), s.LineHeight(1.375),
+					s.TextColor(theme.Color(t.Colors.Foreground)),
+				)
+			}))
 			if description != "" {
-				Label(c, description, LabelProps{Muted: true})
+				Label(description, LabelProps{Muted: true})
 			}
 		})
 		if actions != nil {
-			mygo.Row(c).Shrink(0).Gap(8).AlignItems(mygo.Center).Children(actions)
+			mygo.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(actions)
 		}
 	})
 }
@@ -37,15 +59,18 @@ func Item(c *mygo.Context, title, description string, actions func()) mygo.Eleme
 type SeparatorProps struct{ Vertical bool }
 
 // Separator draws a one-point horizontal or vertical rule that stretches across its container.
-func Separator(c *mygo.Context, props ...SeparatorProps) mygo.Element {
+func Separator(props ...SeparatorProps) mygo.Element {
 	p := controlOption(props)
-	el := mygo.Box(c).Shrink(0).Role(mygo.RoleSeparator)
+	el := mygo.Box().Style(s.NoShrink(true)).Role(mygo.RoleSeparator)
 	if !el.Valid() {
 		return el
 	}
-	el.Background(theme.Color(theme.Current(c).Colors.Border))
+	curTheme := theme.Bound()
+	el.Style(s.Dynamic(func() s.Attr {
+		return s.Background(theme.Color(curTheme().Colors.Border))
+	}))
 	if p.Vertical {
-		return el.Width(1).AlignSelf(mygo.Stretch).Orientation(mygo.Vertical)
+		return el.Style(s.Width(1), s.AlignSelf(s.Stretch)).Orientation(mygo.Vertical)
 	}
-	return el.Height(1).FillWidth().Orientation(mygo.Horizontal)
+	return el.Style(s.Height(1), s.Width(s.Fill)).Orientation(mygo.Horizontal)
 }

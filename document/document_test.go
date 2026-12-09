@@ -8,15 +8,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/token/preset"
 )
 
-func viewTester(draw func(*mygo.Context)) *mygo.Tester {
-	return mygo.NewTester(func(c *mygo.Context) {
-		mygo.Scroll(c).Fill().Children(func() { mygo.Column(c).FillWidth().Padding(12).Children(func() { draw(c) }) })
+func viewTester(draw func()) *mygo.Tester {
+	return mygo.NewTester(func() {
+		mygo.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			mygo.Column().Style(style.Width(style.Fill), style.Padding(12)).Children(func() { draw() })
+		})
 	}, 760, 660)
 }
 func bounds(t *testing.T, tt *mygo.Tester, label string) mygo.Rect {
@@ -33,17 +36,19 @@ func click(t *testing.T, tt *mygo.Tester, label string) {
 		t.Fatal(err)
 	}
 }
+func pt(x, y float32) mygo.Point            { return mygo.Point{X: x, Y: y} }
 func center(r mygo.Rect) (float32, float32) { return r.X + r.W/2, r.Y + r.H/2 }
+func centerPt(r mygo.Rect) mygo.Point       { return mygo.Point{X: r.X + r.W/2, Y: r.Y + r.H/2} }
 func drag(tt *mygo.Tester, from, to mygo.Rect, below bool) {
 	x, y := center(from)
 	tx, ty := center(to)
 	if below {
 		ty = to.Y + to.H*.8
 	}
-	tt.Press(x, y)
-	tt.Move(x+5, y)
-	tt.Move(tx, ty)
-	tt.Release(tx, ty)
+	tt.Press(pt(x, y), 0)
+	tt.MoveTo(pt(x+5, y))
+	tt.MoveTo(pt(tx, ty))
+	tt.Release(pt(tx, ty))
 }
 func region(img *image.RGBA, r mygo.Rect) []byte {
 	var out []byte
@@ -61,10 +66,10 @@ func TestBlockHandlesFoldAndReorder(t *testing.T) {
 	parent := Line(Bullet{}, "父项", Line(Bullet{}, "子项"))
 	heading := H(2, "评审")
 	blocks := Blocks{heading, parent, Line(todo, "完成校对"), H(2, "后记"), P("最后一段")}
-	tt := viewTester(func(c *mygo.Context) { blocks.View(c) })
+	tt := viewTester(func() { blocks.View() })
 	grip := bounds(t, tt, "移动「父项」")
 	before := region(tt.Image(), grip)
-	tt.Move(center(grip))
+	tt.MoveTo(centerPt(grip))
 	after := region(tt.Image(), grip)
 	if bytes.Equal(before, after) {
 		t.Error("hover did not paint the gutter handle")
@@ -135,9 +140,9 @@ func TestTableNativeSelectionEditingAndGeometry(t *testing.T) {
 	table.At(1, 0).Blocks = Blocks{P("样例")}
 	table.At(2, 1).Blocks = Blocks{P("报告")}
 	block := New(table)
-	backdrop := mygo.RGB(221, 234, 241)
-	tt := viewTester(func(c *mygo.Context) {
-		mygo.Column(c).FillWidth().Background(backdrop).Children(func() { block.View(c) })
+	backdrop := style.RGB(221, 234, 241)
+	tt := viewTester(func() {
+		mygo.Column().Style(style.Width(style.Fill), style.Background(backdrop)).Children(func() { block.View() })
 	})
 	a, b := "第 2 行，第 1 列", "第 3 行，第 2 列"
 	ra, rb := bounds(t, tt, a), bounds(t, tt, b)
@@ -189,18 +194,18 @@ func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
 	table.At(1, 0).Blocks = Blocks{P("设计")}
 	table.At(1, 1).Blocks = Blocks{P("进行中")}
 	block := New(table)
-	backdrop := mygo.RGB(248, 249, 250)
-	tt := viewTester(func(c *mygo.Context) {
-		mygo.Column(c).FillWidth().Background(backdrop).Gap(12).Children(func() {
-			mygo.Button(c, "外部按钮")
-			block.View(c)
+	backdrop := style.RGB(248, 249, 250)
+	tt := viewTester(func() {
+		mygo.Column().Style(style.Width(style.Fill), style.Background(backdrop), style.Gap(12)).Children(func() {
+			mygo.Button("外部按钮")
+			block.View()
 		})
 	})
 
 	cell := bounds(t, tt, "第 2 行，第 1 列")
 	// Clicking cell interior enters seamless inline editing immediately:
 	// caret at end, no selection wash, no duplicate text node, no selection toolbar.
-	tt.ClickAt(cell.X+cell.W/2, cell.Y+cell.H/2)
+	tt.ClickAt(pt(cell.X+cell.W/2, cell.Y+cell.H/2))
 	tt.Frame()
 	if active, _ := tt.TextInputActive(); !active {
 		t.Fatal("clicking cell interior did not activate inline text input")
@@ -261,7 +266,7 @@ func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
 	}
 
 	// Clicking within the 8pt left edge selects that single cell without editing.
-	tt.ClickAt(cell.X+3, cell.Y+cell.H/2)
+	tt.ClickAt(pt(cell.X+3, cell.Y+cell.H/2))
 	tt.Frame()
 	if active, _ := tt.TextInputActive(); active {
 		t.Fatal("clicking 8pt left edge should select cell, not open text input")
@@ -271,7 +276,7 @@ func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
 	}
 
 	// Clicking outside the table exits editing.
-	tt.ClickAt(cell.X+cell.W/2, cell.Y+cell.H/2)
+	tt.ClickAt(pt(cell.X+cell.W/2, cell.Y+cell.H/2))
 	tt.Frame()
 	click(t, tt, "外部按钮")
 	if active, _ := tt.TextInputActive(); active {
@@ -284,9 +289,9 @@ func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
 	vt.At(0, 1).Blocks = Blocks{P("乙")}
 	page := Page{Title: Plain("视口表格"), Blocks: Blocks{New(vt)}}
 	prefs := ReadingPreferences{}
-	vtt := viewTester(func(c *mygo.Context) { page.Viewport(c, &prefs).Fill() })
+	vtt := viewTester(func() { page.Viewport(&prefs).Style(style.Width(style.Fill), style.Height(style.Fill)) })
 	vc := bounds(t, vtt, "第 1 行，第 1 列")
-	vtt.ClickAt(vc.X+vc.W/2, vc.Y+vc.H/2)
+	vtt.ClickAt(pt(vc.X+vc.W/2, vc.Y+vc.H/2))
 	vtt.Frame()
 	vtt.Type("1")
 	vtt.Key(0, mygo.KeyTab)
@@ -300,12 +305,145 @@ func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
 	}
 }
 
+func TestTableMultiCellDragEditEdgeBarsAndDelete(t *testing.T) {
+	table := NewTable(3, 3)
+	table.HeaderRows = 1
+	for i, name := range []string{"项目", "状态", "说明"} {
+		table.At(0, i).Blocks = Blocks{P(name)}
+	}
+	table.At(1, 0).Blocks = Blocks{P("样例")}
+	table.At(1, 1).Blocks = Blocks{P("进行中")}
+	table.At(2, 1).Blocks = Blocks{P("报告")}
+	block := New(table)
+	backdrop := style.RGB(248, 249, 250)
+	tt := viewTester(func() {
+		mygo.Column().Style(style.Width(style.Fill), style.Background(backdrop)).Children(func() { block.View() })
+	})
+
+	// 1. Dragging past the table boundary clamps to the nearest cell instead of dropping selection.
+	r10 := bounds(t, tt, "第 2 行，第 1 列")
+	r22 := bounds(t, tt, "第 3 行，第 3 列")
+	start := centerPt(r10)
+	outside := pt(r22.X+r22.W+120, r22.Y+r22.H+120)
+	tt.Press(start, 0)
+	tt.MoveTo(pt(start.X+8, start.Y))
+	tt.MoveTo(outside)
+	tt.Release(outside)
+	tt.Frame()
+	if sel, ok := table.Selection(); !ok || sel != (CellRange{1, 0, 2, 2}) {
+		t.Fatalf("clamped out-of-bounds drag = %+v, %v; want {1 0 2 2}", sel, ok)
+	}
+	tt.Key(mygo.Cmd, mygo.KeyC)
+	tt.Frame()
+	if got, want := tt.Clipboard(), "样例\t进行中\t\n\t报告\t"; got != want {
+		t.Fatalf("table Cmd+C TSV = %q, want %q", got, want)
+	}
+
+	// 2. Dragging directly out of an actively editing cell switches into multi-cell selection.
+	r11 := bounds(t, tt, "第 2 行，第 2 列")
+	tt.ClickAt(centerPt(r10))
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("clicking cell interior did not enter edit mode")
+	}
+	tt.Press(centerPt(r10), 0)
+	tt.MoveTo(centerPt(r11))
+	tt.Release(centerPt(r11))
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("dragging out of editing cell left text input active")
+	}
+	if sel, ok := table.Selection(); !ok || sel != (CellRange{1, 0, 1, 1}) {
+		t.Fatalf("drag from editing cell = %+v, %v; want {1 0 1 1}", sel, ok)
+	}
+
+	// 3. Shift+Click on the 8pt left edge extends the range.
+	r00 := bounds(t, tt, "第 1 行，第 1 列")
+	tt.ClickAt(pt(r00.X+3, r00.Y+r00.H/2))
+	tt.Frame()
+	pEdge := pt(r11.X+3, r11.Y+r11.H/2)
+	tt.Press(pEdge, mygo.Shift)
+	tt.Release(pEdge)
+	tt.Frame()
+	if sel, ok := table.Selection(); !ok || sel != (CellRange{0, 0, 1, 1}) {
+		t.Fatalf("8pt left-edge Shift+Click = %+v, %v; want {0 0 1 1}", sel, ok)
+	}
+
+	// 4. Column bar drag sweep and row bar Shift+Click select full tracks, and outer corner fill respects table radius.
+	col1 := bounds(t, tt, "选择第 1 列")
+	col2 := bounds(t, tt, "选择第 2 列")
+	tt.Press(centerPt(col1), 0)
+	tt.MoveTo(centerPt(col2))
+	tt.Release(centerPt(col2))
+	tt.Frame()
+	if sel, ok := table.Selection(); !ok || sel != (CellRange{0, 0, 2, 1}) {
+		t.Fatalf("column bar drag = %+v, %v; want {0 0 2 1}", sel, ok)
+	}
+	row1 := bounds(t, tt, "选择第 1 行")
+	row3 := bounds(t, tt, "选择第 3 行")
+	tt.ClickAt(centerPt(row1))
+	tt.Frame()
+	tt.Press(centerPt(row3), mygo.Shift)
+	tt.Release(centerPt(row3))
+	tt.Frame()
+	if sel, ok := table.Selection(); !ok || sel != (CellRange{0, 0, 2, 2}) {
+		t.Fatalf("row bar Shift+Click = %+v, %v; want {0 0 2 2}", sel, ok)
+	}
+	img := tt.Image()
+	cornerPx := img.RGBAAt(int(r00.X), int(r00.Y))
+	innerPx := img.RGBAAt(int(r00.X+6), int(r00.Y+6))
+	if int(cornerPx.B)-int(cornerPx.R) > 15 || int(innerPx.B)-int(innerPx.R) <= 15 {
+		t.Fatalf("expected rounded selection corner: corner=%v inner=%v", cornerPx, innerPx)
+	}
+
+	// 5. Toolbar 删行 / 删列 deletes all selected tracks (preserving at least 1).
+	row2 := bounds(t, tt, "选择第 2 行")
+	tt.Press(centerPt(row2), 0)
+	tt.MoveTo(centerPt(row3))
+	tt.Release(centerPt(row3))
+	tt.Frame()
+	click(t, tt, "删行")
+	tt.Frame()
+	if table.Rows() != 1 {
+		t.Fatalf("multi-row delete left %d rows, want 1", table.Rows())
+	}
+	col3 := bounds(t, tt, "选择第 3 列")
+	tt.Press(centerPt(col1), 0)
+	tt.MoveTo(centerPt(col3))
+	tt.Release(centerPt(col3))
+	tt.Frame()
+	click(t, tt, "删列")
+	tt.Frame()
+	if table.Columns() != 1 {
+		t.Fatalf("all-column delete left %d columns, want 1", table.Columns())
+	}
+
+	// 6. Viewport (richtext.EditorBase) also supports dragging out of an editing cell into multi-cell selection.
+	vt := NewTable(2, 2)
+	vt.At(0, 0).Blocks = Blocks{P("甲")}
+	vt.At(0, 1).Blocks = Blocks{P("乙")}
+	page := Page{Title: Plain("视口拖拽"), Blocks: Blocks{New(vt)}}
+	prefs := ReadingPreferences{}
+	vtt := viewTester(func() { page.Viewport(&prefs).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+	vc0 := bounds(t, vtt, "第 1 行，第 1 列")
+	vc1 := bounds(t, vtt, "第 1 行，第 2 列")
+	vtt.ClickAt(centerPt(vc0))
+	vtt.Frame()
+	vtt.Press(centerPt(vc0), 0)
+	vtt.MoveTo(centerPt(vc1))
+	vtt.Release(centerPt(vc1))
+	vtt.Frame()
+	if sel, ok := vt.Selection(); !ok || sel != (CellRange{0, 0, 0, 1}) {
+		t.Fatalf("viewport drag from editing cell = %+v, %v; want {0 0 0 1}", sel, ok)
+	}
+}
+
 func TestInlineActionsRichEditAndMath(t *testing.T) {
 	var mentioned string
 	var clicks int
 	runs := RichText{{Text: "原文", Marks: Marks{Bold: true, Italic: true, Underline: true, Strike: true}}, {Text: " 查看 "}, {Object: DocLink{ID: "notes", Title: "记录"}}, {Text: " "}, {Object: Button{Label: "收藏", Action: FollowPage, Activate: func() { clicks++ }}}, {Text: " "}, {Text: "站点", Marks: Marks{Link: "https://quiet.md"}}, {Text: " "}, {Object: Equation(`\frac{x_1}{\sqrt{2}}`)}, {Text: " "}, {Object: Equation(`\unknown{x}`)}}
 	page := Page{Title: Plain("记录页"), OpenDocument: func(id string) { mentioned = id }, Blocks: Blocks{Rich(runs...)}}
-	tt := viewTester(func(c *mygo.Context) { page.View(c) })
+	tt := viewTester(func() { page.View() })
 	click(t, tt, "@记录")
 	click(t, tt, "收藏")
 	click(t, tt, "站点")
@@ -316,8 +454,8 @@ func TestInlineActionsRichEditAndMath(t *testing.T) {
 		t.Fatal("expected native math object and legible unsupported source")
 	}
 	x, y := center(bounds(t, tt, "原文"))
-	tt.ClickAt(x, y)
-	tt.ClickAt(x, y)
+	tt.ClickAt(pt(x, y))
+	tt.ClickAt(pt(x, y))
 	tt.Command("selectAll")
 	tt.Type("改稿")
 	tt.Key(0, mygo.KeyEscape)
@@ -330,17 +468,17 @@ func TestCodeCopyAndWrap(t *testing.T) {
 	source := "def 示例():\n    # 注释\n    return \"完成\"\n"
 	code := &Code{Caption: "例.py", Language: "python", Source: source}
 	block := New(code)
-	var tokens [][]mygo.Span
+	var tokens [][]codeSpan
 	look := preset.Light().Clone()
 	look.ID, look.Mode = "typesetter", token.Dark
 	look.Colors.Syntax.Keyword, look.Colors.Syntax.Comment = token.OKLCH(.7, .22, 150), token.RGB(115, 83, 64)
-	tt := viewTester(func(c *mygo.Context) {
-		theme.Scoped(c, look).Children(func() {
-			block.View(c)
-			tokens = highlightCode(theme.Current(c), code.Language, strings.Split(source, "\n"), mygo.RGB(20, 20, 20))
+	tt := viewTester(func() {
+		theme.Scoped(look).Children(func() {
+			block.View()
+			tokens = highlightCodeSpans(theme.Current(), code.Language, strings.Split(source, "\n"), style.RGB(20, 20, 20))
 		})
 	})
-	tt.Move(center(bounds(t, tt, "代码块名称")))
+	tt.MoveTo(centerPt(bounds(t, tt, "代码块名称")))
 	click(t, tt, "复制")
 	if tt.Clipboard() != source {
 		t.Fatalf("clipboard = %q", tt.Clipboard())
@@ -350,7 +488,7 @@ func TestCodeCopyAndWrap(t *testing.T) {
 		t.Fatal("wrap flag not applied")
 	}
 	comment := tokens[1][len(tokens[1])-1]
-	if len(tokens[0]) < 2 || tokens[0][0].Color != theme.Color(look.Colors.Syntax.Keyword) || comment.Color != theme.Color(look.Colors.Syntax.Comment) || !comment.Italic {
+	if len(tokens[0]) < 2 || tokens[0][0].color != theme.Color(look.Colors.Syntax.Keyword) || comment.color != theme.Color(look.Colors.Syntax.Comment) || !comment.italic {
 		t.Fatalf("code spans did not use the scoped keyword and comment styles: %+v", tokens)
 	}
 	click(t, tt, "代码内容")
@@ -366,8 +504,9 @@ func TestCountdownAndReferenceBuilders(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	timer := &Countdown{Duration: 3 * time.Second, End: now.Add(3 * time.Second)}
 	var board, db Embed
-	page := Page{Title: Plain("嵌入"), Embeds: &EmbedViews{Board: func(c *mygo.Context, e Embed) { board = e; mygo.Text(c, e.Source) }, Database: func(c *mygo.Context, e Embed) { db = e; mygo.Text(c, e.View) }}, Blocks: Blocks{New(timer), New(Board{Source: "a.excalidraw", Height: 40}), New(DataTable{Source: "reading.sqlite", Name: "书", View: "已读", Height: 40})}}
-	tt := mygo.NewTesterWith(func(c *mygo.Context) { page.View(c) }, 640, 480, mygo.TesterOptions{Now: now})
+	var ctx *mygo.Context
+	page := Page{Title: Plain("嵌入"), Embeds: &EmbedViews{Board: func(e Embed) { board = e; mygo.Text(e.Source) }, Database: func(e Embed) { db = e; mygo.Text(e.View) }}, Blocks: Blocks{New(timer), New(Board{Source: "a.excalidraw", Height: 40}), New(DataTable{Source: "reading.sqlite", Name: "书", View: "已读", Height: 40})}}
+	tt := mygo.NewTesterWith(func() { ctx = mygo.Current(); page.View() }, 640, 480, mygo.TesterOptions{Now: now})
 	if !tt.HasText("03") || board.Source != "a.excalidraw" || db.View != "已读" {
 		t.Fatal("timer or embed binding failed")
 	}
@@ -375,8 +514,9 @@ func TestCountdownAndReferenceBuilders(t *testing.T) {
 	if tt.HasText("03") || !tt.HasText("重新计时") {
 		t.Fatal("countdown did not reach zero")
 	}
+	restartedAt := ctx.Now()
 	click(t, tt, "重新计时")
-	if timer.End != tt.Now().Add(3*time.Second) {
-		t.Fatal("timer restart failed")
+	if timer.End != restartedAt.Add(3*time.Second) || !tt.HasText("03") {
+		t.Fatalf("timer restart failed: end=%v want=%v", timer.End, restartedAt.Add(3*time.Second))
 	}
 }

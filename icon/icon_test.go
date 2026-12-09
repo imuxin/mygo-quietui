@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -25,18 +26,18 @@ func TestGlyphCatalog(t *testing.T) {
 	names[0] = original
 	names = append(names, missing)
 	rows := (len(names) + columns - 1) / columns
-	ink := mygo.RGB(255, 0, 0)
-	view := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).Fill().Background(mygo.RGB(0, 0, 0)).Children(func() {
+	ink := s.RGB(255, 0, 0)
+	view := mygo.NewTester(func() {
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).Children(func() {
 			for row := range slices.Chunk(names, columns) {
-				mygo.Row(c).Height(size).Children(func() {
+				mygo.Row().Style(s.Height(size)).Children(func() {
 					for _, name := range row {
-						Glyph(c, name, size, ink).Label(string(name))
+						Glyph(name, size, ink).Label(string(name))
 					}
 				})
 			}
 		})
-	}, columns*size, rows*size)
+	}, float32(columns*size), float32(rows*size))
 	view.Frame()
 	frame := view.Image()
 	hashes := make(map[[32]byte]Name)

@@ -220,9 +220,9 @@ import mygo %q
 const label = %q
 func view(c *mygo.Context, row struct{ ID, Name, Group, Mode string; Dark bool }, hovered bool) {
 	if hovered || row.Dark || row.ID == row.Name {}
-	if mygo.Box(c.Key(label)).Hovered() && row.Group != row.Mode {}
-	for mygo.ButtonBase(c).Label(label).Pressed() { break }
-	switch { case mygo.Box(c.Key(label)).FocusVisible(): }
+	if mygo.Box().Key(label).FocusVisible() && row.Group != row.Mode {}
+	for mygo.ButtonBase().Label(label).Focused() { break }
+	switch { case mygo.Box().Key(label).FocusVisible(): }
 	if func() bool { _ = label; return hovered }() {}
 }`
 		file, err := parser.ParseFile(fset, "interaction.go", fmt.Sprintf(source, nativeUI, preset.All()[0].ID), parser.SkipObjectResolution)

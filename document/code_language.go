@@ -6,10 +6,12 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/ui"
 )
 
@@ -125,116 +127,228 @@ func (catalog languageCatalog) matches(query, current string) []string {
 }
 
 // The caller toggles open and keeps the trigger mounted while the popover is open.
-func codeLanguagePicker(c *mygo.Context, block, trigger mygo.Element, open *bool, value *string) {
+func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], value *string, onChange ...func()) {
 	if !trigger.Valid() || open == nil || value == nil {
 		return
 	}
-	if trigger.IsDisabled() || *open && trigger.FocusLeft() {
-		*open = false
-	}
-	trigger.HasPopup(mygo.PopupDialog).Expanded(*open)
-	if !*open {
-		return
-	}
+	getTheme := theme.Bound()
+	winSize := mygo.Current().Size()
 
-	t := theme.Current(c)
-	width, _ := c.Size()
-	panel := mygo.PopoverBase(c.Key(open), trigger, open, func(panel mygo.Element) {
-		panel.Column().Width(min(240, max(0, width-16))).PaddingY(t.Geo.MenuPadding).Gap(6).
-			AttachEdgeMargin(8).Margin(4, 0, 0, 0).Role(mygo.RoleDialog).Label("代码语言").
-			FontSize(t.Geo.Body).TextColor(theme.Color(t.Colors.Foreground))
-		theme.Surface(panel, theme.Color(t.Colors.Popover), t.Geo.ControlRadius)
-		theme.ApplyShadow(panel, t.Shadows.Popover)
+	trigger.HasPopup(mygo.PopupDialog).Expanded(open)
+	trigger.OnFocusLeave(func() {
+		if open.Peek() {
+			open.Set(false)
+		}
+	})
+
+	mygo.PopoverBase(trigger, open, func(panel mygo.Element) {
+		mg := func() token.MenuGeometry { return getTheme().Geo.ResolvedMenu() }
+		panel.Style(
+			style.Direction(style.Vertical),
+			style.Width(func() float32 { return min(240, max(0, winSize.Get().Width-16)) }),
+			style.PaddingY(func() float32 { return mg().Padding }),
+			style.Gap(6),
+			style.FontSize(func() float32 { return mg().FontSize }),
+			style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.Foreground) }),
+			style.Dynamic(func() style.Attr { return theme.ShadowAttr(getTheme().Shadows.Popover) }),
+		).Role(mygo.RoleDialog).Label("代码语言")
+		theme.SurfaceFunc(panel,
+			func() style.Color { return theme.Color(getTheme().Colors.Popover) },
+			func() float32 { return getTheme().Geo.ResolvedMenu().Radius },
+		)
+		trigger.Controls(panel)
 
 		// Closing the panel drops its query, keyboard selection and scroll position together.
-		search := mygo.Local(panel, "search", func() codeLanguageSearch { return codeLanguageSearch{} })
-		var field mygo.Element
-		mygo.Box(c).MarginX(t.Geo.MenuPadding).Shrink(0).Children(func() {
-			field = ui.Field(c, &search.query, ui.FieldProps{Size: ui.FieldSM, AriaLabel: "搜索语言", Placeholder: "搜索"}).
-				PaddingStart(30).Search().Role(mygo.RoleComboBox).AutoComplete(mygo.AutoCompleteList).HasPopup(mygo.PopupListBox).Expanded(true)
-			if trigger.Clicked() || block.FocusWithin() {
+		query := mygo.NewSignal("")
+		selected := mygo.NewSignal(0)
+		pointing := mygo.NewSignal(false)
+		hoveredName := mygo.NewSignal("")
+		revealRev := mygo.NewSignal[uint64](0)
+		current := codeLanguageName(*value)
+
+		matches := mygo.NewMemoFunc(func() []string {
+			return documentLanguages().matches(query.Get(), current)
+		}, slices.Equal)
+
+		choose := func(name string) {
+			if name == "" {
+				return
+			}
+			*value = name
+			for _, fn := range onChange {
+				if fn != nil {
+					fn()
+				}
+			}
+			open.Set(false)
+			trigger.Focus(mygo.FocusOptions{PreventScroll: true})
+		}
+
+		var field *mygo.TextInputElement
+		mygo.Box().Style(
+			style.Margin(func() style.Edges { p := mg().Padding; return style.Edges{Right: p, Left: p} }),
+			style.NoShrink(true),
+		).Children(func() {
+			field = ui.Field(query, ui.FieldProps{Size: ui.FieldSM, AriaLabel: "搜索语言", Placeholder: "搜索"}).
+				Search().AutoComplete(mygo.AutoCompleteList)
+			field.Style(style.PaddingStart(30)).Role(mygo.RoleComboBox).HasPopup(mygo.PopupListBox).Expanded(true)
+			if trigger.Focused() || block.FocusWithin() {
 				field.AutoFocus(mygo.FocusOptions{PreventScroll: true})
 			}
-			icon.Glyph(c, "search", 14, theme.Color(t.Colors.MutedForeground)).Absolute().Start(10).
-				Top((t.Geo.SmallHeight - 14) / 2).IgnoreInput(true).AccessHidden(true)
-		})
-		if chosen := search.options(c, field, codeLanguageName(*value)); chosen != "" {
-			*value, *open = chosen, false
-		}
-	})
-	trigger.Expanded(*open).Controls(panel)
-}
-
-type codeLanguageSearch struct {
-	query    string
-	selected int
-	pointing bool
-}
-
-func (s *codeLanguageSearch) options(c *mygo.Context, field mygo.Element, current string) string {
-	reveal := field.Changed()
-	if reveal {
-		s.selected = 0
-	}
-	matches := documentLanguages().matches(s.query, current)
-	var chosen string
-	if n := len(matches); n > 0 {
-		s.selected = min(s.selected, n-1)
-		switch {
-		case field.Shortcut(0, mygo.KeyUp):
-			s.selected, reveal = (s.selected+n-1)%n, true
-		case field.Shortcut(0, mygo.KeyDown):
-			s.selected, reveal = (s.selected+1)%n, true
-		case field.Submitted():
-			chosen = matches[s.selected]
-		}
-	}
-	if reveal {
-		s.pointing = false
-	}
-	t := theme.Current(c)
-	list := ui.ScrollArea(c, nil, func() {
-		if len(matches) == 0 {
-			mygo.Text(c, "无匹配结果").Role(mygo.RoleStatus).Height(t.Geo.MenuRow).PaddingX(8).
-				FixedLineHeight(t.Geo.MenuRow).TextColor(theme.Color(t.Colors.MutedForeground))
-		}
-		for i, name := range matches {
-			row := mygo.Row(c.Key(name)).Height(t.Geo.MenuRow).Shrink(0).PaddingX(8).Gap(8).
-				Role(mygo.RoleOption).Label(name).PositionInSet(i+1, len(matches)).Checked(name == current).Cursor(mygo.CursorPointer)
-			active := i == s.selected
-			if active {
-				field.ActiveDescendant(row)
-				if reveal {
-					row.ScrollIntoView()
-				}
-			}
-			if s.pointing {
-				active = row.Hovered()
-			}
-			ink := theme.Color(t.Colors.Foreground)
-			if active {
-				theme.Surface(row, theme.Color(t.Colors.Accent), t.Geo.RowRadius)
-				ink = theme.Color(t.Colors.AccentForeground)
-			}
-			row.TextColor(ink).Children(func() {
-				mygo.Text(c, name).SingleLine().MinWidth(0).Grow(1).FixedLineHeight(20)
-				if name == current {
-					icon.Glyph(c, "check", 16, ink).Shrink(0).AccessHidden(true)
+			field.OnChange(func() {
+				selected.Set(0)
+				pointing.Set(false)
+				revealRev.Set(revealRev.Peek() + 1)
+			})
+			field.OnShortcut(0, mygo.KeyUp, func() {
+				ms := matches.Peek()
+				if n := len(ms); n > 0 {
+					selected.Set((min(selected.Peek(), n-1) + n - 1) % n)
+					pointing.Set(false)
+					revealRev.Set(revealRev.Peek() + 1)
 				}
 			})
-			if row.Clicked() {
-				chosen = name
+			field.OnShortcut(0, mygo.KeyDown, func() {
+				ms := matches.Peek()
+				if n := len(ms); n > 0 {
+					selected.Set((min(selected.Peek(), n-1) + 1) % n)
+					pointing.Set(false)
+					revealRev.Set(revealRev.Peek() + 1)
+				}
+			})
+			field.OnSubmit(func() {
+				ms := matches.Peek()
+				if n := len(ms); n > 0 {
+					choose(ms[min(selected.Peek(), n-1)])
+				}
+			})
+			icon.Glyph("search", 14, style.Transparent).Style(
+				style.Position(style.Absolute),
+				style.InsetStart(10),
+				style.Top(func() float32 { return (getTheme().Geo.SmallHeight - 14) / 2 }),
+				style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+			).IgnoreInput(true).AccessHidden(true)
+		})
+
+		rowEls := make(map[string]mygo.Element)
+		list := ui.ScrollArea(nil, func() {
+			mygo.Show(func() bool { return len(matches.Get()) == 0 }, func() {
+				mygo.Text("无匹配结果").Role(mygo.RoleStatus).Style(
+					style.Height(func() float32 { return mg().RowHeight }),
+					style.Padding(func() style.Edges { px := mg().PaddingX; return style.Edges{Right: px, Left: px} }),
+					style.FixedLineHeight(func() float32 { return mg().RowHeight }),
+					style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+				)
+			})
+			mygo.For(matches.Get, func(name string) string { return name }, func(name string) {
+				isActive := func() bool {
+					if pointing.Get() {
+						return hoveredName.Get() == name
+					}
+					ms := matches.Get()
+					idx := slices.Index(ms, name)
+					return idx >= 0 && idx == min(selected.Get(), len(ms)-1)
+				}
+				inkFn := func() style.Color {
+					if isActive() {
+						return theme.Color(getTheme().Colors.AccentForeground)
+					}
+					return theme.Color(getTheme().Colors.Foreground)
+				}
+				row := mygo.Row().Key(name).Style(
+					style.Height(func() float32 { return mg().RowHeight }),
+					style.NoShrink(true),
+					style.Padding(func() style.Edges { px := mg().PaddingX; return style.Edges{Right: px, Left: px} }),
+					style.Gap(func() float32 { return mg().Gap }),
+					style.Cursor(style.CursorPointer),
+					style.TextColor(inkFn),
+				).Role(mygo.RoleOption).Label(name).Checked(name == current)
+				theme.SurfaceFunc(row, func() style.Color {
+					if isActive() {
+						return theme.Color(getTheme().Colors.Accent)
+					}
+					return style.Transparent
+				}, func() float32 { return mg().RowRadius })
+				row.OnHover(func(in bool) {
+					if in {
+						hoveredName.Set(name)
+					} else if hoveredName.Peek() == name {
+						hoveredName.Set("")
+					}
+				}).OnClick(func() {
+					choose(name)
+				})
+				rowEls[name] = row
+				mygo.OnCleanup(func() {
+					if rowEls[name] == row {
+						delete(rowEls, name)
+					}
+				})
+				ms := matches.Peek()
+				if pos := slices.Index(ms, name); pos >= 0 {
+					row.PositionInSet(pos+1, len(ms))
+				}
+				row.Children(func() {
+					mygo.Text(name).Style(
+						style.SingleLine(true), style.MinWidth(0), style.Grow(1),
+						style.FixedLineHeight(func() float32 { return mg().LineHeight }),
+					)
+					if name == current {
+						iconSize := func() float32 { return mg().IconSize }
+						icon.Glyph("check", 14, style.Transparent).Style(
+							style.Width(iconSize), style.Height(iconSize),
+							style.TextColor(inkFn), style.Shrink(0),
+						).AccessHidden(true)
+					}
+				})
+			})
+		}, ui.ScrollAreaProps{
+			AriaLabel:   "语言列表",
+			PaddingWhen: func() float32 { return mg().Padding },
+			RadiusWhen:  func() float32 { return mg().Radius },
+		})
+
+		// Keep ActiveDescendant and ScrollIntoView synced with keyboard selection.
+		mygo.Watch(func() struct {
+			name string
+			rev  uint64
+		} {
+			ms := matches.Get()
+			rev := revealRev.Get()
+			if len(ms) == 0 {
+				return struct {
+					name string
+					rev  uint64
+				}{"", rev}
 			}
-		}
-	}, ui.ScrollAreaProps{AriaLabel: "语言列表", Padding: t.Geo.MenuPadding, Radius: t.Geo.ControlRadius})
-	list.Role(mygo.RoleListBox).Height(min(288, float32(max(1, len(matches)))*t.Geo.MenuRow)).PaddingY(0).MinHeight(0).Shrink(1).KeepFocus()
-	list.HandleInput(func(e mygo.InputEvent) bool {
-		if e.Kind == mygo.InputPointerMove && e.Button < 0 && !s.pointing {
-			s.pointing = true
-			return true
-		}
-		return false
-	})
-	field.Controls(list)
-	return chosen
+			idx := min(selected.Get(), len(ms)-1)
+			return struct {
+				name string
+				rev  uint64
+			}{ms[idx], rev}
+		}, func(cur, prev struct {
+			name string
+			rev  uint64
+		}) {
+			if cur.name == "" {
+				return
+			}
+			if row, ok := rowEls[cur.name]; ok && row.Valid() {
+				field.ActiveDescendant(row)
+				if cur.rev != prev.rev {
+					row.ScrollIntoView(mygo.ScrollIntoViewOptions{})
+				}
+			}
+		})
+
+		list.Role(mygo.RoleListBox).Style(
+			style.Height(func() float32 { return min(288, float32(max(1, len(matches.Get())))*mg().RowHeight) }),
+			style.PaddingY(0), style.MinHeight(0), style.Shrink(1),
+		).KeepFocus().OnPointerMove(func(_, _ float32) {
+			if !pointing.Peek() {
+				pointing.Set(true)
+			}
+		})
+		field.Controls(list)
+	}, mygo.Placement{Side: mygo.SideBottom, Align: style.Start, Offset: 4, EdgeMargin: 8})
 }

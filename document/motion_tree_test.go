@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -14,12 +15,12 @@ func dragCardTo(t *testing.T, w *mygo.Tester, handle string, source mygo.Rect, p
 	t.Helper()
 	x, y := center(bounds(t, w, "移动「"+handle+"」"))
 	tx, ty := x+probe.X-source.X, y+probe.Y-source.Y-min(source.H, chipMaxH)/2
-	w.Press(x, y)
-	w.Move(x+2.5, y)
+	w.Press(pt(x, y), 0)
+	w.MoveTo(pt(x+2.5, y))
 	w.Advance(dragRefresh)
-	w.Move(tx, ty)
+	w.MoveTo(pt(tx, ty))
 	w.Advance(3 * dragRefresh)
-	w.Release(tx, ty)
+	w.Release(pt(tx, ty))
 	w.Advance(40 * dragRefresh)
 }
 
@@ -83,9 +84,11 @@ func TestPageRangeDragAndFoldedSection(t *testing.T) {
 	page := &Page{Title: Plain("Sections"), Blocks: Blocks{a, b, c, header, hidden, sub, end, q, tail}}
 	w := pageDragTester(page)
 	x, y := center(bounds(t, w, "移动「A」"))
-	w.ClickAtWith(mygo.Shift, x, y)
+	w.Press(pt(x, y), mygo.Shift)
+	w.Release(pt(x, y))
 	x, y = center(bounds(t, w, "移动「C」"))
-	w.ClickAtWith(mygo.Shift, x, y)
+	w.Press(pt(x, y), mygo.Shift)
+	w.Release(pt(x, y))
 	if w.HasText("上移一块") {
 		t.Fatal("range selection opened a handle menu")
 	}
@@ -117,7 +120,8 @@ func TestPageKeyboardRangeAcrossParents(t *testing.T) {
 	p := &Page{Blocks: Blocks{parent, outer, callout, P("Tail")}}
 	w := pageDragTester(p)
 	x, y := center(bounds(t, w, "移动「Inner」"))
-	w.ClickAtWith(mygo.Shift, x, y)
+	w.Press(pt(x, y), mygo.Shift)
+	w.Release(pt(x, y))
 	w.Key(mygo.Shift, mygo.KeyDown)
 	from, last := bounds(t, w, "Inner"), bounds(t, w, "Outer")
 	from.X = min(from.X, last.X)
@@ -152,13 +156,13 @@ func TestPageTenPointReleaseGate(t *testing.T) {
 	left, right := New(Column{Ratio: .5}, b), New(Column{Ratio: .5}, a, note)
 	grid := New(Grid{}, left, right)
 	page := &Page{Blocks: Blocks{grid}}
-	w := mygo.NewTester(func(c *mygo.Context) { page.View(c) }, 860, 480)
+	w := mygo.NewTester(func() { page.View() }, 860, 480)
 	x, y := center(bounds(t, w, "移动「Near」"))
 	for _, distance := range []float32{10, 10.25} {
-		w.Press(x, y)
-		w.Move(x-distance, y)
+		w.Press(pt(x, y), 0)
+		w.MoveTo(pt(x-distance, y))
 		w.Advance(dragRefresh)
-		w.Release(x-distance, y)
+		w.Release(pt(x-distance, y))
 		if distance == 10 && !slices.Equal(grid.Children, Blocks{left, right}) {
 			t.Fatal("the exactly 10pt release committed a valid image-side drop")
 		}
@@ -175,11 +179,11 @@ func TestPageDropPicturesBesideEachOther(t *testing.T) {
 		return New(&Picture{Alt: name, Source: name + ".png", Caption: name + " caption", Width: width, Bitmap: bmp})
 	}
 	a, b, c := makePic("A", 116), makePic("B", 122), makePic("C", 94)
-	b.Align = mygo.Center
+	b.Align = s.Center
 	b.Content.(*Picture).Crop = [4]float32{.1, .1, .9, .9}
 	tail := P("Tail")
 	page := &Page{Title: Plain("Images"), Blocks: Blocks{a, b, c, tail}}
-	w := mygo.NewTester(func(c *mygo.Context) { page.View(c) }, 860, 680)
+	w := mygo.NewTester(func() { page.View() }, 860, 680)
 	photo := func(name string) mygo.Rect { return bounds(t, w, "选择图片「"+name+"」") }
 	card := func(name string) mygo.Rect {
 		r := photo(name)

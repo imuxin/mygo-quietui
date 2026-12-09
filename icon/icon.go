@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
@@ -25,14 +26,14 @@ type Name string
 // names reserve the same space and draw nothing. Nonpositive or nonfinite sizes reserve zero space.
 // A glyph is decorative by default. Use Element.Label when it stands alone,
 // or label its enclosing button when it identifies an action.
-func Glyph(c *mygo.Context, name Name, size float32, color mygo.Color) mygo.Element {
+func Glyph(name Name, size float32, color s.Color) mygo.Element {
 	if !(size > 0 && size <= math.MaxFloat32) {
 		size = 0
 	}
 	if strings.HasPrefix(string(name), kindPrefix) {
-		return mygo.Image(c, glyphs[name]).Size(size, size).TextColor(color)
+		return mygo.Image(glyphs[name]).Style(s.Width(size), s.Height(size), s.TextColor(color))
 	}
-	return mygo.Icon(c, glyphs[name]).Size(size, size).TextColor(color)
+	return mygo.Icon(glyphs[name]).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }
 
 // kindPrefix names the full-color marks in art/quiet-kinds.

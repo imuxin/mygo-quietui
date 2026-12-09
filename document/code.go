@@ -1,6 +1,7 @@
 package document
 
 import (
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -15,130 +16,312 @@ type Code struct {
 }
 
 type codeHeader struct {
-	c      *mygo.Context
-	code   *Code
-	box    mygo.Element
-	g      token.CodeBlockGeometry
-	colors token.CodeBlockColors
+	code       *Code
+	block      *Block
+	box        mygo.Element
+	boxHovered *mygo.Signal[bool]
+	boxWidth   func() float32
+	getTheme   func() *token.Theme
+	codeRev    *mygo.Signal[uint64]
+	blockRev   *mygo.Signal[uint64]
+}
+
+func (h codeHeader) geo() token.CodeBlockGeometry { return h.getTheme().Geo.ResolvedCodeBlock() }
+func (h codeHeader) colors() token.CodeBlockColors {
+	return h.getTheme().Colors.ResolvedCodeBlock()
 }
 
 func (code *Code) draw(v blockView) {
-	c := v.c
-	g, colors := v.t.Geo.ResolvedCodeBlock(), v.t.Colors.ResolvedCodeBlock()
-	box := mygo.Column(c).FillWidth().MinWidth(0).Radius(g.Radius).Clip().Background(theme.Color(colors.Body)).
-		Role(mygo.RoleGroup).Focusable().TabStop(false).Label("代码块 " + code.Caption)
-	box.HandleInput(code.handleHistory)
-	if box.Shortcut(mygo.Cmd, mygo.KeyZ) {
+	getTheme := v.getTheme
+	codeRev := code.revision()
+	block := v.b
+	blockRev := block.revision()
+
+	boxHovered := mygo.NewSignal(false)
+	open := mygo.NewSignal(false)
+	focusSource := mygo.NewSignal(false)
+
+	isFolded := func() bool {
+		blockRev.Get()
+		return block.Folded
+	}
+
+	var box mygo.Element
+	var boxSize mygo.Reader[mygo.Size]
+	boxWidth := func() float32 {
+		if boxSize == nil {
+			return 0
+		}
+		return boxSize.Get().Width
+	}
+
+	h := codeHeader{
+		code: code, block: block, boxHovered: boxHovered, boxWidth: boxWidth,
+		getTheme: getTheme, codeRev: codeRev, blockRev: blockRev,
+	}
+
+	box = mygo.Column().Style(
+		s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip),
+		s.Radius(func() float32 { return h.geo().Radius }),
+		s.Background(func() s.Color { return theme.Color(h.colors().Body) }),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			c := h.colors()
+			if !isFolded() && boxHovered.Get() {
+				return theme.Color(c.HoverBorder)
+			}
+			return theme.Color(c.Border)
+		}),
+		s.Dynamic(func() s.Attr {
+			if h.toolbarOnSecondRow(boxWidth()) {
+				return s.Padding(22, 0, 0, 0)
+			}
+			return s.Attr{}
+		}),
+	).Role(mygo.RoleGroup).Focusable().TabStop(false).Label(func() string {
+		codeRev.Get()
+		return "代码块 " + code.Caption
+	}).OnHover(boxHovered.Set)
+
+	h.box = box
+	boxSize = box.Size()
+
+	var captionEl *mygo.TextInputElement
+	var sourceEl *mygo.TextAreaElement
+
+	// Box-level undo/redo handles focus on non-input controls inside the code block
+	// (such as the language button or fold disclosure). MyGo routes Edit menu
+	// commands ("undo"/"redo") on non-editors to these shortcuts automatically.
+	box.OnShortcut(mygo.Cmd, mygo.KeyZ, func() {
+		if open.Peek() || (captionEl != nil && captionEl.Focused()) || (sourceEl != nil && sourceEl.Focused()) {
+			return
+		}
 		code.replay(false)
-	}
-	redo := box.Shortcut(mygo.Cmd|mygo.Shift, mygo.KeyZ)
-	if box.Shortcut(mygo.Cmd, mygo.KeyY) || redo {
+	})
+	box.OnShortcut(mygo.Cmd|mygo.Shift, mygo.KeyZ, func() {
+		if open.Peek() || (captionEl != nil && captionEl.Focused()) || (sourceEl != nil && sourceEl.Focused()) {
+			return
+		}
 		code.replay(true)
+	})
+	box.OnShortcut(mygo.Cmd, mygo.KeyY, func() {
+		if open.Peek() || (captionEl != nil && captionEl.Focused()) || (sourceEl != nil && sourceEl.Focused()) {
+			return
+		}
+		code.replay(true)
+	})
+
+	// Close language picker if block folds.
+	mygo.Watch(isFolded, func(folded, _ bool) {
+		if folded && open.Peek() {
+			open.Set(false)
+		}
+	})
+
+	// Support entering cell edit mode on a code block inside a table cell.
+	if v.editCell != nil && v.editFocus != nil {
+		mygo.Watch(func() bool {
+			return v.editCell() && v.editFocus.get()
+		}, func(want, _ bool) {
+			if want && (v.editPaneFocused == nil || v.editPaneFocused()) && v.editFocus.peek() {
+				v.editFocus.clear()
+				if block.Folded {
+					block.Folded = false
+					block.bump()
+				}
+				focusSource.Set(true)
+			}
+		})
 	}
-	h := codeHeader{c: c, code: code, box: box, g: g, colors: colors}
-	open := mygo.Local(box, "language picker", func() bool { return false })
+
 	box.Children(func() {
-		start, end, gap := h.headerInsets(code)
-		header := mygo.Row(c.Key("code header")).Absolute().Left(0).Right(0).Top(0).Height(32).
-			Padding(g.HeaderInset, end, 0, start).AlignItems(mygo.Center).ZIndex(1)
-		var focusSource bool
-		header.Children(func() { focusSource = h.caption(gap) })
-		if v.editCell && v.editFocus != nil && *v.editFocus {
-			focusSource = true
-			*v.editFocus = false
-		}
-		if focusSource {
-			v.b.Folded = false
-		}
-		h.fold(v.b)
-		border := colors.Border
-		if v.b.Folded {
-			*open = false
-			mygo.Box(c).Height(g.FoldedHeight).Shrink(0)
-		} else {
-			if box.Hovered() {
-				border = colors.HoverBorder
+		header := mygo.Row().Key("code header").Style(
+			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(32),
+			s.Padding(func() s.Edges {
+				start, end, _ := h.headerInsets(boxWidth())
+				return s.Pad(h.geo().HeaderInset, end, 0, start)
+			}),
+			s.Align(s.Center), s.ZIndex(1),
+		)
+
+		requestSource := func() {
+			if block.Folded {
+				block.Folded = false
+				block.bump()
 			}
-			if !code.HideLineNumbers && (colors.Gutter.A > 0 || colors.GutterLine.A > 0) {
-				mygo.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(g.NumberWidth).ZIndex(-1).
-					Background(theme.Color(colors.Gutter)).BorderWidth(0, 1, 0, 0).BorderColor(theme.Color(colors.GutterLine)).
-					IgnoreInput(true).AccessHidden(true)
-			}
+			focusSource.Set(true)
 		}
-		box.Border(1, theme.Color(border))
-		source := code.sourceView(v, g, colors, focusSource)
-		if !v.editCell && source.Shortcut(0, mygo.KeyEscape) {
-			box.Focus(mygo.FocusOptions{PreventScroll: true})
-		}
+
 		header.Children(func() {
-			h.tools(code, open, v.b.Folded, !v.b.Folded && source.FocusWithin())
-			code.syncHistory() // The language picker can commit while its options are built.
+			captionEl = h.caption(func() float32 {
+				_, _, gap := h.headerInsets(boxWidth())
+				return gap
+			}, requestSource)
+		})
+
+		h.fold(block)
+
+		mygo.Show(isFolded, func() {
+			mygo.Box().Style(
+				s.Height(func() float32 { return h.geo().FoldedHeight }),
+				s.NoShrink(true),
+			)
+		}, func() {
+			if !code.HideLineNumbers {
+				mygo.Show(func() bool {
+					c := h.colors()
+					return c.Gutter.A > 0 || c.GutterLine.A > 0
+				}, func() {
+					mygo.Box().Style(
+						s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0),
+						s.Width(func() float32 { return h.geo().NumberWidth }),
+						s.ZIndex(-1),
+						s.Background(func() s.Color { return theme.Color(h.colors().Gutter) }),
+						s.BorderColor(func() s.Color { return theme.Color(h.colors().GutterLine) }),
+						s.BorderWidth(0, 1, 0, 0),
+					).IgnoreInput(true).AccessHidden(true)
+				})
+			}
+		})
+
+		sourceBody, srcInput := code.sourceView(v, h.geo, h.colors, focusSource)
+		sourceEl = srcInput
+		if v.editCell == nil {
+			sourceBody.OnShortcut(0, mygo.KeyEscape, func() {
+				box.Focus(mygo.FocusOptions{PreventScroll: true})
+			})
+		}
+
+		header.Children(func() {
+			h.tools(open, isFolded, func() bool {
+				return !isFolded() && sourceBody.FocusWithin()
+			})
 		})
 	})
 }
 
-func (h codeHeader) caption(gap float32) bool {
-	field := h.code.textInput(h.c.Key("caption"), h.box, &h.code.Caption).Grow(1).Basis(0).MinWidth(0).Height(h.g.CaptionHeight).
-		MarginEnd(gap).Padding(0).FontSize(13).FontWeight(400).FixedLineHeight(30).TextColor(theme.Color(h.colors.Caption)).
-		CaretColor(theme.Color(h.colors.Caret)).SelectionColor(theme.Color(h.colors.Selection)).FocusRing(false).Label("代码块名称")
-	if h.code.history.current.named || field.Focused() {
-		field.Placeholder("请输入代码块名称").PlaceholderColor(theme.Color(h.colors.CaptionPlaceholder))
-	} else {
-		field.Placeholder("代码块").PlaceholderColor(theme.Color(h.colors.Caption))
+func (h codeHeader) caption(gap func() float32, focusSource func()) *mygo.TextInputElement {
+	field := h.code.captionInput()
+	field.Key("caption").Label("代码块名称").FocusRing(false)
+	showPrompt := func() bool {
+		h.codeRev.Get()
+		return (h.code.history != nil && h.code.history.current.named) || field.Focused()
 	}
-	return field.Submitted() || field.Shortcut(0, mygo.KeyDown) || field.Shortcut(0, mygo.KeyEscape)
+	field.Placeholder(func() string {
+		if showPrompt() {
+			return "请输入代码块名称"
+		}
+		return "代码块"
+	})
+	field.Style(
+		s.Grow(1), s.Basis(0), s.MinWidth(0),
+		s.Height(func() float32 { return h.geo().CaptionHeight }),
+		s.MarginEnd(gap), s.Padding(0),
+		s.FontSize(13), s.FontWeight(400), s.FixedLineHeight(30),
+		s.TextColor(func() s.Color { return theme.Color(h.colors().Caption) }),
+		s.CaretColor(func() s.Color { return theme.Color(h.colors().Caret) }),
+		s.SelectionColor(func() s.Color { return theme.Color(h.colors().Selection) }),
+		s.PlaceholderColor(func() s.Color {
+			if showPrompt() {
+				return theme.Color(h.colors().CaptionPlaceholder)
+			}
+			return theme.Color(h.colors().Caption)
+		}),
+	)
+	field.OnSubmit(focusSource)
+	field.OnShortcut(0, mygo.KeyDown, focusSource)
+	field.OnShortcut(0, mygo.KeyEscape, focusSource)
+	return field
 }
 
 // Quiet acts on primary down. MyGo also delivers a native click on release,
 // while keyboard and accessibility activation deliver a click on their own.
 func (h codeHeader) onPress(button mygo.Element, activate func()) mygo.Element {
-	pointerUp := mygo.Local(button, "pointer release", func() bool { return false })
+	var pressedByPointer bool
 	press := func() {
 		activate()
 		h.code.syncHistory() // Pointer-down actions can change Wrap between frames.
 	}
-	button.HandleInput(func(e mygo.InputEvent) bool {
-		if h.code.handleHistory(e) {
-			return true
-		}
+	button.OnPointer(func(e mygo.PointerEvent) {
 		if e.Button != 0 {
-			return false
+			return
 		}
 		switch e.Kind {
-		case mygo.InputPointerDown:
+		case mygo.PointerPress:
+			pressedByPointer = true
 			press()
-			return true
-		case mygo.InputPointerUp:
-			*pointerUp = true
+		case mygo.PointerCancel:
+			pressedByPointer = false
 		}
-		return false
-	})
-	if button.Clicked() && !*pointerUp {
+	}).OnClick(func() {
+		if pressedByPointer {
+			pressedByPointer = false
+			return
+		}
 		press()
-	}
-	*pointerUp = false
-	return button.Cursor(mygo.CursorPointer)
+	}).Style(s.Cursor(s.CursorPointer))
+	return button
 }
 
 func (h codeHeader) fold(block *Block) {
-	button := mygo.ButtonBase(h.c.Key("code fold")).Absolute().Left(h.g.FoldStart).Top(7).Size(24, 24).ZIndex(2).FocusRing(false)
-	if h.toolbarOnSecondRow() {
-		button.Left(0).Width(16)
+	isFolded := func() bool {
+		h.blockRev.Get()
+		return block.Folded
 	}
-	h.onPress(button, func() { block.Folded = !block.Folded })
-	name, label := icon.Name("code-fold-down"), "折叠代码块"
-	if block.Folded {
-		name, label = "code-fold-right", "展开代码块"
-	}
-	button.Label(label).Expanded(!block.Folded)
-	if !block.Folded && !h.box.Hovered() && !button.FocusVisible() {
-		button.Opacity(0)
-	}
-	button.Children(func() {
-		tile := mygo.Box(h.c).Size(16, 16).Radius(4).Center()
-		if tile.Hovered() || button.FocusVisible() {
-			tile.Background(theme.Color(h.colors.FoldHover))
+	var button mygo.Element
+	button = mygo.ButtonBase().Key("code fold").Style(
+		s.Position(s.Absolute),
+		s.Top(7), s.Height(24), s.ZIndex(2),
+		s.Left(func() float32 {
+			if h.toolbarOnSecondRow(h.boxWidth()) {
+				return 0
+			}
+			return h.geo().FoldStart
+		}),
+		s.Width(func() float32 {
+			if h.toolbarOnSecondRow(h.boxWidth()) {
+				return 16
+			}
+			return 24
+		}),
+		mygo.LiveOpacity(func() float32 {
+			if !isFolded() && !h.boxHovered.Get() && !(button.Valid() && button.FocusVisible()) {
+				return 0
+			}
+			return 1
+		}),
+	).FocusRing(false).Label(func() string {
+		if isFolded() {
+			return "展开代码块"
 		}
-		tile.Children(func() { icon.Glyph(h.c, name, 12, theme.Color(h.colors.Icon)).IgnoreInput(true) })
+		return "折叠代码块"
+	}).Expanded(func() bool { return !isFolded() })
+
+	h.onPress(button, func() {
+		block.Folded = !block.Folded
+		block.bump()
+	})
+
+	button.Children(func() {
+		tile := mygo.Box().Style(
+			s.Width(16), s.Height(16), s.Radius(4),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.Dynamic(func() s.Attr { return s.Hover(s.Background(theme.Color(h.colors().FoldHover))) }),
+			s.Dynamic(func() s.Attr {
+				if button.Valid() && button.FocusVisible() {
+					return s.Background(theme.Color(h.colors().FoldHover))
+				}
+				return s.Attr{}
+			}),
+		)
+		tile.Children(func() {
+			mygo.Dynamic(func() {
+				name := icon.Name("code-fold-down")
+				if isFolded() {
+					name = "code-fold-right"
+				}
+				icon.Glyph(name, 12, theme.Color(h.colors().Icon)).IgnoreInput(true)
+			})
+		})
 	})
 }

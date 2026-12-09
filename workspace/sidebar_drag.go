@@ -35,7 +35,7 @@ func (s *sidebarState) lifted() *sidebarDrag {
 }
 
 func (s *sidebarState) inside(p mygo.Point) bool {
-	return (mygo.Rect{W: s.viewport.W, H: s.viewport.H}).Contains(p.X, p.Y)
+	return (mygo.Rect{W: s.viewport.W, H: s.viewport.H}).Contains(p)
 }
 
 func (s *sidebarState) local(p mygo.Point) mygo.Point {
@@ -88,21 +88,31 @@ func (s *sidebarState) ghost() mygo.Rect {
 	return mygo.Rect{X: x - 3*l, Y: p.Y - d.grab.Y - l, W: d.width + 6*l, H: sidebarRowHeight}
 }
 
-func (s *sidebarState) input(ev mygo.InputEvent, props SidebarProps) bool {
+func (s *sidebarState) pointer(ev mygo.PointerEvent, now time.Time, props SidebarProps) bool {
 	if ev.Button != 0 {
 		return false
 	}
-	at := mygo.Point{X: ev.X, Y: ev.Y}
+	if s.rootEl.Valid() {
+		if b := s.rootEl.Bounds(); b.W > 0 || b.H > 0 {
+			s.viewport = b
+		}
+	}
+	if s.listEl.Valid() {
+		if b := s.listEl.Bounds(); b.W > 0 || b.H > 0 {
+			s.bounds = b
+		}
+	}
+	at := mygo.Point{X: ev.Window.X - s.viewport.X, Y: ev.Window.Y - s.viewport.Y}
 	switch ev.Kind {
-	case mygo.InputPointerDown:
+	case mygo.PointerPress:
 		return props.OnMove != nil && s.arm(at)
-	case mygo.InputPointerMove, mygo.InputPointerUp:
+	case mygo.PointerMove, mygo.PointerRelease, mygo.PointerCancel:
 		d := s.drag
 		if d == nil {
 			return false
 		}
 		d.at = at
-		if ev.Canceled || props.OnMove == nil {
+		if ev.Kind == mygo.PointerCancel || props.OnMove == nil {
 			s.release(props, true)
 			return true
 		}
@@ -110,9 +120,9 @@ func (s *sidebarState) input(ev mygo.InputEvent, props SidebarProps) bool {
 			d.started = true
 		}
 		if d.started {
-			s.project(s.remainingRows(), props, ev.Time)
+			s.project(s.remainingRows(), props, now)
 		}
-		if ev.Kind == mygo.InputPointerUp {
+		if ev.Kind == mygo.PointerRelease {
 			if !d.started && s.inside(at) && d.original.contains(s.local(at)) {
 				s.click = d.id
 			}
@@ -348,9 +358,10 @@ func (s *sidebarState) dropMotion(f *sidebarFrame, gaps []float32, width float32
 			} else if d.at.Y > s.viewport.H-24 {
 				delta = 1
 			}
-			y := min(s.scroll.MaxY, max(0, s.scroll.Y+delta*f.dt*420))
-			if y != s.scroll.Y {
-				s.scroll.Y = y
+			curY := s.scroll.Y()
+			y := min(s.scroll.MaxY(), max(0, curY+delta*f.dt*420))
+			if y != curY {
+				s.scroll.ScrollTo(s.scroll.X(), y)
 				f.moving = true
 			}
 		}

@@ -6,56 +6,69 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 )
 
-func (v *deskView) bind(el mygo.Element, e entry, box mygo.Rect, slots []slot, p CollectionProps, player *Playback) {
-	canDrag := p.OnPlace != nil || (!e.IsFolder && p.OnMove != nil && slices.ContainsFunc(slots, func(s slot) bool { return s.item.IsFolder }))
-	if canDrag {
+func (v *deskView) bind(el mygo.Element, item Item, peek func() (mygo.Rect, string)) {
+	canDrag := func() bool {
+		p := v.activeProps()
+		return p.OnPlace != nil || (!item.IsFolder && p.OnMove != nil && slices.ContainsFunc(v.layoutSlots, func(s slot) bool { return s.item.IsFolder }))
+	}
+	if canDrag() {
 		el.KeyShortcuts(0, mygo.KeySpace)
-		if !e.IsFolder {
+		if !item.IsFolder {
 			help := "回车打开。空格拿起，方向键选择文件夹，"
-			if p.canReorder() {
+			if v.activeProps().canReorder() {
 				help += "Shift 加方向键调整顺序，"
 			}
 			el.Description(help + "回车放下，Esc 取消。")
 		}
 	}
-	if e.IsFolder || canDrag {
-		el.HandleInput(func(ev mygo.InputEvent) bool {
-			if ev.Kind == mygo.InputKeyDown && canDrag {
-				return v.key(ev, e, box, slots, p, player)
-			}
-			if ev.Button != 0 {
+	if item.IsFolder || v.props.OnPlace != nil || v.props.OnMove != nil || v.player != nil {
+		el.OnKey(func(ev mygo.KeyEvent) bool {
+			if !canDrag() {
 				return false
 			}
+			box, title := peek()
+			return v.key(ev, item, box, title)
+		})
+		el.OnPointer(func(ev mygo.PointerEvent) {
+			if ev.Button != 0 {
+				return
+			}
+			p := v.activeProps()
+			box, _ := peek()
 			at := mygo.Point{X: box.X + ev.X, Y: box.Y + ev.Y}
 			switch ev.Kind {
-			case mygo.InputPointerDown:
-				player.takeControl()
+			case mygo.PointerPress:
+				v.player.takeControl()
+				p = v.activeProps()
 				v.keyboard, v.suppress = false, Item{}
-				if e.IsFolder && !p.List {
-					v.folder(e.ID).press()
+				if item.IsFolder && !p.List {
+					v.folder(item.ID).press()
 				}
-				if canDrag {
-					v.arm(e.Item, box, at, slots, p)
+				if canDrag() {
+					v.arm(item, box, at, v.layoutSlots, p)
 				}
-				return true
-			case mygo.InputPointerMove, mygo.InputPointerUp:
+				v.syncAfterInput(item.IsFolder && !p.List)
+			case mygo.PointerCancel:
 				d := v.held
-				if v.keyboard || d == nil || d.Item != e.Item || d.returning {
-					return false
+				if v.keyboard || d == nil || d.Item != item || d.returning {
+					return
 				}
-				if ev.Canceled {
-					v.cancel()
-					return true
+				v.cancel()
+				v.syncAfterInput(true)
+			case mygo.PointerMove, mygo.PointerRelease:
+				d := v.held
+				if v.keyboard || d == nil || d.Item != item || d.returning {
+					return
 				}
-				inside := v.clip.Contains(at.X, at.Y)
+				inside := v.clip.Contains(at)
 				var to target
 				if inside {
-					to = v.targetAt(at, slots, p)
+					to = v.targetAt(at, v.layoutSlots, p)
 				}
 				v.aim(at, to)
-				if ev.Kind == mygo.InputPointerUp {
+				if ev.Kind == mygo.PointerRelease {
 					if d.started {
-						v.suppress = e.Item
+						v.suppress = item
 					}
 					if inside {
 						v.release(p)
@@ -63,19 +76,18 @@ func (v *deskView) bind(el mygo.Element, e entry, box mygo.Rect, slots []slot, p
 						v.cancel()
 					}
 				}
-				return true
+				v.syncAfterInput(true)
 			}
-			return false
 		})
 	}
-	if el.Clicked() {
-		if v.suppress == e.Item {
+	el.OnClick(func() {
+		if v.suppress == item {
 			v.suppress = Item{}
-		} else {
-			player.takeControl()
-			p.open(e.Item)
+			return
 		}
-	}
+		v.player.takeControl()
+		v.activeProps().open(item)
+	})
 }
 
 func (v *deskView) targetAt(at mygo.Point, slots []slot, p CollectionProps) target {
@@ -88,7 +100,7 @@ func (v *deskView) targetAt(at mygo.Point, slots []slot, p CollectionProps) targ
 		return to
 	}
 	for _, s := range slots {
-		if s.item.IsFolder && s.box.Contains(at.X, at.Y) && p.takes(d.Item, s.item.ID) {
+		if s.item.IsFolder && s.box.Contains(at) && p.takes(d.Item, s.item.ID) {
 			return target{id: s.item.ID, box: s.box}
 		}
 	}
@@ -156,7 +168,9 @@ func (d *drag) land(positions map[Item]*spring) {
 	}
 }
 
-func (v *deskView) key(ev mygo.InputEvent, e entry, box mygo.Rect, slots []slot, p CollectionProps, player *Playback) bool {
+func (v *deskView) key(ev mygo.KeyEvent, item Item, box mygo.Rect, title string) bool {
+	p := v.activeProps()
+	slots := v.layoutSlots
 	d := v.held
 	if ev.Key == mygo.KeyEscape && d != nil {
 		if d.started {
@@ -164,6 +178,7 @@ func (v *deskView) key(ev mygo.InputEvent, e entry, box mygo.Rect, slots []slot,
 		}
 		v.cancel()
 		v.keyboard = false
+		v.syncAfterInput(true)
 		return true
 	}
 	if !v.keyboard {
@@ -174,14 +189,16 @@ func (v *deskView) key(ev mygo.InputEvent, e entry, box mygo.Rect, slots []slot,
 			return false
 		}
 		if !ev.Repeat {
-			player.takeControl()
+			v.player.takeControl()
+			p = v.activeProps()
 			v.keyboard = true
-			v.arm(e.Item, box, pointOn(box, .5, .5), slots, p)
-			v.notice = "已拿起" + e.title
+			v.arm(item, box, pointOn(box, .5, .5), slots, p)
+			v.notice = "已拿起" + title
+			v.syncAfterInput(true)
 		}
 		return true
 	}
-	if d == nil || d.Item != e.Item {
+	if d == nil || d.Item != item {
 		return false
 	}
 	switch ev.Key {
@@ -193,6 +210,7 @@ func (v *deskView) key(ev mygo.InputEvent, e entry, box mygo.Rect, slots []slot,
 		if ev.Mods == mygo.Shift && d.source >= 0 {
 			v.aim(d.shiftGap(step), target{})
 			v.notice = "已调整位置"
+			v.syncAfterInput(true)
 			return true
 		}
 		if ev.Mods != 0 {
@@ -211,6 +229,7 @@ func (v *deskView) key(ev mygo.InputEvent, e entry, box mygo.Rect, slots []slot,
 				v.aim(pointOn(s.box, .5, .5), target{id: s.item.ID, box: s.box})
 				folder, _ := p.Library.LookupFolder(s.item.ID)
 				v.notice = folder.Title
+				v.syncAfterInput(true)
 				break
 			}
 		}
@@ -219,17 +238,19 @@ func (v *deskView) key(ev mygo.InputEvent, e entry, box mygo.Rect, slots []slot,
 		if !ev.Repeat {
 			v.release(p)
 			if v.held == nil {
-				v.focus, v.notice = e.Item, "已调整顺序"
+				v.focus, v.notice = item, "已调整顺序"
 				if d.over.id != "" {
 					v.focus, v.notice = Item{ID: d.over.id, IsFolder: true}, "已移入文件夹"
 				}
 			}
 			v.keyboard = false
+			v.syncAfterInput(true)
 		}
 		return true
 	case mygo.KeyTab:
 		v.cancel()
 		v.keyboard = false
+		v.syncAfterInput(true)
 	}
 	return false
 }

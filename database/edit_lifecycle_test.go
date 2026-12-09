@@ -4,20 +4,29 @@ import (
 	"strconv"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 )
 
 // Replacing the table exercises a host that reuses one slot. A nil table
 // removes the entire block without first moving focus to another control.
 func tableSlot(table *Table) (*mygo.Tester, func(*Table)) {
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).Fill().Children(func() {
-			if table != nil {
-				Block(c, table, Props{Standalone: true})
-			}
+	sig := mygo.NewSignal(table)
+	var ctx *mygo.Context
+	tt := mygo.NewTester(func() {
+		ctx = mygo.Current()
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			mygo.DynamicOn(sig.Get, func(tbl *Table) {
+				if tbl != nil {
+					Block(tbl, Props{Standalone: true})
+				}
+			})
 		})
 	}, 900, 500)
-	return tt, func(next *Table) { table = next; tt.Frame() }
+	return tt, func(next *Table) {
+		ctx.Post(func() { sig.Set(next) })
+		tt.Frame()
+	}
 }
 
 func TestCellEditEndsOnce(t *testing.T) {
@@ -100,13 +109,15 @@ func TestSharedTableSeesLastInputOnUnmount(t *testing.T) {
 	for _, start := range []string{"F2", "type into cell"} {
 		t.Run(start, func(t *testing.T) {
 			table := week()
-			editingBlock := true
-			tt := mygo.NewTester(func(c *mygo.Context) {
-				mygo.Column(c).Fill().Children(func() {
-					if editingBlock {
-						Block(c.Key("first"), table, Props{Height: 200})
-					}
-					Block(c.Key("second"), table, Props{Height: 200})
+			editingBlock := mygo.NewSignal(true)
+			var ctx *mygo.Context
+			tt := mygo.NewTester(func() {
+				ctx = mygo.Current()
+				mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					mygo.Show(editingBlock.Get, func() {
+						Block(table, Props{Height: 200})
+					})
+					Block(table, Props{Height: 200})
 				})
 			}, 900, 480)
 			clickCell(t, tt, "人月神话")
@@ -116,7 +127,7 @@ func TestSharedTableSeesLastInputOnUnmount(t *testing.T) {
 			}
 			// Input targets the displayed cell. Its next frame will build only
 			// the other block, which shares the same table.
-			editingBlock = false
+			ctx.Post(func() { editingBlock.Set(false) })
 			tt.Type("最后输入的书名")
 			if row, ok := tt.AccessByRole(mygo.RoleRow, "最后输入的书名"); !ok || row.Offscreen {
 				t.Fatalf("remaining block shows a stale row, model title = %v", table.Cell("a", "书名"))
@@ -143,7 +154,7 @@ func TestCellEditWhileVirtualRowScrollsAway(t *testing.T) {
 	tt.Type("在读")
 	grid, _ := tt.AccessByRole(mygo.RoleGrid, "本周阅读表格")
 	b := grid.Bounds
-	tt.Scroll(b.X+b.W/2, b.Y+b.H/2, 0, 2000)
+	tt.Scroll(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}, 0, 2000)
 	if field, ok := tt.AccessByRole(mygo.RoleTextField, "编辑书名"); !ok || !field.Offscreen || !field.Focused {
 		t.Fatalf("editor after scrolling its row away = %+v", field)
 	}

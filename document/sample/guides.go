@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	doc "github.com/imuxin/mygo-quietui/document"
 )
@@ -88,7 +89,7 @@ func Pages(now time.Time, embeds *doc.EmbedViews, open func(string)) map[string]
 	}}
 	p.Blocks = doc.Blocks{
 		doc.H(2, "文字样式"), doc.Rich(doc.Run{Text: "选择 "}, doc.Run{Text: "要点", Marks: doc.Marks{Bold: true, Underline: true}}, doc.Run{Text: "，把 "}, doc.Run{Text: "旁注", Marks: doc.Marks{Italic: true}}, doc.Run{Text: " 留在行间，再划掉 "}, doc.Run{Text: "旧版本", Marks: doc.Marks{Italic: true, Strike: true}}, doc.Run{Text: "。"}),
-		doc.Rich(doc.Run{Text: "写作中可用 "}, doc.Run{Text: "进展顺利", Marks: doc.Marks{Color: mygo.Hex("#148657"), Background: mygo.RGBA(60, 179, 111, .16)}}, doc.Run{Text: " 和 "}, doc.Run{Text: "待确认", Marks: doc.Marks{Background: mygo.RGBA(248, 193, 64, .34)}}, doc.Run{Text: " 标记状态。\n在文件名 "}, doc.Run{Text: "meeting.md", Marks: doc.Marks{Code: true}}, doc.Run{Text: " 上使用行内代码。"}),
+		doc.Rich(doc.Run{Text: "写作中可用 "}, doc.Run{Text: "进展顺利", Marks: doc.Marks{Color: s.Hex("#148657"), Background: s.RGBA(60, 179, 111, .16)}}, doc.Run{Text: " 和 "}, doc.Run{Text: "待确认", Marks: doc.Marks{Background: s.RGBA(248, 193, 64, .34)}}, doc.Run{Text: " 标记状态。\n在文件名 "}, doc.Run{Text: "meeting.md", Marks: doc.Marks{Code: true}}, doc.Run{Text: " 上使用行内代码。"}),
 		doc.H(2, "引用、附件与提醒"), doc.Rich(doc.Run{Text: "请 "}, doc.Run{Object: doc.OtherInline{Tag: "cite", XML: `<cite type="user" user-id="ou_lin">小林</cite>`, Label: "@小林"}}, doc.Run{Text: " 在 "}, doc.Run{Object: rem}, doc.Run{Text: " 前校对 "}, doc.Run{Object: doc.DocLink{ID: "doc-writing", Title: "书写与列表"}}, doc.Run{Text: "。"}),
 		doc.Rich(doc.Run{Text: "全天截止日期 "}, doc.Run{Object: &doc.Reminder{At: now.AddDate(0, 1, 0), WholeDay: true}}, doc.Run{Text: "。附件 "}, doc.Run{Object: pdf}, doc.Run{Text: " 可在段落中展开。"}),
 		doc.H(2, "链接与按钮"), doc.Rich(doc.Run{Text: "阅读 "}, doc.Run{Text: "Quiet 的项目说明", Marks: doc.Marks{Link: "https://github.com/s1dashu/quiet-md"}}, doc.Run{Text: "，或直接 "}, doc.Run{Object: doc.Button{Action: doc.OpenLink, Label: "打开 Quiet", Source: "https://quiet.md"}}, doc.Run{Text: "。"}),
@@ -111,7 +112,7 @@ func writing() doc.Blocks {
 		doc.Rich(doc.Run{Text: "双击正文修改文字。将指针移到块左侧，拖动手柄调整顺序，使用三角形收起章节或子项。"}),
 		doc.H(1, "周五的评审会"), doc.Rich(doc.Run{Text: "把 "}, doc.Run{Text: "已达成的共识", Marks: doc.Marks{Bold: true}}, doc.Run{Text: " 写在一起，再把需要跟进的事项拆成任务。"}),
 		doc.Line(&doc.Todo{Done: true}, "确定发布日期"), doc.Line(&doc.Todo{}, "准备发布", doc.Line(&doc.Todo{Done: true}, "撰写更新说明"), doc.Line(&doc.Todo{}, "截取界面截图")),
-		doc.New(doc.Callout{Emoji: "💡", Fill: mygo.RGBA(80, 148, 230, .12), Border: mygo.RGBA(80, 148, 230, .3)}, doc.Rich(doc.Run{Text: "评审约定　", Marks: doc.Marks{Bold: true}}, doc.Run{Text: "每次只讨论一个问题，把行动项交给具体的人。"})),
+		doc.New(doc.Callout{Emoji: "💡", Fill: s.RGBA(80, 148, 230, .12), Border: s.RGBA(80, 148, 230, .3)}, doc.Rich(doc.Run{Text: "评审约定　", Marks: doc.Marks{Bold: true}}, doc.Run{Text: "每次只讨论一个问题，把行动项交给具体的人。"})),
 		doc.H(2, "无序列表"), doc.Line(doc.Bullet{}, "出行打包", doc.Line(doc.Bullet{}, "证件", doc.Line(doc.Bullet{}, "护照"), doc.Line(doc.Bullet{}, "行程预订单")), doc.Line(doc.Bullet{}, "充电器与转换插头")), fold,
 		doc.H(2, "有序列表"), doc.Line(doc.Ordered{}, "准备材料", doc.Line(doc.Ordered{}, "15 克中细研磨的咖啡粉"), doc.Line(doc.Ordered{}, "250 毫升热水")), doc.Line(doc.Ordered{}, "先注入少量热水，等待 30 秒"), doc.Line(doc.Ordered{Start: 5}, "移开滤杯，摇匀咖啡"), doc.Line(doc.Ordered{}, "倒入温热的杯子"),
 		doc.New(doc.Divider{}), doc.New(doc.Quote{}, doc.P("先保证稳定性，再增加新功能。"), doc.Line(doc.Bullet{}, "每周五回顾本周的改动。")),
@@ -127,9 +128,9 @@ func outline() doc.Blocks {
 	folded.Folded = true
 	out = append(out, folded, doc.P("旧访谈资料仍在这里。"), doc.H(2, "下一轮"), doc.Line(doc.Text{}, "父段落", doc.Line(doc.Text{}, "缩进的子段落", doc.P("第三层的观察记录"))))
 	center := doc.P("三组访谈均已结束")
-	center.Align = mygo.Center
+	center.Align = s.Center
 	right := doc.P("记录人　小周")
-	right.Align = mygo.End
-	right.Background = mygo.RGBA(80, 148, 230, .12)
+	right.Align = s.End
+	right.Background = s.RGBA(80, 148, 230, .12)
 	return append(out, center, right)
 }

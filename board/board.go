@@ -3,9 +3,10 @@ package board
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
-	"strings"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -28,25 +29,17 @@ type Props struct {
 // Block draws a fitted document thumbnail. Double-click, keyboard activation,
 // or the hover edit button expands it in place. The host may observe OnOpen
 // and show Canvas elsewhere, using the same State. Passing nil keeps local state.
-func Block(c *mygo.Context, state *State, props ...Props) mygo.Element {
-	return surface(c, state, false, props)
+func Block(state *State, props ...Props) mygo.Element {
+	return surface(state, false, props)
 }
 
 // Canvas draws the expanded editor directly. A nil State belongs to the element.
-func Canvas(c *mygo.Context, state *State, props ...Props) mygo.Element {
-	return surface(c, state, true, props)
+func Canvas(state *State, props ...Props) mygo.Element {
+	return surface(state, true, props)
 }
 
-type editor struct {
-	*viewState
-	c          *mygo.Context
-	p          Props
-	t          *token.Theme
-	standalone bool
-}
-
-func surface(c *mygo.Context, s *State, standalone bool, props []Props) mygo.Element {
-	root := mygo.Box(c).FillWidth().MinWidth(0).Shrink(0)
+func surface(st *State, standalone bool, props []Props) mygo.Element {
+	root := mygo.Box().Style(s.Width(s.Fill), s.MinWidth(0), s.NoShrink(true)).Group()
 	if !root.Valid() {
 		return root
 	}
@@ -54,350 +47,463 @@ func surface(c *mygo.Context, s *State, standalone bool, props []Props) mygo.Ele
 	if len(props) > 0 {
 		p = props[0]
 	}
-	if s == nil {
-		s = mygo.Local(root, "state", func() State { return State{} })
+	if st == nil {
+		st = &State{}
 	}
-	v := mygo.Local(root, "view", func() viewState { return viewState{} })
-	v.bind(s, p.OnChange)
-	e := editor{viewState: v, c: c, p: p, t: theme.Current(c), standalone: standalone}
-	expanded := standalone || s.Expanded
-	height := p.Height
-	if height <= 0 {
-		if expanded {
-			height = 510
-		} else {
-			height = 360
+	c := mygo.Current()
+	st.ensureSignals()
+
+	curTheme := theme.Bound()
+
+	v := newViewState(st, c, p, curTheme, standalone)
+	mygo.OnCleanup(v.detach)
+
+	isExpanded := func() bool {
+		if standalone {
+			return true
 		}
+		return st.expanded()
 	}
-	root.Height(height).Clip().Radius(8).Border(1, theme.Color(e.t.Colors.Border))
-	theme.Surface(root, sceneColor(mygo.RGB(255, 255, 255), e.t.BoardFilter), 8)
+
+	root.ObserveInput(v.observeInput)
+
+	root.Style(
+		s.Overflow(s.Clip),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color { return theme.Color(curTheme().Colors.Border) }),
+		s.Height(func() s.Length {
+			if p.Height > 0 {
+				return s.Px(p.Height)
+			}
+			if isExpanded() {
+				return s.Px(510)
+			}
+			return s.Px(360)
+		}),
+	)
+	theme.SurfaceFunc(root,
+		func() s.Color { return sceneColor(s.RGB(255, 255, 255), curTheme().BoardFilter) },
+		func() float32 { return 8 },
+	)
+
+	rootSize := root.Size()
+	winSize := c.Size()
+	chromeWidth := mygo.NewMemo(func() float32 {
+		if w := rootSize.Get().Width; w > 0 {
+			return w
+		}
+		return winSize.Get().Width
+	})
+
 	root.Children(func() {
-		if expanded {
-			e.editor(root)
-		} else {
-			e.thumbnail(root)
-		}
+		mygo.Show(isExpanded, func() {
+			v.mountEditor(chromeWidth)
+		}, func() {
+			v.mountThumbnail()
+		})
 	})
 	return root
 }
 
-func (e editor) title(fallback string) string {
-	if e.p.Label != "" {
-		return e.p.Label
+func (v *viewState) observeInput(ev mygo.InputEvent) {
+	if !v.standalone && !v.state.Expanded {
+		return
+	}
+	switch ev.Kind {
+	case mygo.InputPointerDown, mygo.InputKeyDown, mygo.InputCommand:
+		v.take()
+	}
+	// On macOS, MyGo's commandKey already forwards Edit menu undo/redo to
+	// KeyEvent (Cmd+Z / Cmd+Shift+Z) on the focused element.
+	if runtime.GOOS != "darwin" && ev.Kind == mygo.InputCommand && v.canvas.Focused() {
+		switch ev.Text {
+		case "undo":
+			v.notify(v.undo())
+		case "redo":
+			v.notify(v.redo())
+		}
+	}
+}
+
+func (v *viewState) title(fallback string) string {
+	if v.p.Label != "" {
+		return v.p.Label
 	}
 	return fallback
 }
 
-func (e editor) open() {
-	e.Expanded = true
-	e.focusCanvas()
-	if e.p.OnOpen != nil {
-		e.p.OnOpen()
+func (v *viewState) open() {
+	v.pendingCanvasFocus = true
+	v.pendingPreviewFocus = false
+	v.state.setExpandedNow(true)
+	if v.p.OnOpen != nil {
+		v.p.OnOpen()
 	}
-	e.c.Invalidate()
 }
 
-func (e editor) close() {
-	e.notify(e.finishLabel())
-	e.release()
-	e.Expanded = false
-	if !e.standalone {
-		e.preview.FocusWith(mygo.FocusOptions{PreventScroll: true}, e.c)
+func (v *viewState) close() {
+	v.notify(v.finishLabel())
+	v.release()
+	if !v.standalone {
+		v.pendingPreviewFocus = true
 	}
-	if e.p.OnClose != nil {
-		e.p.OnClose()
+	v.state.setExpandedNow(false)
+	if v.p.OnClose != nil {
+		v.p.OnClose()
 	}
-	e.c.Invalidate()
 }
 
-func (e editor) thumbnail(root mygo.Element) {
-	c, s := e.c, e.viewState
-	preview := mygo.ButtonBase(c.Key("preview")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Bind(&e.preview).
-		Label(e.title("文档画板")).Tooltip("双击打开画板").KeyShortcuts(0, mygo.KeyEnter).FocusRing(false)
-	var labels []string
-	for _, shape := range s.scene {
-		if shape.Text != "" {
-			labels = append(labels, strings.ReplaceAll(shape.Text, "\n", " "))
-		}
+func (v *viewState) mountThumbnail() {
+	var preview mygo.Element
+	preview = mygo.ButtonBase().Key("preview").Ref(&v.preview).
+		Label(v.title("文档画板")).Tooltip("双击打开画板").KeyShortcuts(0, mygo.KeyEnter).FocusRing(false)
+	if v.pendingPreviewFocus {
+		v.pendingPreviewFocus = false
+		preview.AutoFocus(mygo.FocusOptions{PreventScroll: true})
 	}
-	preview.Description(strings.Join(labels, "，"))
-	if preview.FocusVisible() {
-		theme.ApplyFocusRing(preview, e.t, false)
-	}
+	preview.Description(v.state.previewDescription)
+	preview.Style(
+		s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+		s.Dynamic(func() s.Attr {
+			if preview.FocusVisible() {
+				return theme.FocusRingAttr(v.theme(), false)
+			}
+			return s.Attr{}
+		}),
+	)
+	var paintedTheme *token.Theme
+	mygo.Effect(func() {
+		v.state.track()
+		paintedTheme = v.theme()
+		preview.Repaint()
+	})
 	preview.Draw(func(p *mygo.Painter, r mygo.Rect) {
-		e.drawing.fit(p, r, s.scene, 16, e.t.BoardFilter, e.p.Image)
+		v.drawing.fit(p, r, v.state.currentScene(), 16, paintedTheme.BoardFilter, v.p.Image)
 	})
-	if len(s.scene) == 0 {
-		preview.Children(func() { mygo.Text(c, "空画板").FontSize(13).TextColor(theme.Color(e.t.Colors.MutedForeground)) })
-	}
-	if preview.DoubleClicked() || preview.Shortcut(0, mygo.KeyEnter) || preview.Shortcut(0, mygo.KeySpace) {
-		e.open()
-		return
-	}
-	edit := ui.Button(c.Key("edit"), "编辑", ui.ButtonProps{Variant: ui.ButtonOutline, Size: ui.SizeTool, Icon: "whiteboard"}).Absolute().Top(10).Right(10)
-	if !root.Hovered() && !root.FocusWithin() {
-		edit.Opacity(0)
-	}
-	if edit.Clicked() {
-		e.open()
-	}
-}
-
-func (e editor) editor(root mygo.Element) {
-	c, s := e.c, e.viewState
-	if s.active == nil {
-		s.take()
-	}
-	root.ObserveInput(func(ev mygo.InputEvent) {
-		switch ev.Kind {
-		case mygo.InputPointerDown, mygo.InputKeyDown, mygo.InputCommand:
-			s.take()
+	preview.OnPointer(func(ev mygo.PointerEvent) {
+		if ev.Kind == mygo.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+			v.open()
 		}
 	})
-	ink := theme.Color(e.t.Colors.Ring)
-	canvas := mygo.Box(c.Key("canvas")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Focusable().Bind(&e.canvas).OnUnmount(s.release).
-		Role(mygo.RoleGroup).RoleDescription("可编辑画板").Label(e.title("画板画布")).FocusRing(false)
-	description := "按 [ 或 ] 选择图形，方向键移动，回车编辑文字。"
-	if i := s.scene.index(s.selected); i >= 0 {
-		description += " 当前选中" + toolLabel(s.scene[i].Kind) + " " + s.scene[i].Text
-	}
-	canvas.Description(description).Cursor(e.cursor()).HandleInput(e.input)
-	if canvas.FocusVisible() {
-		theme.ApplyFocusRing(canvas, e.t, false)
-	}
-	if canvas.FocusLeft() {
-		e.space = false
-	}
-	// Layout and paint share the same camera. InputEvent.X/Y are always
-	// relative to this element, even when its parent is a scrolled document.
-	size := canvas.Bounds()
-	if size.W > 0 && size.H > 0 {
-		e.sizeCamera(size)
-	}
-	canvas.Draw(func(p *mygo.Painter, r mygo.Rect) {
-		e.sizeCamera(r)
-		var selected, editing string
-		if s.active == s {
-			selected = s.selected
-		}
-		if s.edit != nil {
-			editing = s.selected
-		}
-		e.drawing.paint(p, r, s.display(), s.view, e.t.BoardFilter, e.p.Image, selected, editing, ink)
+	preview.OnShortcut(0, mygo.KeyEnter, v.open)
+	preview.OnShortcut(0, mygo.KeySpace, v.open)
+	preview.Children(func() {
+		mygo.Show(v.state.isEmpty, func() {
+			mygo.Text("空画板").Style(
+				s.FontSize(13),
+				s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
+			)
+		})
 	})
-	if s.edit != nil {
-		e.textEditor()
-	}
-	w := root.Bounds().W
-	if w <= 0 {
-		w, _ = c.Size()
-	}
-	e.chrome(w)
+
+	ui.Button("编辑", ui.ButtonProps{
+		Variant: ui.ButtonOutline,
+		Size:    ui.SizeTool,
+		Icon:    "whiteboard",
+	}).Key("edit").Style(
+		s.Position(s.Absolute), s.Top(10), s.Right(10),
+		s.Opacity(0),
+		s.GroupHover(s.Opacity(1)),
+		s.GroupFocusWithin(s.Opacity(1)),
+	).OnClick(v.open)
 }
 
-func (e editor) sizeCamera(r mygo.Rect) {
-	v := &e.view
-	v.size = point(r.W, r.H)
-	if v.scale == 0 {
-		e.fit()
-		e.c.Invalidate()
-	}
-}
+func (v *viewState) mountEditor(chromeWidth *mygo.Memo[float32]) {
+	v.state.claimIfIdle(v)
+	mygo.OnCleanup(v.releaseState)
 
-func (e editor) cursor() mygo.Cursor {
-	if e.space || e.tool == handTool {
-		if e.drag != nil {
-			return mygo.CursorGrabbing
+	var canvas mygo.Element
+	canvas = mygo.Box().Key("canvas").Ref(&v.canvas).Focusable().
+		Role(mygo.RoleGroup).RoleDescription("可编辑画板").Label(v.title("画板画布")).FocusRing(false)
+	if v.pendingCanvasFocus {
+		v.pendingCanvasFocus = false
+		canvas.AutoFocus(mygo.FocusOptions{PreventScroll: true})
+	}
+	canvas.Description(v.state.canvasDescription)
+	canvas.Style(
+		s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+		s.Cursor(func() s.CursorShape {
+			v.rev.Get()
+			return v.cursor()
+		}),
+		s.Dynamic(func() s.Attr {
+			if canvas.FocusVisible() {
+				return theme.FocusRingAttr(v.theme(), false)
+			}
+			return s.Attr{}
+		}),
+	)
+	canvas.OnFocusLeave(func() {
+		if v.space {
+			v.space = false
+			v.bump()
 		}
-		return mygo.CursorGrab
-	}
-	switch e.tool {
-	case selectTool:
-		return mygo.CursorDefault
-	case Text:
-		return mygo.CursorText
-	default:
-		return mygo.CursorCrosshair
-	}
-}
-
-func (e editor) focusCanvas() {
-	e.take()
-	e.canvas.FocusWith(mygo.FocusOptions{PreventScroll: true}, e.c)
-}
-
-func (e editor) textEditor() {
-	c, s := e.c, e.viewState
-	edit := s.edit
-	shape := edit.work[edit.index]
-	r := edit.work.bounds(shape)
-	v := s.view
-	if v.scale == 0 {
-		return
-	}
-	if shape.Kind == Frame {
-		r.Y -= 30
-		r.H = 28
-	}
-	if shape.Kind == Arrow {
-		m := center(r)
-		r = mygo.Rect{X: m.X - 70, Y: m.Y - 32, W: 140, H: 32}
-	}
-	left := v.local(point(r.X, r.Y))
-	w := min(max(72, r.W*v.scale), max(72, v.size.X-8))
-	h := min(max(38, r.H*v.scale), max(38, v.size.Y-8))
-	ink := sceneColor(inkColor(shape.Stroke), e.t.BoardFilter)
-	field := mygo.TextAreaBufferBase(c.Key("label-editor"), edit.text).Label("画板文字").Absolute().
-		Left(max(3, min(left.X, v.size.X-w-3))).Top(max(3, min(left.Y, v.size.Y-h-3))).Size(w, h).
-		Font(boardFont).FontSize(max(8, labelSize(shape)*v.scale)).LineHeight(1.25).Padding(4, 6).
-		TextColor(ink).CaretColor(ink).
-		SelectionColor(theme.Color(e.t.Colors.Selection)).FocusRing(false)
-	if shape.Kind != Text && shape.Kind != Frame {
-		field.TextAlign(mygo.Center)
-	}
-	theme.Surface(field, theme.Color(e.t.Colors.Popover), 4)
-	theme.ApplyFocusRing(field, e.t, false)
-	if edit.focus {
-		// A press and release can arrive together, before the pending canvas
-		// focus has run. The new text field owns the keyboard from this frame.
-		e.canvas.CancelFocus(c)
-		field.Focus(mygo.FocusOptions{PreventScroll: true})
-		edit.focus = false
-	}
-	if field.Shortcut(0, mygo.KeyEscape) || field.Shortcut(mygo.Cmd, mygo.KeyEnter) {
-		e.notify(s.finishLabel())
-		e.focusCanvas()
-		c.Invalidate()
-	} else if field.FocusLeft() {
-		e.notify(s.finishLabel())
-		c.Invalidate()
-	}
-}
-
-func (e editor) input(ev mygo.InputEvent) bool {
-	s := e.viewState
-	at := point(ev.X, ev.Y)
-	switch ev.Kind {
-	case mygo.InputPointerDown:
-		if ev.Button != 0 && ev.Button != 2 || s.view.scale == 0 {
-			return false
+	})
+	canvas.OnPointer(v.pointer)
+	canvas.OnPinch(v.pinch)
+	canvas.OnScroll(v.scroll)
+	canvas.OnKey(func(ev mygo.KeyEvent) bool {
+		took := v.key(ev)
+		if took {
+			v.bump()
 		}
-		e.notify(s.finishLabel())
-		e.focusCanvas()
-		s.begin(at, ev.Clicks, e.space || ev.Button == 2)
-	case mygo.InputPointerMove:
-		if s.drag == nil {
-			return false
-		}
-		s.move(at)
-	case mygo.InputPointerUp:
-		if s.drag == nil {
-			return false
-		}
-		e.notify(s.end(at, ev.Canceled))
-	case mygo.InputZoom:
-		s.view.zoomAt(s.view.zoom()*ev.Scale, at)
-	case mygo.InputScroll:
-		if ev.Mods&(mygo.Ctrl|mygo.Super) != 0 {
-			s.view.zoomAt(s.view.zoom()*float32(math.Exp(float64(-ev.DY)*.012)), at)
-		} else {
-			s.view.center = add(s.view.center, mul(point(ev.DX, ev.DY), 1/s.view.zoom()))
-		}
-	case mygo.InputKeyDown:
-		return e.key(ev)
-	case mygo.InputKeyUp:
+		return took
+	})
+	canvas.OnKeyUp(func(ev mygo.KeyEvent) bool {
 		if ev.Key != mygo.KeySpace {
 			return false
 		}
-		e.space = false
-	case mygo.InputCommand:
-		switch ev.Text {
-		case "undo":
-			e.notify(s.Undo())
-		case "redo":
-			e.notify(s.Redo())
-		default:
-			return false
+		v.space = false
+		v.bump()
+		return true
+	})
+
+	// Layout and paint share the same camera. Pointer coordinates are always
+	// relative to this element, even when its parent is a scrolled document.
+	canvasSize := canvas.Size()
+	mygo.Watch(canvasSize.Get, func(sz, _ mygo.Size) {
+		if sz.Width <= 0 || sz.Height <= 0 {
+			return
 		}
-	default:
-		return false
+		v.sizeCamera(sz.Width, sz.Height)
+		v.bump()
+	})
+
+	var paintedTheme *token.Theme
+	mygo.Effect(func() {
+		v.state.track()
+		v.rev.Get()
+		paintedTheme = v.theme()
+		canvas.Repaint()
+	})
+	canvas.Draw(func(p *mygo.Painter, r mygo.Rect) {
+		if r.W > 0 && r.H > 0 {
+			v.sizeCamera(r.W, r.H)
+		}
+		t := paintedTheme
+		var selected, editing string
+		if v.state.isActive(v) {
+			selected = v.state.selectedID()
+		}
+		if v.edit != nil {
+			editing = v.state.selectedID()
+		}
+		v.drawing.paint(p, r, v.display(), v.view, t.BoardFilter, v.p.Image, selected, editing, theme.Color(t.Colors.Ring))
+	})
+
+	mygo.DynamicOn(v.editSig.Get, func(edit *labelEdit) {
+		if edit != nil {
+			v.mountTextEditor(edit)
+		}
+	})
+	v.mountChrome(chromeWidth)
+}
+
+func (v *viewState) cursor() s.CursorShape {
+	if v.space || v.tool == handTool {
+		if v.drag != nil {
+			return s.CursorGrabbing
+		}
+		return s.CursorGrab
 	}
+	switch v.tool {
+	case selectTool:
+		return s.CursorDefault
+	case Text:
+		return s.CursorText
+	default:
+		return s.CursorCrosshair
+	}
+}
+
+func (v *viewState) focusCanvas() {
+	v.take()
+	if v.canvas.Valid() {
+		v.canvas.Focus(mygo.FocusOptions{PreventScroll: true})
+	} else {
+		v.pendingCanvasFocus = true
+	}
+}
+
+func (v *viewState) mountTextEditor(edit *labelEdit) {
+	shape := edit.work[edit.index]
+	baseRect := edit.work.bounds(shape)
+	if v.view.scale == 0 {
+		return
+	}
+	if shape.Kind == Frame {
+		baseRect.Y -= 30
+		baseRect.H = 28
+	}
+	if shape.Kind == Arrow {
+		m := center(baseRect)
+		baseRect = mygo.Rect{X: m.X - 70, Y: m.Y - 32, W: 140, H: 32}
+	}
+	textAlign := s.Center
+	if shape.Kind == Text || shape.Kind == Frame {
+		textAlign = s.Start
+	}
+
+	field := mygo.TextAreaBufferBase(edit.text)
+	field.Key("label-editor").Label("画板文字").FocusRing(false).AutoFocus(mygo.FocusOptions{PreventScroll: true})
+	field.Style(
+		s.Position(s.Absolute),
+		s.Font(boardFont),
+		s.LineHeight(1.25),
+		s.Padding(4, 6),
+		s.TextAlign(textAlign),
+		s.Dynamic(func() s.Attr {
+			v.rev.Get()
+			t := v.theme()
+			cam := v.view
+			scale := cam.zoom()
+			left := cam.local(point(baseRect.X, baseRect.Y))
+			w := min(max(72, baseRect.W*scale), max(72, cam.size.X-8))
+			h := min(max(38, baseRect.H*scale), max(38, cam.size.Y-8))
+			ink := sceneColor(inkColor(shape.Stroke), t.BoardFilter)
+			return s.Of(
+				s.Left(s.Offset(max(3, min(left.X, cam.size.X-w-3)))),
+				s.Top(s.Offset(max(3, min(left.Y, cam.size.Y-h-3)))),
+				s.Width(w),
+				s.Height(h),
+				s.FontSize(max(8, labelSize(shape)*scale)),
+				s.TextColor(ink),
+				s.CaretColor(ink),
+				s.SelectionColor(theme.Color(t.Colors.Selection)),
+				theme.FocusRingAttr(t, false),
+			)
+		}),
+	)
+	theme.SurfaceFunc(field.Element,
+		func() s.Color { return theme.Color(v.theme().Colors.Popover) },
+		func() float32 { return 4 },
+	)
+
+	commitAndFocus := func() {
+		v.notify(v.finishLabel())
+		v.focusCanvas()
+	}
+	field.OnSubmit(commitAndFocus)
+	field.OnShortcut(0, mygo.KeyEscape, commitAndFocus)
+	field.OnFocusLeave(func() {
+		if v.edit == edit {
+			v.notify(v.finishLabel())
+		}
+	})
+}
+
+func (v *viewState) pointer(ev mygo.PointerEvent) {
+	at := point(ev.X, ev.Y)
+	switch ev.Kind {
+	case mygo.PointerPress:
+		if v.view.scale == 0 {
+			if b := v.canvas.Bounds(); b.W > 0 && b.H > 0 {
+				v.sizeCamera(b.W, b.H)
+			}
+		}
+		if (ev.Button != 0 && ev.Button != 2) || v.view.scale == 0 {
+			return
+		}
+		v.notify(v.finishLabel())
+		v.focusCanvas()
+		v.begin(at, ev.Clicks, v.space || ev.Button == 2)
+		v.bump()
+	case mygo.PointerMove:
+		if v.drag == nil {
+			return
+		}
+		v.move(at)
+		v.bump()
+	case mygo.PointerRelease:
+		if v.drag == nil {
+			return
+		}
+		v.notify(v.end(at, false))
+		v.bump()
+	case mygo.PointerCancel:
+		if v.drag == nil {
+			return
+		}
+		v.notify(v.end(at, true))
+		v.bump()
+	}
+}
+
+func (v *viewState) pinch(ev mygo.Pinch) {
+	v.view.zoomAt(v.view.zoom()*ev.Scale, point(ev.X, ev.Y))
+	v.bump()
+}
+
+func (v *viewState) scroll(ev mygo.ScrollEvent) bool {
+	at := point(ev.X, ev.Y)
+	if ev.Mods&(mygo.Ctrl|mygo.Super) != 0 {
+		v.view.zoomAt(v.view.zoom()*float32(math.Exp(float64(-ev.DY)*.012)), at)
+	} else {
+		v.view.center = add(v.view.center, mul(point(ev.DX, ev.DY), 1/v.view.zoom()))
+	}
+	v.bump()
 	return true
 }
 
-func (e editor) key(ev mygo.InputEvent) bool {
-	s := e.viewState
+func (v *viewState) key(ev mygo.KeyEvent) bool {
 	if ev.Mods&mygo.Cmd != 0 {
 		switch ev.Key {
 		case mygo.KeyZ:
 			if ev.Mods&mygo.Shift != 0 {
-				e.notify(s.Redo())
+				v.notify(v.redo())
 			} else {
-				e.notify(s.Undo())
+				v.notify(v.undo())
 			}
 		case mygo.KeyY:
-			e.notify(s.Redo())
+			v.notify(v.redo())
 		case mygo.KeyEqual:
-			e.zoom(1.2)
+			v.zoom(1.2)
 		case mygo.KeyMinus:
-			e.zoom(1 / 1.2)
+			v.zoom(1 / 1.2)
 		case mygo.Key0:
-			s.view.zoomAt(1, mul(s.view.size, .5))
+			v.view.zoomAt(1, mul(v.view.size, .5))
 		default:
 			return false
 		}
 		return true
 	}
 	if ev.Mods == mygo.Shift && ev.Key == mygo.Key1 {
-		s.fit()
+		v.fit()
 		return true
 	}
 	if ev.Mods & ^mygo.Shift != 0 {
 		return false
 	}
-	selected := s.scene.index(s.selected)
+	shape, selected, hasSelection := v.state.selectedShape()
 	switch ev.Key {
 	case mygo.KeyEscape:
 		switch {
-		case s.drag != nil:
-			s.end(s.drag.pointer, true)
-		case s.popup != "":
-			s.popup = ""
-		case selected >= 0 || s.tool != selectTool:
-			s.choose(selectTool)
-		case !e.standalone || e.p.OnClose != nil:
-			e.close()
+		case v.drag != nil:
+			v.end(v.drag.pointer, true)
+		case v.popup != "":
+			v.setPopup("")
+		case hasSelection || v.tool != selectTool:
+			v.choose(selectTool)
+		case !v.standalone || v.p.OnClose != nil:
+			v.close()
 		default:
 			return false
 		}
 	case mygo.KeyEnter:
-		if selected < 0 || !s.scene[selected].Kind.labelable() {
+		if !hasSelection || !shape.Kind.labelable() {
 			return false
 		}
-		s.beginLabel(slices.Clone(s.scene), selected, false)
+		v.beginLabel(slices.Clone(v.state.currentScene()), selected, false)
 	case mygo.KeyDelete, mygo.KeyBackspace:
-		if selected < 0 {
+		if !v.state.deleteSelected() {
 			return false
 		}
-		s.commit(s.scene.without(selected))
-		s.selected = ""
-		e.notify(true)
-	case mygo.KeyBracketLeft, mygo.KeyBracketRight:
-		if len(s.scene) == 0 {
-			return false
-		}
-		step := 1
-		if ev.Key == mygo.KeyBracketLeft {
-			step = -1
-			if selected < 0 {
-				selected = 0
-			}
-		}
-		s.selected = s.scene[(selected+len(s.scene)+step)%len(s.scene)].ID
+		v.notify(true)
+	case mygo.KeyBracketLeft:
+		return v.state.cycleSelection(-1)
+	case mygo.KeyBracketRight:
+		return v.state.cycleSelection(1)
 	case mygo.KeyUp, mygo.KeyDown, mygo.KeyLeft, mygo.KeyRight:
-		if selected < 0 {
-			return false
-		}
 		step := float32(1)
 		if ev.Mods&mygo.Shift != 0 {
 			step = 5
@@ -413,15 +519,15 @@ func (e editor) key(ev mygo.InputEvent) bool {
 		case mygo.KeyRight:
 			delta.X = step
 		}
-		next := s.scene.moved(selected, delta)
-		next.assignFrame(selected)
-		s.commit(next)
-		e.notify(true)
+		if !v.state.nudgeSelected(delta) {
+			return false
+		}
+		v.notify(true)
 	case mygo.KeySpace:
-		e.space = true
+		v.space = true
 	case mygo.KeyQ:
 		if !ev.Repeat {
-			s.locked = !s.locked
+			v.locked = !v.locked
 		}
 	default:
 		if ev.Mods != 0 {
@@ -429,7 +535,7 @@ func (e editor) key(ev mygo.InputEvent) bool {
 		}
 		for _, tool := range boardTools() {
 			if tool.letter == ev.Key || tool.digit == ev.Key && tool.digit != 0 {
-				e.activate(tool.kind)
+				v.activate(tool.kind)
 				return true
 			}
 		}
@@ -438,31 +544,32 @@ func (e editor) key(ev mygo.InputEvent) bool {
 	return true
 }
 
-func (e editor) zoom(factor float32) { e.view.zoomAt(e.view.zoom()*factor, mul(e.view.size, .5)) }
+func (v *viewState) zoom(factor float32) {
+	v.view.zoomAt(v.view.zoom()*factor, mul(v.view.size, .5))
+	v.bump()
+}
 
-func (e editor) activate(tool Kind) {
-	s := e.viewState
-	s.take()
-	e.notify(s.finishLabel())
+func (v *viewState) activate(tool Kind) {
+	v.take()
+	v.notify(v.finishLabel())
 	if tool == Image {
-		if e.p.ChooseImage == nil || e.p.Image == nil {
+		if v.p.ChooseImage == nil || v.p.Image == nil {
 			return
 		}
-		key := e.p.ChooseImage()
+		key := v.p.ChooseImage()
 		if key == "" {
 			return
 		}
-		bitmap := e.p.Image(key)
+		bitmap := v.p.Image(key)
 		if bitmap == nil {
 			return
 		}
 		w, h := bitmap.Size()
 		scale := min(float32(1), 260/float32(max(1, w, h)))
-		s.asset, s.assetSize = key, point(float32(w)*scale, float32(h)*scale)
+		v.asset, v.assetSize = key, point(float32(w)*scale, float32(h)*scale)
 	}
-	s.choose(tool)
-	e.focusCanvas()
-	e.c.Invalidate()
+	v.choose(tool)
+	v.focusCanvas()
 }
 
-func (e editor) zoomLabel() string { return fmt.Sprintf("%.0f%%", e.view.zoom()*100) }
+func (v *viewState) zoomLabel() string { return fmt.Sprintf("%.0f%%", v.view.zoom()*100) }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
@@ -21,198 +22,321 @@ func workspaceMotionStories() []story {
 // The controls advance the same event clock that the live components sample.
 // Keeping it on the story element lets each preview be inspected independently.
 type workspacePlayback struct {
-	origin, runFrom     time.Time
-	frame, runFromFrame int
-	playing             bool
+	originSig    *mygo.Signal[time.Time]
+	frameSig     *mygo.Signal[int]
+	playingSig   *mygo.Signal[bool]
+	runFrom      time.Time
+	runFromFrame int
+}
+
+func newWorkspacePlayback() *workspacePlayback {
+	return newWorkspacePlaybackAt(time.Time{}, 0)
+}
+
+func newWorkspacePlaybackAt(origin time.Time, frame int) *workspacePlayback {
+	return &workspacePlayback{
+		originSig:  mygo.NewSignal(origin),
+		frameSig:   mygo.NewSignal(frame),
+		playingSig: mygo.NewSignal(false),
+	}
+}
+
+func (p *workspacePlayback) reset() {
+	p.originSig.Set(time.Time{})
+	p.frameSig.Set(0)
+	p.playingSig.Set(false)
+	p.runFrom = time.Time{}
+	p.runFromFrame = 0
 }
 
 func (p *workspacePlayback) replay(now time.Time) {
-	*p = workspacePlayback{origin: now, runFrom: now, playing: true}
+	p.originSig.Set(now)
+	p.runFrom = now
+	p.runFromFrame = 0
+	p.frameSig.Set(0)
+	p.playingSig.Set(true)
 }
 
-func (p *workspacePlayback) elapsed() time.Duration { return time.Duration(p.frame) * time.Second / 60 }
-func (p *workspacePlayback) at() time.Time          { return p.origin.Add(p.elapsed()) }
+func (p *workspacePlayback) elapsed() time.Duration {
+	return time.Duration(p.frameSig.Get()) * time.Second / 60
+}
 
-func (p *workspacePlayback) controls(c *mygo.Context, last int, restart func()) {
-	now := c.Now()
-	if p.playing {
-		p.frame = min(last, p.runFromFrame+int(now.Sub(p.runFrom)*60/time.Second))
-		p.playing = p.frame < last
+func (p *workspacePlayback) at() time.Time {
+	return p.originSig.Get().Add(p.elapsed())
+}
+
+func (p *workspacePlayback) controls(last int, restart func()) {
+	c := mygo.Current()
+	loop := mygo.OnFrame(func(fr mygo.Frame) bool {
+		if !p.playingSig.Peek() {
+			return false
+		}
+		elapsed := max(0, fr.Now.Sub(p.runFrom))
+		f := min(last, p.runFromFrame+int(elapsed*60/time.Second))
+		p.frameSig.Set(f)
+		if f >= last {
+			p.playingSig.Set(false)
+			return false
+		}
+		return true
+	})
+	if !p.playingSig.Peek() {
+		loop.Stop()
 	}
-	mygo.Row(c).FillWidth().Wrap().AlignItems(mygo.Center).Gap(6).Children(func() {
-		if ui.Button(c, "重播", ui.ButtonProps{Variant: ui.ButtonOutline, Size: ui.SizeSM, Icon: "play"}).Clicked() {
-			p.replay(now)
-			restart()
-		}
-		toggle := "继续"
-		if p.playing {
-			toggle = "暂停"
-		}
-		if ui.Button(c, toggle, ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeSM, Disabled: p.origin.IsZero() || p.frame == last}).Clicked() {
-			p.playing = !p.playing
-			p.runFrom, p.runFromFrame = now, p.frame
-		}
-		if ui.IconButton(c, "chevron-right", "下一帧", ui.ButtonProps{Variant: ui.ButtonOutline, Size: ui.SizeSM, Disabled: p.frame == last}).Clicked() {
-			if p.origin.IsZero() {
-				p.replay(now)
-				restart()
-			}
-			p.playing = false
-			p.frame++
-		}
-		if !p.origin.IsZero() {
-			ui.Label(c, fmt.Sprintf("第 %d 帧 · %d 毫秒", p.frame, p.elapsed().Milliseconds()), ui.LabelProps{Muted: true})
+	mygo.Watch(p.playingSig.Get, func(playing, _ bool) {
+		if playing {
+			loop.Start()
+		} else {
+			loop.Stop()
 		}
 	})
-	if p.playing {
-		c.AnimationFrame()
-	}
-}
+	mygo.OnCleanup(loop.Stop)
 
-func focusHeaderStory(c *mygo.Context) {
-	type sample struct {
-		focus   workspace.FocusState
-		player  workspacePlayback
-		reduced bool
-	}
-	view := mygo.Column(c).FillWidth().Gap(10)
-	s := mygo.Local(view, "focus", func() sample { return sample{} })
-	t := theme.Current(c)
-	view.Children(func() {
-		ui.Checkbox(c, &s.reduced, "克制动效")
-		restart := func() {
-			s.focus.Leave()
-			s.focus.Enter()
-		}
-		s.player.controls(c, 66, restart)
-		mygo.Row(c).AlignItems(mygo.Center).Gap(8).Children(func() {
-			if !s.player.origin.IsZero() && ui.Button(c, "用鼠标操作", ui.ButtonProps{Variant: ui.ButtonOutline, Size: ui.SizeSM}).Clicked() {
-				s.player = workspacePlayback{}
-				restart()
-			}
-			ui.Label(c, "移到预览上沿可见「退出」，按 Esc 也可返回。", ui.LabelProps{Muted: true})
+	mygo.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.Gap(6)).Children(func() {
+		ui.Button("重播", ui.ButtonProps{Variant: ui.ButtonOutline, Size: ui.SizeSM, Icon: "play"}).OnClick(func() {
+			p.replay(c.Now())
+			restart()
 		})
-		active := s.focus.Update(c, view)
-		page := mygo.Column(c).FillWidth().MaxWidth(520).Background(theme.Color(t.Colors.Background)).Radius(t.Geo.CardRadius).Clip()
-		theme.ApplyShadow(page, t.Shadows.Frame).Children(func() {
-			if active {
-				opt := workspace.FocusHeaderProps{Motion: workspace.MotionOptions{ReducedMotion: s.reduced}}
-				if !s.player.origin.IsZero() {
-					// Pointer enters at 100 ms and leaves at 400 ms. The
-					// grace period and fades are rendered by FocusHeader.
-					hover := s.player.frame >= 6 && s.player.frame < 24
-					opt.Hovered, opt.Motion.At = &hover, s.player.at()
-				}
-				workspace.FocusHeader(c, &s.focus, opt)
-			} else {
-				mygo.Row(c).Height(48).PaddingX(12).AlignItems(mygo.Center).Children(func() {
-					on := s.focus.SwitchOn()
-					if ui.Switch(c, &on, "专注模式").Changed() && on {
-						s.player = workspacePlayback{}
-						s.focus.EnterFromSwitch(c)
-					}
-				})
-			}
-			mygo.Column(c).Padding(6, 20, 24).Gap(8).Children(func() {
-				mygo.Text(c, "阅读札记").FontSize(20).FontWeight(600).TextColor(theme.Color(t.Colors.Foreground))
-				ui.Label(c, "把今天读到的一段话留在这里。", ui.LabelProps{Muted: true})
+		mygo.Show(p.playingSig, func() {
+			ui.Button("暂停", ui.ButtonProps{
+				Variant:      ui.ButtonGhost,
+				Size:         ui.SizeSM,
+				DisabledWhen: func() bool { return p.originSig.Get().IsZero() || p.frameSig.Get() == last },
+			}).OnClick(func() {
+				p.playingSig.Set(false)
+				p.runFrom, p.runFromFrame = c.Now(), p.frameSig.Peek()
+			})
+		}, func() {
+			ui.Button("继续", ui.ButtonProps{
+				Variant:      ui.ButtonGhost,
+				Size:         ui.SizeSM,
+				DisabledWhen: func() bool { return p.originSig.Get().IsZero() || p.frameSig.Get() == last },
+			}).OnClick(func() {
+				p.runFrom, p.runFromFrame = c.Now(), p.frameSig.Peek()
+				p.playingSig.Set(true)
 			})
 		})
-		if !s.focus.SwitchOn() {
-			s.player = workspacePlayback{}
-		}
+		ui.IconButton("chevron-right", "下一帧", ui.ButtonProps{
+			Variant:      ui.ButtonOutline,
+			Size:         ui.SizeSM,
+			DisabledWhen: func() bool { return p.frameSig.Get() == last },
+		}).OnClick(func() {
+			if p.originSig.Peek().IsZero() {
+				p.replay(c.Now())
+				restart()
+			}
+			p.playingSig.Set(false)
+			p.frameSig.Set(min(last, p.frameSig.Peek()+1))
+		})
+		mygo.Show(func() bool { return !p.originSig.Get().IsZero() }, func() {
+			mygo.Dynamic(func() {
+				f := p.frameSig.Get()
+				ui.Label(fmt.Sprintf("第 %d 帧 · %d 毫秒", f, p.elapsed().Milliseconds()), ui.LabelProps{Muted: true})
+			})
+		})
 	})
 }
 
-func libraryLoadingStory(c *mygo.Context) {
-	type sample struct {
-		load    workspace.LoadingState
-		player  workspacePlayback
-		scene   int
-		reduced bool
-	}
-	view := mygo.Column(c).FillWidth().Gap(10)
-	s := mygo.Local(view, "library load", func() sample {
-		var s sample
-		s.player.origin, s.player.frame = c.Now(), 42
-		s.load.Begin(s.player.origin, false)
-		return s
-	})
-	t := theme.Current(c)
+func focusHeaderStory() {
+	getTheme := theme.Bound()
+	focus := &workspace.FocusState{}
+	player := newWorkspacePlayback()
+	reduced := mygo.NewSignal(false)
+
+	view := mygo.Column().Style(style.Width(style.Fill), style.Gap(10))
 	view.Children(func() {
-		segments := []ui.Segment{{Label: "首次载入"}, {Label: "目录骨架"}, {Label: "添加文件夹"}, {Label: "快速载入"}}
-		if ui.Segmented(c, &s.scene, segments, ui.ControlProps{AriaLabel: "载入场景"}).Changed() {
-			s.player.replay(c.Now())
-			s.load.Begin(s.player.origin, s.scene == 2)
+		ui.Checkbox(reduced, "克制动效")
+		restart := func() {
+			focus.Leave()
+			focus.Enter()
 		}
-		ui.Checkbox(c, &s.reduced, "克制动效")
-		s.player.controls(c, 150, func() { s.load.Begin(s.player.origin, s.scene == 2) })
+		player.controls(66, restart)
+		mygo.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			mygo.Show(func() bool { return !player.originSig.Get().IsZero() }, func() {
+				ui.Button("用鼠标操作", ui.ButtonProps{Variant: ui.ButtonOutline, Size: ui.SizeSM}).OnClick(func() {
+					player.reset()
+					restart()
+				})
+			})
+			ui.Label("移到预览上沿可见「退出」，按 Esc 也可返回。", ui.LabelProps{Muted: true})
+		})
+		mygo.Watch(focus.SwitchOn, func(on, _ bool) {
+			if !on {
+				player.reset()
+			}
+		})
+		page := mygo.Column().Style(
+			style.Width(style.Fill), style.MaxWidth(520), style.Overflow(style.Clip),
+			style.Dynamic(func() style.Attr {
+				t := getTheme()
+				return style.Of(
+					style.Background(theme.Color(t.Colors.Background)),
+					style.Radius(t.Geo.CardRadius),
+					theme.ShadowAttr(t.Shadows.Frame),
+				)
+			}),
+		)
+		page.Children(func() {
+			mygo.Dynamic(func() {
+				active := focus.Update(view)
+				if active {
+					opt := workspace.FocusHeaderProps{Motion: workspace.MotionOptions{ReducedMotion: reduced.Get()}}
+					if !player.originSig.Get().IsZero() {
+						// Pointer enters at 100 ms and leaves at 400 ms. The
+						// grace period and fades are rendered by FocusHeader.
+						f := player.frameSig.Get()
+						hover := f >= 6 && f < 24
+						opt.Hovered, opt.Motion.At = &hover, player.at()
+					}
+					workspace.FocusHeader(focus, opt)
+					return
+				}
+				mygo.Row().Style(style.Height(48), style.Padding(0, 12, 0, 12), style.Align(style.Center)).Children(func() {
+					on := mygo.NewSignal(mygo.Untrack(focus.SwitchOn))
+					mygo.Watch(focus.SwitchOn, func(v, _ bool) { on.Set(v) })
+					ui.Switch(on, "专注模式").OnChange(func() {
+						if on.Peek() {
+							player.reset()
+							focus.EnterFromSwitch()
+						}
+					})
+				})
+			})
+			mygo.Column().Style(style.Padding(6, 20, 24), style.Gap(8)).Children(func() {
+				mygo.Text("阅读札记").Style(
+					style.FontSize(20), style.FontWeight(600),
+					style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.Foreground) }),
+				)
+				ui.Label("把今天读到的一段话留在这里。", ui.LabelProps{Muted: true})
+			})
+		})
+	})
+}
+
+func libraryLoadingStory() {
+	c := mygo.Current()
+	getTheme := theme.Bound()
+	load := &workspace.LoadingState{}
+	player := newWorkspacePlaybackAt(c.Now(), 42)
+	scene := mygo.NewSignal(0)
+	reduced := mygo.NewSignal(false)
+	type loadingStep struct {
+		sc     int
+		f      int
+		origin time.Time
+	}
+	mygo.Watch(func() loadingStep {
+		return loadingStep{sc: scene.Get(), f: player.frameSig.Get(), origin: player.originSig.Get()}
+	}, func(cur, _ loadingStep) {
+		load.Begin(cur.origin, cur.sc == 2)
 		completeFrame := 120
-		if s.scene == 3 {
+		if cur.sc == 3 {
 			completeFrame = 12
 		}
-		if s.player.frame >= completeFrame {
-			done := s.player.origin.Add(time.Duration(completeFrame) * time.Second / 60)
-			s.load.Complete(done)
+		if cur.f >= completeFrame {
+			done := cur.origin.Add(time.Duration(completeFrame) * time.Second / 60)
+			load.Complete(done)
 			// The recording commits the result here. Carry its two frames
 			// across a skipped display refresh or a suspended window.
-			s.load.Drawn(done)
-			if s.player.frame > completeFrame {
-				s.load.Drawn(done.Add(time.Second / 60))
+			load.Drawn(done)
+			if cur.f > completeFrame {
+				load.Drawn(done.Add(time.Second / 60))
 			}
 		}
-		const total = 15000
-		read := min(total, s.player.frame*total/completeFrame)
-		opt := workspace.MotionOptions{At: s.player.at(), ReducedMotion: s.reduced}
-		page := mygo.Column(c).FillWidth().MaxWidth(520).Height(202).Clip().Radius(t.Geo.CardRadius).Background(theme.Color(t.Colors.Background))
-		theme.ApplyShadow(page, t.Shadows.Frame).Children(func() {
-			mygo.Column(c).Padding(16).Gap(10).Children(func() {
-				mygo.Text(c, "阅读笔记").FontSize(17).FontWeight(600).TextColor(theme.Color(t.Colors.Foreground))
+	})
+	view := mygo.Column().Style(style.Width(style.Fill), style.Gap(10))
+	view.Children(func() {
+		segments := []ui.Segment{{Label: "首次载入"}, {Label: "目录骨架"}, {Label: "添加文件夹"}, {Label: "快速载入"}}
+		ui.Segmented(scene, segments, ui.ControlProps{AriaLabel: "载入场景"}).OnChange(func() {
+			player.replay(c.Now())
+		})
+		ui.Checkbox(reduced, "克制动效")
+		player.controls(150, func() {})
+		page := mygo.Column().Style(
+			style.Width(style.Fill), style.MaxWidth(520), style.Height(202), style.Overflow(style.Clip),
+			style.Dynamic(func() style.Attr {
+				t := getTheme()
+				return style.Of(
+					style.Radius(t.Geo.CardRadius),
+					style.Background(theme.Color(t.Colors.Background)),
+					theme.ShadowAttr(t.Shadows.Frame),
+				)
+			}),
+		)
+		page.Children(func() {
+			mygo.Column().Style(style.Padding(16), style.Gap(10)).Children(func() {
+				mygo.Text("阅读笔记").Style(
+					style.FontSize(17), style.FontWeight(600),
+					style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.Foreground) }),
+				)
 				for _, title := range []string{"山间散步", "沿河的旧书店", "来年春天的书单"} {
-					ui.Label(c, title, ui.LabelProps{Muted: true})
+					ui.Label(title, ui.LabelProps{Muted: true})
 				}
 			})
-			if s.scene == 1 {
-				workspace.LoadingRows(c, &s.load, opt)
-			} else {
-				workspace.LoadingVeil(c, &s.load, workspace.LoadingProps{Read: read, Total: total, Motion: opt})
-			}
+			mygo.Dynamic(func() {
+				sc := scene.Get()
+				f := player.frameSig.Get()
+				completeFrame := 120
+				if sc == 3 {
+					completeFrame = 12
+				}
+				const total = 15000
+				read := min(total, f*total/completeFrame)
+				opt := workspace.MotionOptions{At: player.at(), ReducedMotion: reduced.Get()}
+				if sc == 1 {
+					workspace.LoadingRows(load, opt)
+				} else {
+					workspace.LoadingVeil(load, workspace.LoadingProps{Read: read, Total: total, Motion: opt})
+				}
+			})
 		})
 	})
 }
 
-func updatePillStory(c *mygo.Context) {
-	type sample struct {
-		stage   workspace.UpdateStage
-		player  workspacePlayback
-		reduced bool
-	}
-	view := mygo.Column(c).FillWidth().Gap(10)
-	s := mygo.Local(view, "update", func() sample { return sample{stage: workspace.UpdateAvailable} })
+func updatePillStory() {
+	c := mygo.Current()
+	stage := mygo.NewSignal(workspace.UpdateAvailable)
+	player := newWorkspacePlayback()
+	reduced := mygo.NewSignal(false)
+	view := mygo.Column().Style(style.Width(style.Fill), style.Gap(10))
 	view.Children(func() {
-		ui.Checkbox(c, &s.reduced, "克制动效")
-		s.player.controls(c, 120, func() { s.stage = workspace.UpdateDownloading })
-		if s.stage == workspace.UpdateDownloading && s.player.frame == 120 {
-			s.stage = workspace.UpdateReady
-		}
-		opt := workspace.MotionOptions{ReducedMotion: s.reduced}
-		if !s.player.origin.IsZero() {
-			opt.At = s.player.at()
-		}
-		mygo.Row(c).Height(44).Gap(12).AlignItems(mygo.Center).Children(func() {
-			pill := workspace.UpdatePill(c, workspace.UpdatePillProps{Stage: s.stage, Progress: float64(s.player.frame) / 120, Started: s.player.origin, Motion: opt}).AlignSelf(mygo.Center)
-			if pill.Clicked() {
-				switch s.stage {
-				case workspace.UpdateAvailable:
-					s.stage = workspace.UpdateDownloading
-					s.player.replay(c.Now())
-				case workspace.UpdateReady:
-					s.stage = workspace.UpdateInstalling
+		ui.Checkbox(reduced, "克制动效")
+		player.controls(120, func() { stage.Set(workspace.UpdateDownloading) })
+		mygo.Watch(func() bool {
+			return stage.Get() == workspace.UpdateDownloading && player.frameSig.Get() == 120
+		}, func(ready, _ bool) {
+			if ready {
+				stage.Set(workspace.UpdateReady)
+			}
+		})
+		mygo.Row().Style(style.Height(44), style.Gap(12), style.Align(style.Center)).Children(func() {
+			mygo.Dynamic(func() {
+				st := stage.Get()
+				f := player.frameSig.Get()
+				origin := player.originSig.Get()
+				opt := workspace.MotionOptions{ReducedMotion: reduced.Get()}
+				if !origin.IsZero() {
+					opt.At = player.at()
 				}
-			}
-			if s.stage != workspace.UpdateAvailable && ui.Button(c, "还原示例", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeSM}).Clicked() {
-				s.stage, s.player = workspace.UpdateAvailable, workspacePlayback{}
-			}
+				pill := workspace.UpdatePill(workspace.UpdatePillProps{
+					Stage: st, Progress: float64(f) / 120, Started: origin, Motion: opt,
+				}).Style(style.AlignSelf(style.Center))
+				pill.OnClick(func() {
+					switch stage.Peek() {
+					case workspace.UpdateAvailable:
+						stage.Set(workspace.UpdateDownloading)
+						player.replay(c.Now())
+					case workspace.UpdateReady:
+						stage.Set(workspace.UpdateInstalling)
+					}
+				})
+			})
+			mygo.Show(func() bool { return stage.Get() != workspace.UpdateAvailable }, func() {
+				ui.Button("还原示例", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeSM}).OnClick(func() {
+					stage.Set(workspace.UpdateAvailable)
+					player.reset()
+				})
+			})
 		})
 	})
 }

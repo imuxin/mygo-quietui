@@ -11,26 +11,37 @@ import (
 
 func TestGalleryCodeStyleMenu(t *testing.T) {
 	w := openGalleryWindow(1160, 780)
+	type mountedPane struct {
+		getTheme func() *token.Theme
+	}
+	mounted := make(map[uint64]mountedPane)
 	seen := make(map[token.Mode]*token.Theme)
 	paneIDs := make(map[token.Mode]uint64)
 	for _, id := range []string{"doc-code", "doc-table"} {
 		page := w.app.byID[id]
 		draw := page.Draw
-		page.Draw = func(c *mygo.Context) {
-			style := theme.Current(c)
-			seen[style.Mode] = style
+		page.Draw = func() {
+			getTheme := theme.Bound()
 			// A keyed child in the story must keep its native identity on a style change.
-			paneIDs[style.Mode] = mygo.Box(c.Key("check pane identity")).ID()
-			draw(c)
+			elID := mygo.Box().Key("check pane identity").ID()
+			mounted[elID] = mountedPane{getTheme: getTheme}
+			mygo.OnCleanup(func() { delete(mounted, elID) })
+			draw()
 		}
 		w.app.byID[id] = page
 	}
 	checkScenes := func(want ...*token.Theme) {
 		t.Helper()
 		clear(seen)
+		clear(paneIDs)
 		w.Frame()
-		if len(seen) != len(want) {
-			t.Fatalf("page %s drew %d appearances, want %d", w.app.current(), len(seen), len(want))
+		for elID, pane := range mounted {
+			style := pane.getTheme()
+			seen[style.Mode] = style
+			paneIDs[style.Mode] = elID
+		}
+		if len(mounted) != len(want) || len(seen) != len(want) {
+			t.Fatalf("page %s drew %d appearances (%d panes), want %d", w.app.current(), len(seen), len(mounted), len(want))
 		}
 		for _, style := range want {
 			if got := seen[style.Mode]; got == nil || *got != *style {

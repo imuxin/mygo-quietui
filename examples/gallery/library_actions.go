@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/database"
 	"github.com/imuxin/mygo-quietui/folder"
@@ -83,9 +84,9 @@ func (g *gallery) startRename(row string, item folder.Item) {
 	if _, ok := g.library.parentOf(item); !ok {
 		return
 	}
-	g.sideHidden = false
+	g.setSideHidden(false)
 	if g.compact {
-		g.compactNav = true
+		g.compactNavSig.Set(true)
 	}
 	if strings.HasPrefix(row, pinPrefix) {
 		g.expanded[pinsID] = true
@@ -98,6 +99,7 @@ func (g *gallery) startRename(row string, item folder.Item) {
 		}
 	}
 	g.renamingRow, g.renamingItem = row, item
+	g.bumpTree()
 }
 
 func (g *gallery) finishRename(row, title string, commit bool, now time.Time) {
@@ -108,14 +110,17 @@ func (g *gallery) finishRename(row, title string, commit bool, now time.Time) {
 	g.renamingRow, g.renamingItem = "", folder.Item{}
 	title = strings.TrimSpace(title)
 	if !commit || title == "" {
+		g.bumpTree()
 		return
 	}
 	if item.IsFolder {
 		g.library.library.RenameFolder(item.ID, title, now)
+		g.bumpLibrary()
 		return
 	}
 	if doc := g.library.library.LookupDocument(item.ID); doc != nil {
 		doc.Title, doc.Modified = title, now
+		g.bumpLibrary()
 	}
 }
 
@@ -169,7 +174,8 @@ func (s *folderWorkspace) copyFolder(id, parent, title string, now time.Time) fo
 
 // createItems is Quiet's 新建 menu for parent: the kinds to make, each with
 // its colored mark, then the ways to bring files in.
-func (g *gallery) createItems(c *mygo.Context, parent string) []ui.MenuItem {
+func (g *gallery) createItems(parent string) []ui.MenuItem {
+	c := mygo.Current()
 	s := &g.library
 	pick := g.files == nil
 	return []ui.MenuItem{
@@ -193,13 +199,23 @@ func (g *gallery) draftDocument(parent string, markdown bool) {
 }
 
 func (g *gallery) askFolder(parent string) {
-	g.folderName, g.folderParent, g.newFolder = "", parent, true
+	g.folderParent = parent
+	g.folderNameSig.Set("")
+	g.newFolderSig.Set(true)
 }
 
 func (g *gallery) askMove(item folder.Item) {
 	g.moving = &item
 	parent, _ := g.library.parentOf(item)
-	g.moveTo = g.folderPath(parent)
+	g.moveToSig.Set(g.folderPath(parent))
+	g.movingRevSig.Set(g.movingRevSig.Peek() + 1)
+	g.movingOpenSig.Set(true)
+}
+
+func (g *gallery) askDelete(item folder.Item) {
+	g.deleting = &item
+	g.deletingRevSig.Set(g.deletingRevSig.Peek() + 1)
+	g.deletingOpenSig.Set(true)
 }
 
 // folderPath names a folder by its path from 我的文档, as the move dialog lists it.
@@ -217,63 +233,77 @@ func (g *gallery) folderPath(id string) string {
 }
 
 // moveDialog asks where to move one item, listing every folder that can take it.
-func (g *gallery) moveDialog(c *mygo.Context) {
-	if g.moving == nil {
-		return
-	}
-	item, lib := *g.moving, &g.library.library
-	targets := map[string]string{g.folderPath(""): ""}
-	paths := []string{g.folderPath("")}
-	for _, f := range lib.Folders {
-		if lib.CanPlace(item, f.ID) {
-			path := g.folderPath(f.ID)
-			targets[path] = f.ID
-			paths = append(paths, path)
+func (g *gallery) moveDialog() {
+	mygo.Watch(g.movingOpenSig.Get, func(open, _ bool) {
+		if !open {
+			g.moving = nil
 		}
-	}
-	slices.Sort(paths[1:])
-	open := true
-	ui.Dialog(c, &open, "移动“"+g.library.itemTitle(item)+"”", ui.DialogProps{Body: func() {
-		ui.Select(c, &g.moveTo, paths, ui.FieldProps{AriaLabel: "目标文件夹"}).FillWidth()
-	}, Footer: func() {
-		if ui.Button(c, "取消", ui.ButtonProps{Variant: ui.ButtonGhost}).Clicked() {
-			open = false
+	})
+	mygo.DynamicOn(g.movingRevSig.Get, func(_ uint64) {
+		if g.moving == nil {
+			return
 		}
-		dest, ok := targets[g.moveTo]
+		item, lib := *g.moving, &g.library.library
+		targets := map[string]string{g.folderPath(""): ""}
+		paths := []string{g.folderPath("")}
+		for _, f := range lib.Folders {
+			if lib.CanPlace(item, f.ID) {
+				path := g.folderPath(f.ID)
+				targets[path] = f.ID
+				paths = append(paths, path)
+			}
+		}
+		slices.Sort(paths[1:])
 		parent, _ := g.library.parentOf(item)
-		if ui.Button(c, "移动", ui.ButtonProps{Disabled: !ok || dest == parent}).Clicked() && lib.Place(item, dest, folder.Item{}) {
-			open = false
-		}
-	}})
-	if !open {
-		g.moving = nil
-	}
+		ui.Dialog(g.movingOpenSig, "移动“"+g.library.itemTitle(item)+"”", ui.DialogProps{Body: func() {
+			ui.Select(g.moveToSig, paths, ui.FieldProps{AriaLabel: "目标文件夹"}).Style(style.Width(style.Fill))
+		}, Footer: func() {
+			ui.Button("取消", ui.ButtonProps{Variant: ui.ButtonGhost}).OnClick(func() {
+				g.movingOpenSig.Set(false)
+			})
+			ui.Button("移动", ui.ButtonProps{
+				DisabledWhen: func() bool {
+					dest, ok := targets[g.moveToSig.Get()]
+					return !ok || dest == parent
+				},
+			}).OnClick(func() {
+				dest, ok := targets[g.moveToSig.Peek()]
+				if ok && dest != parent && lib.Place(item, dest, folder.Item{}) {
+					g.movingOpenSig.Set(false)
+					g.bumpLibrary()
+				}
+			})
+		}})
+	})
 }
 
 // deleteDialog confirms a deletion. The library lives in memory, so the
 // items do not go to a trash.
-func (g *gallery) deleteDialog(c *mygo.Context) {
-	if g.deleting == nil {
-		return
-	}
-	item := *g.deleting
-	open := true
-	what := "这篇文档"
-	if item.IsFolder {
-		what = "这个文件夹和其中的全部内容"
-	}
-	ui.Dialog(c, &open, "删除“"+g.library.itemTitle(item)+"”？", ui.DialogProps{Description: what + "会从本窗口的示例资料中移除，无法撤销。", Footer: func() {
-		if ui.Button(c, "取消", ui.ButtonProps{Variant: ui.ButtonGhost}).Clicked() {
-			open = false
+func (g *gallery) deleteDialog() {
+	mygo.Watch(g.deletingOpenSig.Get, func(open, _ bool) {
+		if !open {
+			g.deleting = nil
 		}
-		if ui.Button(c, "删除", ui.ButtonProps{Variant: ui.ButtonDestructive}).Clicked() {
-			g.remove(item)
-			open = false
+	})
+	mygo.DynamicOn(g.deletingRevSig.Get, func(_ uint64) {
+		if g.deleting == nil {
+			return
 		}
-	}})
-	if !open {
-		g.deleting = nil
-	}
+		item := *g.deleting
+		what := "这篇文档"
+		if item.IsFolder {
+			what = "这个文件夹和其中的全部内容"
+		}
+		ui.Dialog(g.deletingOpenSig, "删除“"+g.library.itemTitle(item)+"”？", ui.DialogProps{Description: what + "会从本窗口的示例资料中移除，无法撤销。", Footer: func() {
+			ui.Button("取消", ui.ButtonProps{Variant: ui.ButtonGhost}).OnClick(func() {
+				g.deletingOpenSig.Set(false)
+			})
+			ui.Button("删除", ui.ButtonProps{Variant: ui.ButtonDestructive}).OnClick(func() {
+				g.remove(item)
+				g.deletingOpenSig.Set(false)
+			})
+		}})
+	})
 }
 
 // remove deletes an item with the pins, history entries and unreferenced user
@@ -317,6 +347,7 @@ func (g *gallery) remove(item folder.Item) {
 		g.renamingRow, g.renamingItem = "", folder.Item{}
 	}
 	g.pruneHistory(gone, parent)
+	g.bumpLibrary()
 }
 
 func (s *folderWorkspace) storyReferenced(story string) bool {
@@ -335,7 +366,7 @@ func (g *gallery) pruneHistory(gone map[string]bool, parent string) {
 		}
 		return r.pageID == homeID && r.folderID != "" && gone[libFolder+r.folderID]
 	}
-	currentGone := routeGone(g.route())
+	currentGone := routeGone(g.history[g.position])
 	kept := make([]galleryRoute, 0, len(g.history))
 	pos := 0
 	for i, r := range g.history {
@@ -360,11 +391,13 @@ func (g *gallery) pruneHistory(gone map[string]bool, parent string) {
 	if len(kept) == 0 {
 		g.history, g.position = []galleryRoute{fallback}, 0
 		g.activate(fallback)
+		g.routeSig.Set(fallback)
 		return
 	}
 	g.history, g.position = kept, pos
+	g.routeSig.Set(g.history[g.position])
 	if currentGone {
-		if r := g.route(); r.pageID == homeID && r.folderID == parent {
+		if r := g.history[g.position]; r.pageID == homeID && r.folderID == parent {
 			g.activate(r)
 		} else {
 			g.navigate(fallback)
@@ -383,14 +416,15 @@ func (g *gallery) removeStory(id string) {
 func (g *gallery) importMarkdown(parent string) {
 	g.files.open(false, []string{"md", "markdown"}, func(paths []string) {
 		if !g.folderExists(parent) {
-			g.notices = append(g.notices, "目标文件夹已不存在，导入已取消")
+			g.addNotice("目标文件夹已不存在，导入已取消")
 			return
 		}
 		for _, path := range paths {
 			if err := g.addMarkdown(path, parent); err != nil {
-				g.notices = append(g.notices, err.Error())
+				g.addNotice(err.Error())
 			}
 		}
+		g.bumpLibrary()
 		g.openFolder(parent)
 	})
 }
@@ -419,7 +453,7 @@ func (g *gallery) importFolder(parent string) {
 			return
 		}
 		if !g.folderExists(parent) {
-			g.notices = append(g.notices, "目标文件夹已不存在，导入已取消")
+			g.addNotice("目标文件夹已不存在，导入已取消")
 			return
 		}
 		root, s := paths[0], &g.library
@@ -458,8 +492,9 @@ func (g *gallery) importFolder(parent string) {
 			return g.addMarkdown(path, dir)
 		})
 		if err != nil {
-			g.notices = append(g.notices, "导入文件夹未完成："+err.Error())
+			g.addNotice("导入文件夹未完成：" + err.Error())
 		}
+		g.bumpLibrary()
 		if id := made[root]; id != "" {
 			g.openFolder(id)
 		}
@@ -471,14 +506,14 @@ func (g *gallery) importFolder(parent string) {
 func (g *gallery) importCSV(parent string) {
 	g.files.open(false, []string{"csv"}, func(paths []string) {
 		if !g.folderExists(parent) {
-			g.notices = append(g.notices, "目标文件夹已不存在，导入已取消")
+			g.addNotice("目标文件夹已不存在，导入已取消")
 			return
 		}
 		now := time.Now()
 		for _, path := range paths {
 			table, err := readCSV(path)
 			if err != nil {
-				g.notices = append(g.notices, err.Error())
+				g.addNotice(err.Error())
 				continue
 			}
 			g.createTable(&g.library, parent, table, now)
@@ -540,7 +575,7 @@ func (g *gallery) downloadMarkdown(id string) {
 	}
 	g.files.save(d.Title+".md", []byte(text+"\n"), func(err error) {
 		if err != nil {
-			g.notices = append(g.notices, "下载未完成："+err.Error())
+			g.addNotice("下载未完成：" + err.Error())
 		}
 	})
 }

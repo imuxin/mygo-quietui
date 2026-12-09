@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -18,10 +19,10 @@ func TestCodeCellEditingFocus(t *testing.T) {
 	table.SetColumnWidth(0, 250)
 	table.At(0, 0).Blocks = Blocks{block}
 	page := New(table)
-	w := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Row(c).Fill().Children(func() {
+	w := mygo.NewTester(func() {
+		mygo.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			for pane := range 2 {
-				mygo.Column(c.Key(pane)).Width(360).Children(func() { page.View(c) })
+				mygo.Column().Key(pane).Style(s.Width(360)).Children(func() { page.View() })
 			}
 		})
 	}, 720, 300)
@@ -34,7 +35,7 @@ func TestCodeCellEditingFocus(t *testing.T) {
 	if right.W == 0 {
 		t.Fatal("missing folded code in the right pane")
 	}
-	w.ClickAt(right.X-4, right.Y+right.H/2)
+	w.ClickAt(pt(right.X-4, right.Y+right.H/2))
 	w.Key(0, mygo.KeyEnter)
 	w.Type("run ")
 	if block.Folded || code.Source != "run build" {
@@ -69,12 +70,12 @@ func TestQuietCodeHeaderAndFold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			code := &Code{Language: "python", Caption: "word_count.py", Source: "one\n\nthree\nfour\nfive"}
 			block := New(code)
-			w := mygo.NewTester(func(c *mygo.Context) {
-				theme.Apply(c, tc.theme)
-				mygo.Column(c).Absolute().Left(10).Top(10).Width(728).Children(func() { block.View(c) })
+			w := mygo.NewTester(func() {
+				theme.Apply(tc.theme)
+				mygo.Column().Style(s.Position(s.Absolute), s.Left(10), s.Top(10), s.Width(728)).Children(func() { block.View() })
 			}, 750, 250)
 			w.SetScale(2)
-			w.Move(-1, -1)
+			w.MoveTo(pt(-1, -1))
 			box := bounds(t, w, "代码块 word_count.py")
 			caption := bounds(t, w, "代码块名称")
 			fold := bounds(t, w, "折叠代码块")
@@ -89,7 +90,7 @@ func TestQuietCodeHeaderAndFold(t *testing.T) {
 					t.Fatalf("at (%g,%g) inside the block: %v, want %v", x, y, got, want)
 				}
 			}
-			tool := func(role mygo.Role, name string, visible bool) {
+			tool := func(role mygo.AccessRole, name string, visible bool) {
 				t.Helper()
 				_, found := w.AccessByRole(role, name)
 				if found != visible {
@@ -118,7 +119,7 @@ func TestQuietCodeHeaderAndFold(t *testing.T) {
 				}
 			}
 			tool(mygo.RoleButton, "复制", false)
-			w.Move(box.X+350, box.Y+50)
+			w.MoveTo(pt(box.X+350, box.Y+50))
 			pixel(0, 22, tc.hover)
 			tool(mygo.RoleButton, "自动换行", true)
 			copyButton := bounds(t, w, "复制")
@@ -126,12 +127,12 @@ func TestQuietCodeHeaderAndFold(t *testing.T) {
 				t.Fatalf("right edge of toolbar: box %+v, copy %+v", box, copyButton)
 			}
 			x, y := center(fold)
-			w.Press(x, y)
+			w.Press(pt(x, y), 0)
 			if !block.Folded {
 				t.Fatal("pointer down on the internal disclosure did not fold the block")
 			}
-			w.Release(x, y)
-			w.Move(-1, -1)
+			w.Release(pt(x, y))
+			w.MoveTo(pt(-1, -1))
 			if got := bounds(t, w, "代码块 word_count.py"); got.H != tc.folded || got.Y != box.Y || got.X != box.X {
 				t.Fatalf("folded box = %+v", got)
 			}
@@ -142,7 +143,7 @@ func TestQuietCodeHeaderAndFold(t *testing.T) {
 			if got := bounds(t, w, "展开代码块"); got != fold {
 				t.Fatalf("folding moved its own control: %+v → %+v", fold, got)
 			}
-			w.Move(box.X+350, box.Y+18)
+			w.MoveTo(pt(box.X+350, box.Y+18))
 			tool(mygo.RoleText, "Python", true)
 			tool(mygo.RoleButton, "自动换行", false)
 			tool(mygo.RoleButton, "代码语言", false)
@@ -164,7 +165,7 @@ func TestQuietCodeHeaderAndFold(t *testing.T) {
 			if code.Source != "#one\n\nthree\nfour\nfive" {
 				t.Fatalf("caption did not send the caret to the start: %q", code.Source)
 			}
-			w.Move(box.X+350, box.Y+50)
+			w.MoveTo(pt(box.X+350, box.Y+50))
 			click(t, w, "折叠代码块")
 			w.Key(0, mygo.KeySpace)
 			if block.Folded {

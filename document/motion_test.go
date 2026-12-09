@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/token/preset"
 )
 
 func TestBlockChipTracksOriginalContentAndDrop(t *testing.T) {
@@ -21,12 +23,12 @@ func TestBlockChipTracksOriginalContentAndDrop(t *testing.T) {
 			source := New(Board{Height: 56, Name: "载荷"})
 			neighbors := Blocks{P("一"), P("二"), P("三")}
 			page := Page{Title: Plain("排序"), Blocks: append(Blocks{source}, neighbors...), Embeds: &EmbedViews{
-				Board: func(c *mygo.Context, _ Embed) {
-					el := mygo.Box(c).Fill().Label("画板原件").Background(mygo.RGB(68, 95, 191))
-					mygo.Local(el, "mount", func() bool { mounts++; return true })
+				Board: func(_ Embed) {
+					mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(68, 95, 191))).Label("画板原件")
+					mounts++
 				},
 			}}
-			tt := mygo.NewTesterWith(func(c *mygo.Context) { mygo.Column(c).Width(420).Children(func() { page.View(c) }) }, 580, 420, mygo.TesterOptions{Now: time.Unix(100, 0)})
+			tt := mygo.NewTesterWith(func() { mygo.Column().Style(s.Width(420)).Children(func() { page.View() }) }, 580, 420, mygo.TesterOptions{Now: time.Unix(100, 0)})
 			grip := bounds(t, tt, "移动「内容块」")
 			if grip.W != 42 || grip.H != 26 {
 				t.Fatalf("grip size %v", grip)
@@ -35,16 +37,16 @@ func TestBlockChipTracksOriginalContentAndDrop(t *testing.T) {
 			second := bounds(t, tt, "一")
 			last := bounds(t, tt, "三")
 			x, y := grip.X+8, grip.Y+17 // off centre so a recentered ghost would fail
-			tt.Move(x, y)
+			tt.MoveTo(pt(x, y))
 			tt.Advance(700 * time.Millisecond)
 			if !tt.HasText(gripHint) {
 				t.Fatal("native grip tooltip did not appear")
 			}
-			tt.Press(x, y)
+			tt.Press(pt(x, y), 0)
 			tx, ty := x+74, last.Y+last.H*.85
-			tt.Move(tx, ty)
+			tt.MoveTo(pt(tx, ty))
 			carried := bounds(t, tt, "画板原件")
-			if !closeCoord(carried.X-sheet.X, tx-x) || !closeCoord(carried.Y-sheet.Y, ty-y) || carried.W != sheet.W || carried.H != sheet.H {
+			if !closeCoord(carried.X-sheet.X, tx-x) || !closeCoord(carried.Y-sheet.Y, ty-y) || !closeCoord(carried.W, sheet.W) || !closeCoord(carried.H, sheet.H) {
 				t.Fatalf("source %+v, carried %+v, pointer delta (%v, %v)", sheet, carried, tx-x, ty-y)
 			}
 			if got := tt.Image().RGBAAt(int(sheet.X+4), int(sheet.Y+4)); got.B == 191 {
@@ -62,7 +64,7 @@ func TestBlockChipTracksOriginalContentAndDrop(t *testing.T) {
 			}
 			// Sample inside the slot, clear of both the offset chip and the grip.
 			slot := tt.Image().RGBAAt(int(sheet.X+55), int(last.Y+last.H-sheet.H/2))
-			colors := theme.Current(nil).Colors
+			colors := preset.Light().Colors
 			wantSlot := theme.Color(colors.PaperInk).Alpha(.08).Over(theme.Color(colors.Background))
 			// Blending rounds each channel; allow one step either way.
 			near := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 1 }
@@ -71,13 +73,13 @@ func TestBlockChipTracksOriginalContentAndDrop(t *testing.T) {
 			}
 			switch outcome {
 			case "drop":
-				tt.Release(tx, ty)
+				tt.Release(pt(tx, ty))
 			case "escape":
 				tt.Key(0, mygo.KeyEscape)
-				tt.Release(tx, ty)
+				tt.Release(pt(tx, ty))
 			case "outside":
-				tt.Move(-25, ty)
-				tt.Release(-25, ty)
+				tt.MoveTo(pt(-25, ty))
+				tt.Release(pt(-25, ty))
 			case "cancel":
 				tt.CancelPress()
 			}
@@ -119,7 +121,7 @@ func TestFoldedSectionKeyboardMove(t *testing.T) {
 	first.Folded, second.Folded = true, true
 	note, tail := P("第一段"), P("第二段")
 	blocks := Blocks{first, note, second, tail}
-	tt := viewTester(func(c *mygo.Context) { blocks.View(c) })
+	tt := viewTester(func() { blocks.View() })
 	tt.Key(0, mygo.KeyTab)
 	if !tt.Focused("移动「东岸」") {
 		t.Fatal("first native grip did not accept Tab")
@@ -138,7 +140,7 @@ func TestFoldedSectionKeyboardMove(t *testing.T) {
 func TestGripCanStartAnotherDragDuringLanding(t *testing.T) {
 	a, b, c := P("第一块"), P("第二块"), P("第三块")
 	blocks := Blocks{a, b, c}
-	tt := viewTester(func(c *mygo.Context) { blocks.View(c) })
+	tt := viewTester(func() { blocks.View() })
 	drag(tt, bounds(t, tt, "移动「第一块」"), bounds(t, tt, "第三块"), true)
 	if !slices.Equal(blocks, Blocks{b, c, a}) {
 		t.Fatal("first drop failed")
@@ -146,14 +148,14 @@ func TestGripCanStartAnotherDragDuringLanding(t *testing.T) {
 	tt.Advance(16 * time.Millisecond)
 	grip := bounds(t, tt, "移动「第二块」")
 	x, y := center(grip)
-	tt.Press(x, y)
-	tt.Move(x+8, y)
+	tt.Press(pt(x, y), 0)
+	tt.MoveTo(pt(x+8, y))
 	// The third block's content may still be settling. Its stationary grip
 	// identifies the lower half of the native target row.
 	target := bounds(t, tt, "移动「第三块」")
 	tx, ty := target.X+target.W+24, target.Y+target.H*.83
-	tt.Move(tx, ty)
-	tt.Release(tx, ty)
+	tt.MoveTo(pt(tx, ty))
+	tt.Release(pt(tx, ty))
 	if !slices.Equal(blocks, Blocks{c, b, a}) {
 		t.Fatalf("re-grabbed order %v", tt.Texts())
 	}
@@ -161,7 +163,7 @@ func TestGripCanStartAnotherDragDuringLanding(t *testing.T) {
 
 func TestPageParagraphFocusShortcut(t *testing.T) {
 	page := &Page{Blocks: Blocks{Line(&Todo{}, "当前段落"), P("其他段落")}}
-	tt := viewTester(func(c *mygo.Context) { page.View(c) })
+	tt := viewTester(func() { page.View() })
 	click(t, tt, "任务「当前段落」")
 	r := bounds(t, tt, "其他段落")
 	original := region(tt.Image(), r)
@@ -181,11 +183,11 @@ func TestEditorFocusFoldAndTaskClock(t *testing.T) {
 	task := &Todo{}
 	heading := H(2, "章节")
 	page := Page{Title: Plain("手记"), Blocks: Blocks{heading, Line(task, "校对"), H(2, "后记"), P("远方的河岸")}}
-	tt := viewTester(func(c *mygo.Context) { page.ViewWithOptions(c, ViewOptions{ParagraphFocus: true}) })
+	tt := viewTester(func() { page.ViewWithOptions(ViewOptions{ParagraphFocus: true}) })
 	fold := bounds(t, tt, "折叠「章节」")
 	other := bounds(t, tt, "远方的河岸")
 	original := region(tt.Image(), other)
-	tt.Move(center(fold))
+	tt.MoveTo(centerPt(fold))
 	open := region(tt.Image(), fold)
 	click(t, tt, "折叠「章节」")
 	if !heading.Folded || tt.HasText("任务「校对」") {
@@ -212,8 +214,8 @@ func TestEditorFocusFoldAndTaskClock(t *testing.T) {
 		t.Fatal("unfocused paragraph ink did not dim")
 	}
 	var missing *Page
-	mygo.NewTester(func(c *mygo.Context) { missing.View(c) }, 100, 100)
-	if missing.View(nil).Valid() {
+	mygo.NewTester(func() { missing.View() }, 100, 100)
+	if missing.View().Valid() {
 		t.Fatal("nil context produced a view")
 	}
 }
@@ -226,9 +228,9 @@ func TestTablePinAndPictureHover(t *testing.T) {
 	}
 	pic := &Picture{Alt: "底片", Bitmap: mygo.NewBitmap(pixels), Width: 120}
 	blocks := Blocks{New(table), New(pic)}
-	tt := viewTester(func(c *mygo.Context) { blocks.View(c) })
+	tt := viewTester(func() { blocks.View() })
 	column := "在第 2 列前插入列"
-	tt.Move(center(bounds(t, tt, column)))
+	tt.MoveTo(centerPt(bounds(t, tt, column)))
 	pin := bounds(t, tt, column)
 	if !closeCoord(pin.W, 22) || !closeCoord(pin.H, 24) {
 		t.Fatalf("expanded column pin %v", pin)
@@ -244,17 +246,26 @@ func TestTablePinAndPictureHover(t *testing.T) {
 	if table.Rows() != 3 || table.Columns() != 3 {
 		t.Fatalf("insert controls produced %d × %d", table.Rows(), table.Columns())
 	}
+	// Focusing a table wider than its scroll viewport must not scroll away
+	// the left gutter holding row insertion pins.
+	wide := NewTable(3, 6)
+	wtt := viewTester(func() { Blocks{New(wide)}.View() })
+	click(t, wtt, "在第 2 列前插入列")
+	click(t, wtt, "在第 3 行前插入行")
+	if wide.Rows() != 4 || wide.Columns() != 7 {
+		t.Fatalf("wide table insert controls produced %d × %d", wide.Rows(), wide.Columns())
+	}
 	photo := bounds(t, tt, "选择图片「底片」")
 	corner := mygo.Rect{X: photo.X - 6, Y: photo.Y - 6, W: 14, H: 14}
 	sample := func() []byte { return region(tt.Image(), corner) }
 	before := sample()
-	tt.Move(center(photo))
+	tt.MoveTo(centerPt(photo))
 	after := sample()
 	if bytes.Equal(before, after) {
 		t.Fatal("picture did not reveal a corner grip on hover")
 	}
 	click(t, tt, "选择图片「底片」")
-	tt.Move(3, 3)
+	tt.MoveTo(pt(3, 3))
 	if !tt.Focused("选择图片「底片」") || bytes.Equal(sample(), before) {
 		t.Fatal("picture focus did not retain the resize grips")
 	}

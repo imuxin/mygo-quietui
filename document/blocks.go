@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -11,48 +12,75 @@ import (
 )
 
 func (Text) draw(v blockView) { v.line(textStyle{}, nil) }
+
 func (h Heading) draw(v blockView) {
-	m := headingStyle(max(1, min(9, h.Level)))
+	level := max(1, min(9, h.Level))
+	m := headingStyle(level)
 	el := v.line(textStyle{size: m.size, height: m.height, weight: m.weight, prefix: v.number}, nil)
-	el.Role(mygo.RoleHeading).Level(max(1, min(9, h.Level)))
+	el.Role(mygo.RoleHeading).Level(level)
 }
+
 func (Bullet) draw(v blockView) {
 	v.line(textStyle{}, func() {
 		markers := [3]string{"•", "◦", "▪"}
-		mygo.Text(v.c, markers[v.depth%3]).Width(22).TextAlign(mygo.Center).FontSize(17).TextColor(v.ink)
+		mygo.Text(markers[v.depth%3]).Style(s.Width(22), s.TextAlign(s.Center), s.FontSize(17), s.TextColor(v.inkColor))
 	})
 }
+
 func (o Ordered) sequenceStart() int { return o.Start }
+
 func (Ordered) draw(v blockView) {
-	v.line(textStyle{}, func() { mygo.Text(v.c, v.number).MinWidth(22).FontSize(14).TextColor(v.ink) })
-}
-func (todo *Todo) draw(v blockView) {
-	if todo.Done {
-		v.ink = theme.Color(v.t.Colors.MutedForeground)
-	}
-	v.line(textStyle{strike: todo.Done}, func() {
-		ui.Checkbox(v.c, &todo.Done, "", ui.ControlProps{AriaLabel: "任务「" + v.b.Text.String() + "」"}).Height(22).MarginEnd(7)
+	v.line(textStyle{}, func() {
+		mygo.Text(v.number).Style(s.MinWidth(22), s.FontSize(14), s.TextColor(v.inkColor))
 	})
 }
-func (v blockView) line(style textStyle, marker func()) mygo.Element {
-	if style.size == 0 {
-		style.size, style.height = 15, 22
+
+func (todo *Todo) draw(v blockView) {
+	done := mygo.NewSignal(todo.Done)
+	mygo.Watch(done.Get, func(val, _ bool) {
+		todo.Done = val
+	})
+	baseInk := v.inkColor
+	v.ink = func() s.Color {
+		if done.Get() {
+			return theme.Color(v.theme().Colors.MutedForeground)
+		}
+		return baseInk()
+	}
+	v.line(textStyle{strike: done.Get}, func() {
+		ui.Checkbox(done, "", ui.ControlProps{AriaLabel: "任务「" + v.b.Text.String() + "」"}).Style(s.Height(22), s.MarginEnd(7))
+	})
+}
+
+func (v blockView) line(st textStyle, marker func()) mygo.Element {
+	if st.size == 0 {
+		st.size, st.height = 15, 22
 		if v.cell {
-			style.size, style.height = 14, 20
+			st.size, st.height = 14, 20
 		}
 	}
 	if len(v.b.Text) == 0 {
 		v.b.Text = Plain("")
 	}
-	style.align = v.b.Align
-	row := mygo.Row(v.c).FillWidth().MinWidth(0).AlignItems(mygo.Start)
+	st.align = v.b.Align
+	row := mygo.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start))
 	row.Children(func() {
 		if marker != nil {
 			marker()
 		}
-		mygo.Column(v.c).Grow(1).Basis(0).MinWidth(0).Children(func() { v.rich(v.b.Text, style) })
+		mygo.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() { v.rich(v.b.Text, st) })
 	})
-	if !v.b.Folded && len(v.b.Children) > 0 {
+	b := v.b
+	rev := b.revision()
+	treeRev := v.treeRev
+	hasChildren := func() bool {
+		rev.Get()
+		if treeRev != nil {
+			treeRev.Get()
+		}
+		return !b.Folded && len(b.Children) > 0
+	}
+	mygo.Show(hasChildren, func() {
 		child := v.renderer
 		if marker != nil {
 			child.depth++
@@ -62,51 +90,82 @@ func (v blockView) line(style textStyle, marker func()) mygo.Element {
 		if child.compact {
 			indent = 25
 		} // A compact list has no gutter of its own.
-		mygo.Column(v.c).FillWidth().PaddingStart(indent).Margin(6, 0, 0, 0).Children(func() { child.blocks(v.b.Children) })
-	}
+		mygo.Column().Style(s.Width(s.Fill), s.PaddingStart(indent), s.Margin(6, 0, 0, 0)).Children(func() {
+			child.blocks(&b.Children)
+		})
+	})
 	return row
 }
+
 func (Quote) draw(v blockView) {
-	mygo.Column(v.c).FillWidth().BorderWidth(0, 0, 0, 4).BorderColor(theme.Color(v.t.Colors.Quote)).PaddingStart(12).Children(func() {
+	b := v.b
+	rev := b.revision()
+	mygo.Column().Style(
+		s.Width(s.Fill),
+		s.BorderColor(func() s.Color { return theme.Color(v.theme().Colors.Quote) }),
+		s.PaddingStart(12),
+		s.BorderWidth(0, 0, 0, 4),
+	).Children(func() {
 		v.compact = true
-		if !v.b.Folded {
-			v.blocks(v.b.Children)
-		}
-	})
-}
-func (call Callout) draw(v blockView) {
-	fill, ink := call.Fill, call.Ink
-	if fill.A == 0 {
-		fill = theme.Color(v.t.Colors.Callout)
-	}
-	if ink.A == 0 {
-		ink = theme.Color(v.t.Colors.CalloutInk)
-	}
-	row := mygo.Row(v.c).FillWidth().MinWidth(0).Gap(10).Padding(12, 14).Radius(4).Background(fill).AlignItems(mygo.Start)
-	if call.Border.A > 0 {
-		row.Border(1, call.Border)
-	}
-	row.Children(func() {
-		if call.Emoji != "" {
-			mygo.Text(v.c, call.Emoji).FontSize(20).Width(24)
-		}
-		mygo.Column(v.c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-			v.compact, v.ink = true, ink
-			if !v.b.Folded {
-				v.blocks(v.b.Children)
-			}
+		mygo.Show(func() bool { rev.Get(); return !b.Folded }, func() {
+			v.blocks(&b.Children)
 		})
 	})
 }
+
+func (call Callout) draw(v blockView) {
+	b := v.b
+	rev := b.revision()
+	fillFn := func() s.Color {
+		if call.Fill.IsSet() {
+			return call.Fill
+		}
+		return theme.Color(v.theme().Colors.Callout)
+	}
+	inkFn := func() s.Color {
+		if call.Ink.IsSet() {
+			return call.Ink
+		}
+		return theme.Color(v.theme().Colors.CalloutInk)
+	}
+	attrs := []s.Attr{
+		s.Width(s.Fill), s.MinWidth(0), s.Gap(10), s.Padding(12, 14), s.Radius(4),
+		s.Background(fillFn), s.Align(s.Start),
+	}
+	if call.Border.IsSet() {
+		attrs = append(attrs, s.BorderWidth(1), s.BorderColor(call.Border))
+	}
+	row := mygo.Row().Style(attrs...)
+	row.Children(func() {
+		if call.Emoji != "" {
+			mygo.Text(call.Emoji).Style(s.FontSize(20), s.Width(24))
+		}
+		mygo.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+			v.compact, v.ink = true, inkFn
+			mygo.Show(func() bool { rev.Get(); return !b.Folded }, func() {
+				v.blocks(&b.Children)
+			})
+		})
+	})
+}
+
 func (Divider) draw(v blockView) {
-	line := theme.Color(v.t.Colors.Quote).Alpha(.55)
-	mygo.Box(v.c).FillWidth().Height(20).Role(mygo.RoleSeparator).Draw(func(p *mygo.Painter, r mygo.Rect) {
+	getTheme := v.getTheme
+	box := mygo.Box().Style(s.Width(s.Fill), s.Height(20)).Role(mygo.RoleSeparator)
+	var line s.Color
+	mygo.Effect(func() {
+		line = theme.Color(getTheme().Colors.Quote).Alpha(.55)
+		box.Repaint()
+	})
+	box.Draw(func(p *mygo.Painter, r mygo.Rect) {
 		for x := r.X + 1; x < r.X+r.W-1; x += 5 {
 			p.Fill(mygo.Rect{X: x, Y: r.Y + r.H/2, W: 1.5, H: 1.5}, line, .75)
 		}
 	})
 }
+
 func (g Grid) draw(v blockView) { g.columns(v) }
+
 func columnRatio(b *Block) float32 {
 	if b != nil {
 		switch c := b.Content.(type) {
@@ -122,6 +181,7 @@ func columnRatio(b *Block) float32 {
 	}
 	return 1
 }
+
 func setColumnRatio(b *Block, ratio float32) {
 	if b != nil {
 		switch col := b.Content.(type) {
@@ -131,13 +191,17 @@ func setColumnRatio(b *Block, ratio float32) {
 		case *Column:
 			col.Ratio = ratio
 		}
+		b.bump()
 	}
 }
+
 func (Column) draw(v blockView) {
+	b := v.b
+	rev := b.revision()
 	v.compact = true
-	if !v.b.Folded {
-		v.blocks(v.b.Children)
-	}
+	mygo.Show(func() bool { rev.Get(); return !b.Folded }, func() {
+		v.blocks(&b.Children)
+	})
 }
 
 func (pages SubPageList) draw(v blockView) {
@@ -146,115 +210,208 @@ func (pages SubPageList) draw(v blockView) {
 		title = v.page.Title.String()
 	}
 	if title != "" {
-		mygo.Text(v.c, title).FontSize(12).TextColor(theme.Color(v.t.Colors.MutedForeground)).Margin(0, 0, 6, 0)
+		mygo.Text(title).Style(
+			s.FontSize(12),
+			s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
+			s.Margin(0, 0, 6, 0),
+		)
 	}
-	mygo.Column(v.c).FillWidth().Border(1, theme.Color(v.t.Colors.Border)).Radius(5).Padding(4).Children(func() {
+	mygo.Column().Style(
+		s.Width(s.Fill),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color { return theme.Color(v.theme().Colors.Border) }),
+		s.Radius(5),
+		s.Padding(4),
+	).Children(func() {
 		if len(pages.Pages) == 0 {
-			mygo.Text(v.c, "此文件夹中没有其他文档").Padding(16).TextColor(theme.Color(v.t.Colors.MutedForeground))
+			mygo.Text("此文件夹中没有其他文档").Style(
+				s.Padding(16),
+				s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
+			)
 		}
 		for _, p := range pages.Pages {
-			row := mygo.Row(v.c).Key(p.ID).FillWidth().MinHeight(36).Gap(8).Padding(4, 6).Radius(4).Label(p.Title)
-			if row.Hovered() {
-				row.Background(theme.Color(v.t.Colors.ControlHover))
-			}
+			row := mygo.Row().Key(p.ID).Style(
+				s.Width(s.Fill), s.MinHeight(36), s.Gap(8), s.Padding(4, 6), s.Radius(4),
+				s.Dynamic(func() s.Attr { return s.Hover(s.Background(theme.Color(v.theme().Colors.ControlHover))) }),
+			).Label(p.Title)
 			row.Children(func() {
 				if p.Icon != "" {
-					mygo.Text(v.c, p.Icon).FontSize(16)
+					mygo.Text(p.Icon).Style(s.FontSize(16))
 				} else {
-					icon.Glyph(v.c, "doc", 16, v.ink)
+					icon.Glyph("doc", 16, s.Transparent).Style(s.TextColor(v.inkColor))
 				}
-				mygo.Text(v.c, p.Title).TextColor(v.ink)
+				mygo.Text(p.Title).Style(s.TextColor(v.inkColor))
 			})
-			if v.page != nil && v.page.OpenDocument != nil && activated(row, mygo.RoleLink, p.Title) {
-				v.page.OpenDocument(p.ID)
+			if v.page != nil && v.page.OpenDocument != nil {
+				id := p.ID
+				openDoc := v.page.OpenDocument
+				activateElement(row, mygo.RoleLink, p.Title, func() { openDoc(id) })
 			}
 		}
 	})
 }
+
 func (c *Countdown) draw(v blockView) {
-	left := max(time.Duration(0), c.End.Sub(v.c.Now()))
-	seconds := int64(left / time.Second)
-	if left%time.Second > 0 {
-		seconds++
+	ctx := mygo.Current()
+	calcSeconds := func() (int64, time.Duration) {
+		left := max(time.Duration(0), c.End.Sub(ctx.Now()))
+		sec := int64(left / time.Second)
+		if left%time.Second > 0 {
+			sec++
+		}
+		return sec, left
 	}
-	if left > 0 {
-		v.c.After(left - time.Duration(seconds-1)*time.Second)
+	initSec, initLeft := calcSeconds()
+	seconds := mygo.NewSignal(initSec)
+	var cancelTimer func()
+	var schedule func()
+	schedule = func() {
+		if cancelTimer != nil {
+			cancelTimer()
+			cancelTimer = nil
+		}
+		sec, left := calcSeconds()
+		seconds.Set(sec)
+		if left > 0 {
+			wait := left - time.Duration(sec-1)*time.Second
+			cancelTimer = ctx.After(wait, schedule)
+		}
 	}
+	if initLeft > 0 {
+		wait := initLeft - time.Duration(initSec-1)*time.Second
+		cancelTimer = ctx.After(wait, schedule)
+	}
+	mygo.OnCleanup(func() {
+		if cancelTimer != nil {
+			cancelTimer()
+			cancelTimer = nil
+		}
+	})
+
 	color := c.Color
-	if color.A == 0 {
-		color = mygo.Hex("#ff8800")
+	if !color.IsSet() {
+		color = s.Hex("#ff8800")
 	}
-	parts := [4]int64{seconds / 86400, seconds / 3600 % 24, seconds / 60 % 60, seconds % 60}
 	units := [4]string{"天", "时", "分", "秒"}
-	row := mygo.Row(v.c).Gap(3).AlignItems(mygo.Start)
+	hovered := mygo.NewSignal(false)
+	row := mygo.Row().Style(s.Gap(3), s.Align(s.Start)).OnHover(func(in bool) { hovered.Set(in) })
 	row.Children(func() {
-		for i, value := range parts {
+		for i := range units {
+			idx := i
 			if i > 0 {
-				mygo.Text(v.c, ":").TextColor(color).FontSize(25).Padding(7, 0)
+				mygo.Text(":").Style(s.TextColor(color), s.FontSize(25), s.Padding(7, 0))
 			}
-			mygo.Column(v.c).AlignItems(mygo.Center).Gap(4).Children(func() {
-				mygo.Box(v.c).MinWidth(48).Height(48).PaddingX(5).Radius(7).Background(color).AlignItems(mygo.Center).Justify(mygo.Center).Children(func() {
-					mygo.Text(v.c, fmt.Sprintf("%02d", value)).FontSize(25).FontWeight(700).TextColor(mygo.RGB(255, 255, 255))
+			mygo.Column().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				mygo.Box().Style(s.MinWidth(48), s.Height(48), s.Padding(0, 5, 0, 5), s.Radius(7), s.Background(color), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					mygo.Text(func() string {
+						sec := seconds.Get()
+						var val int64
+						switch idx {
+						case 0:
+							val = sec / 86400
+						case 1:
+							val = sec / 3600 % 24
+						case 2:
+							val = sec / 60 % 60
+						case 3:
+							val = sec % 60
+						}
+						return fmt.Sprintf("%02d", val)
+					}).Style(s.FontSize(25), s.FontWeight(700), s.TextColor(s.RGB(255, 255, 255)))
 				})
-				mygo.Text(v.c, units[i]).FontSize(12).TextColor(theme.Color(v.t.Colors.MutedForeground))
+				mygo.Text(units[i]).Style(
+					s.FontSize(12),
+					s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
+				)
 			})
 		}
-		if c.Duration > 0 && (row.Hovered() || row.FocusWithin() || seconds == 0) {
-			if tool(v.c, "重新计时").Clicked() {
-				c.End = v.c.Now().Add(c.Duration)
-			}
+		if c.Duration > 0 {
+			mygo.Show(func() bool {
+				return hovered.Get() || row.FocusWithin() || seconds.Get() == 0
+			}, func() {
+				tool("重新计时").OnClick(func() {
+					c.End = mygo.Current().Now().Add(c.Duration)
+					schedule()
+				})
+			})
 		}
 	})
 }
+
 func (b Board) draw(v blockView) {
-	var build func(*mygo.Context, Embed)
+	var build func(Embed)
 	if v.page != nil && v.page.Embeds != nil {
 		build = v.page.Embeds.Board
 	}
 	v.embed(Embed(b), "board", "画板", build)
 }
+
 func (d DataTable) draw(v blockView) {
-	var build func(*mygo.Context, Embed)
+	var build func(Embed)
 	if v.page != nil && v.page.Embeds != nil {
 		build = v.page.Embeds.Database
 	}
 	v.embed(Embed(d), "doc-table", "数据库", build)
 }
-func (v blockView) embed(ref Embed, glyph icon.Name, label string, build func(*mygo.Context, Embed)) {
-	box := mygo.Column(v.c).FillWidth().MinWidth(0).Border(1, theme.Color(v.t.Colors.Border)).Radius(6).Clip().Label(label)
+
+func (v blockView) embed(ref Embed, glyph icon.Name, label string, build func(Embed)) {
+	attrs := []s.Attr{
+		s.Width(s.Fill), s.MinWidth(0), s.BorderWidth(1),
+		s.BorderColor(func() s.Color { return theme.Color(v.theme().Colors.Border) }),
+		s.Radius(6), s.Overflow(s.Clip),
+	}
 	if ref.Width > 0 {
-		box.MaxWidth(ref.Width)
+		attrs = append(attrs, s.MaxWidth(ref.Width))
 	}
 	if build != nil {
 		if ref.Height > 0 {
-			box.Height(ref.Height)
+			attrs = append(attrs, s.Height(ref.Height))
 		}
-		box.Children(func() { build(v.c, ref) })
+		box := mygo.Column().Style(attrs...).Label(label)
+		box.Children(func() { build(ref) })
 		return
 	}
-	box.Padding(12).Children(func() {
-		mygo.Row(v.c).Gap(8).Children(func() { icon.Glyph(v.c, glyph, 18, v.ink); mygo.Text(v.c, ref.Name).TextColor(v.ink).FontWeight(600) })
-		mygo.Text(v.c, ref.Source).FontSize(12).TextColor(theme.Color(v.t.Colors.MutedForeground))
+	attrs = append(attrs, s.Padding(12))
+	box := mygo.Column().Style(attrs...).Label(label)
+	box.Children(func() {
+		mygo.Row().Style(s.Gap(8)).Children(func() {
+			icon.Glyph(glyph, 18, s.Transparent).Style(s.TextColor(v.inkColor))
+			mygo.Text(ref.Name).Style(s.TextColor(v.inkColor), s.FontWeight(600))
+		})
+		mygo.Text(ref.Source).Style(
+			s.FontSize(12),
+			s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
+		)
 	})
 }
+
 func (raw Raw) draw(v blockView) {
-	box := mygo.Column(v.c).FillWidth().Padding(8, 12).Background(theme.Color(v.t.Colors.Muted)).Radius(5)
-	open := mygo.Local(box, "source", func() bool { return false })
+	open := mygo.NewSignal(false)
+	box := mygo.Column().Style(
+		s.Width(s.Fill), s.Padding(8, 12),
+		s.Background(func() s.Color { return theme.Color(v.theme().Colors.Muted) }),
+		s.Radius(5),
+	)
 	box.Children(func() {
-		mygo.Row(v.c).Gap(8).Children(func() {
-			mygo.Text(v.c, "<"+raw.Tag+"> · 原始内容已保留").TextColor(theme.Color(v.t.Colors.MutedForeground)).FontSize(13)
+		mygo.Row().Style(s.Gap(8)).Children(func() {
+			mygo.Text("<"+raw.Tag+"> · 原始内容已保留").Style(
+				s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
+				s.FontSize(13),
+			)
 			if raw.XML != "" {
-				label := "查看源码"
-				if *open {
-					label = "收起源码"
-				}
-				if tool(v.c, label).Clicked() {
-					*open = !*open
-				}
+				mygo.Dynamic(func() {
+					label := "查看源码"
+					if open.Get() {
+						label = "收起源码"
+					}
+					tool(label).OnClick(func() {
+						open.Set(!open.Peek())
+					})
+				})
 			}
 		})
-		if *open {
-			mygo.Text(v.c, raw.XML).Font("monospace").FontSize(13).TextColor(v.ink).Selectable()
-		}
+		mygo.Show(open, func() {
+			mygo.Text(raw.XML).Style(s.Font("monospace"), s.FontSize(13), s.TextColor(v.inkColor)).Selectable()
+		})
 	})
 }

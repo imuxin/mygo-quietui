@@ -12,18 +12,25 @@ import (
 	"time"
 )
 
-const codeBlockGeometryPath = "geo.codeBlock."
+const (
+	codeBlockGeometryPath = "geo.codeBlock."
+	menuGeometryPath      = "geo.menu."
+)
 
 // ThemeToDocument exports a theme as a base set with one binding. Colors retain
-// their color space. Unset colors, fonts, code-block layout and shadow layers are omitted.
+// their color space. Unset colors, fonts, code-block layout, menu layout and shadow layers are omitted.
 func ThemeToDocument(t *Theme) Document {
 	if t == nil {
 		return Document{}
 	}
 	set := Set{Name: "base", Tokens: make(TokenSet)}
 	hasCodeLayout := t.Geo.CodeBlock != (CodeBlockGeometry{})
+	hasMenuLayout := t.Geo.Menu != (MenuGeometry{})
 	for path, field := range themeFields(t) {
 		if !hasCodeLayout && strings.HasPrefix(path, codeBlockGeometryPath) {
+			continue
+		}
+		if !hasMenuLayout && strings.HasPrefix(path, menuGeometryPath) {
 			continue
 		}
 		var entry TokenEntry

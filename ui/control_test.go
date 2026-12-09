@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
@@ -20,7 +21,7 @@ func clickControl(t *testing.T, view *mygo.Tester, name string) {
 	}
 }
 
-func controlAccess(t *testing.T, view *mygo.Tester, role mygo.Role, name string) mygo.AccessInfo {
+func controlAccess(t *testing.T, view *mygo.Tester, role mygo.AccessRole, name string) mygo.AccessInfo {
 	t.Helper()
 	n, ok := view.AccessByRole(role, name)
 	if !ok {
@@ -34,10 +35,14 @@ func TestControlSwitchFrameClock(t *testing.T) {
 	look.ID, look.Mode = "frame-clock", token.Dark
 	look.Colors.Input, look.Colors.Primary = token.RGB(0, 0, 255), token.RGB(255, 0, 0)
 	look.Colors.Background, look.Colors.Popover = token.RGB(0, 0, 0), token.RGB(255, 255, 255)
-	var on bool
-	v := mygo.NewTesterWith(func(c *mygo.Context) {
-		theme.Apply(c, look)
-		mygo.Column(c).Padding(10).Children(func() { ui.Switch(c, &on, "", ui.ControlProps{AriaLabel: "sync"}) })
+	on := mygo.NewSignal(false)
+	var ctx *mygo.Context
+	v := mygo.NewTesterWith(func() {
+		ctx = mygo.Current()
+		theme.Apply(look)
+		mygo.Column().Style(s.Padding(10)).Children(func() {
+			ui.Switch(on, "", ui.ControlProps{AriaLabel: "sync"})
+		})
 	}, 70, 40, mygo.TesterOptions{Now: time.Unix(100, 0)})
 	r := controlAccess(t, v, mygo.RoleSwitch, "sync").Bounds
 	if r.W != 32 || math.Abs(float64(r.H)-18.4) > 1 {
@@ -46,7 +51,6 @@ func TestControlSwitchFrameClock(t *testing.T) {
 	// At the horizontal diameter the white thumb is distinguishable from the red/blue track.
 	checkFrame := func(progress float64) {
 		t.Helper()
-		v.Frame()
 		img := v.Image()
 		y := int(r.Y + r.H/2)
 		first, last := -1, -1
@@ -73,61 +77,78 @@ func TestControlSwitchFrameClock(t *testing.T) {
 		}
 	}
 	checkFrame(0)
+	flipAt := ctx.Now()
 	clickControl(t, v, "sync")
-	if !on || !controlAccess(t, v, mygo.RoleSwitch, "sync").Checked {
+	if !on.Peek() || !controlAccess(t, v, mygo.RoleSwitch, "sync").Checked {
 		t.Fatal("switch did not publish its new value immediately")
 	}
-	checkFrame(0)
-	v.Advance(75 * time.Millisecond)
+	// Click advances the Tester clock by 16ms; advance to 75ms past flipAt.
+	v.Advance(75*time.Millisecond - ctx.Now().Sub(flipAt) - 16*time.Millisecond)
 	checkFrame(0.75)
-	v.Advance(75 * time.Millisecond)
+	v.Advance(75*time.Millisecond - 16*time.Millisecond)
 	checkFrame(1)
+
+	flipAt = ctx.Now()
 	v.Key(0, mygo.KeySpace)
-	v.Advance(75 * time.Millisecond)
+	v.Advance(75*time.Millisecond - ctx.Now().Sub(flipAt) - 16*time.Millisecond)
 	checkFrame(0.25)
-	v.Advance(75 * time.Millisecond)
+	v.Advance(75*time.Millisecond - 16*time.Millisecond)
 	checkFrame(0)
+
 	v.SetPreferences(mygo.Preferences{ReduceMotion: true})
 	clickControl(t, v, "sync")
 	checkFrame(1)
+
+	if u := v.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
 }
 
 func TestControlPointerKeyboardAndSelection(t *testing.T) {
-	var checked, bold, choseType bool
-	var radio, view, swatch, clicks, checkChanges int
-	mixed := mygo.CheckMixed
-	v := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).Padding(8).Gap(6).Children(func() {
-			if ui.IconButton(c, "plus", "Add item").Clicked() {
+	checked := mygo.NewSignal(false)
+	bold := mygo.NewSignal(false)
+	choseType := false
+	radio := mygo.NewSignal(0)
+	view := mygo.NewSignal(0)
+	swatch := mygo.NewSignal(0)
+	clicks, checkChanges := 0, 0
+	mixed := mygo.NewSignal(mygo.CheckMixed)
+	v := mygo.NewTester(func() {
+		mygo.Column().Style(s.Padding(8), s.Gap(6)).Children(func() {
+			ui.IconButton("plus", "Add item").OnClick(func() {
 				clicks++
-			}
-			if ui.Checkbox(c, &checked, "Include images").Changed() {
+			})
+			ui.Checkbox(checked, "Include images").OnChange(func() {
 				checkChanges++
-			}
-			ui.CheckboxState(c, &mixed, "All media")
-			ui.RadioGroup(c, "Scope", func() {
-				ui.Radio(c, &radio, 0, "Page")
-				ui.Radio(c, &radio, 1, "Folder")
-			}).Row()
-			ui.Segmented(c, &view, []ui.Segment{{Icon: "view-grid", AriaLabel: "Grid"}, {Label: "Hidden", Disabled: true}, {Label: "List"}}, ui.ControlProps{AriaLabel: "View"})
-			ui.RadioGroup(c, "Color", func() {
-				ui.Swatch(c, &swatch, 0, mygo.RGB(0, 0, 20), "Navy")
-				ui.Swatch(c, &swatch, 1, mygo.RGB(0, 100, 0), "Green")
-			}).Row()
-			ui.Toolbar(c, func() {
-				ui.ToggleGroup(c, "Style", func() { ui.Toggle(c, &bold, "", ui.ToggleProps{Icon: "bold", AriaLabel: "Bold"}) })
-				ui.ButtonGroupSeparator(c)
-				ui.BlockHandle(c, "type", "Paragraph").Menu(func(menu *mygo.Menu) {
-					if menu.Item("Heading").Chosen() {
+			})
+			ui.CheckboxState(mixed, "All media")
+			ui.RadioGroup("Scope", func() {
+				ui.Radio(radio, 0, "Page")
+				ui.Radio(radio, 1, "Folder")
+			}).Style(s.Direction(s.Horizontal))
+			ui.Segmented(view, []ui.Segment{
+				{Icon: "view-grid", AriaLabel: "Grid"},
+				{Label: "Hidden", Disabled: true},
+				{Label: "List"},
+			}, ui.ControlProps{AriaLabel: "View"})
+			ui.RadioGroup("Color", func() {
+				ui.Swatch(swatch, 0, s.RGB(0, 0, 20), "Navy")
+				ui.Swatch(swatch, 1, s.RGB(0, 100, 0), "Green")
+			}).Style(s.Direction(s.Horizontal))
+			ui.Toolbar(func() {
+				ui.ToggleGroup("Style", func() { ui.Toggle(bold, "", ui.ToggleProps{Icon: "bold", AriaLabel: "Bold"}) })
+				ui.ButtonGroupSeparator()
+				ui.BlockHandle("type", "Paragraph").Menu(func(menu *mygo.Menu) {
+					menu.Item("Heading").OnClick(func() {
 						choseType = true
-					}
+					})
 				})
 			}).Label("Format")
 		})
 	}, 460, 380)
-	icon := controlAccess(t, v, mygo.RoleButton, "Add item")
-	if icon.Bounds.W != 28 || icon.Bounds.H != 28 {
-		t.Fatalf("icon button size %+v", icon.Bounds)
+	ic := controlAccess(t, v, mygo.RoleButton, "Add item")
+	if ic.Bounds.W != 28 || ic.Bounds.H != 28 {
+		t.Fatalf("icon button size %+v", ic.Bounds)
 	}
 	clickControl(t, v, "Add item")
 	v.Key(0, mygo.KeyEnter)
@@ -135,33 +156,33 @@ func TestControlPointerKeyboardAndSelection(t *testing.T) {
 		t.Fatalf("pointer and Enter produced %d activations", clicks)
 	}
 	r := controlAccess(t, v, mygo.RoleCheckBox, "Include images").Bounds
-	v.ClickAt(r.X+r.W-3, r.Y+r.H/2)
-	if !checked || checkChanges != 1 {
+	v.ClickAt(mygo.Point{X: r.X + r.W - 3, Y: r.Y + r.H/2})
+	if !checked.Peek() || checkChanges != 1 {
 		t.Fatal("clicking checkbox text did not toggle it exactly once")
 	}
 	if !controlAccess(t, v, mygo.RoleCheckBox, "All media").Mixed {
 		t.Fatal("mixed state is missing")
 	}
 	clickControl(t, v, "All media")
-	if mixed != mygo.CheckOn {
-		t.Fatalf("mixed checkbox became %v", mixed)
+	if mixed.Peek() != mygo.CheckOn {
+		t.Fatalf("mixed checkbox became %v", mixed.Peek())
 	}
 	clickControl(t, v, "Page")
 	v.Key(0, mygo.KeyRight)
-	if radio != 1 || !controlAccess(t, v, mygo.RoleRadio, "Folder").Checked {
+	if radio.Peek() != 1 || !controlAccess(t, v, mygo.RoleRadio, "Folder").Checked {
 		t.Fatal("radio group did not follow Right")
 	}
 	clickControl(t, v, "Grid")
 	v.Key(0, mygo.KeyRight)
-	if view != 2 || !v.Focused("List") || !controlAccess(t, v, mygo.RoleRadio, "List").Segment {
+	if view.Peek() != 2 || !v.Focused("List") || !controlAccess(t, v, mygo.RoleRadio, "List").Segment {
 		t.Fatal("segment arrows did not skip the disabled segment")
 	}
 	clickControl(t, v, "Green")
-	if swatch != 1 || !controlAccess(t, v, mygo.RoleRadio, "Green").Checked {
+	if swatch.Peek() != 1 || !controlAccess(t, v, mygo.RoleRadio, "Green").Checked {
 		t.Fatal("swatch did not select")
 	}
 	clickControl(t, v, "Bold")
-	if !bold || !controlAccess(t, v, mygo.RoleToggleButton, "Bold").Checked {
+	if !bold.Peek() || !controlAccess(t, v, mygo.RoleToggleButton, "Bold").Checked {
 		t.Fatal("toggle did not expose pressed state")
 	}
 	v.Key(0, mygo.KeyRight)
@@ -175,21 +196,30 @@ func TestControlPointerKeyboardAndSelection(t *testing.T) {
 	if err := v.ChooseMenuItem("Heading"); err != nil || !choseType {
 		t.Fatalf("block menu selection %v, error %v", choseType, err)
 	}
+	if u := v.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
 }
 
 func TestControlFieldsSelectAndSlider(t *testing.T) {
-	var title, note string
-	var changes int
-	choice, opacity := "Private", 25.0
-	v := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).Padding(10).Width(270).Gap(8).Children(func() {
-			label := ui.Label(c, "Name")
-			ui.Field(c, &title, ui.FieldProps{Placeholder: "Add a title", Invalid: title == ""}).LabelledBy(label)
-			ui.Textarea(c, &note, ui.FieldProps{AriaLabel: "Summary"})
-			if ui.Select(c, &choice, []string{"Private", "Team", "Public"}, ui.FieldProps{Size: ui.FieldSM, AriaLabel: "Visibility"}).Changed() {
-				changes++
-			}
-			ui.Slider(c, &opacity, 0, 100, ui.SliderProps{AriaLabel: "Opacity", Step: 5}).Width(216)
+	title := mygo.NewSignal("")
+	note := mygo.NewSignal("")
+	changes := 0
+	choice := mygo.NewSignal("Private")
+	opacity := mygo.NewSignal(25.0)
+	v := mygo.NewTester(func() {
+		mygo.Column().Style(s.Padding(10), s.Width(270), s.Gap(8)).Children(func() {
+			label := ui.Label("Name")
+			ui.Field(title, ui.FieldProps{
+				Placeholder: "Add a title",
+				InvalidWhen: func() bool { return title.Get() == "" },
+			}).LabelledBy(label)
+			ui.Textarea(note, ui.FieldProps{AriaLabel: "Summary"})
+			ui.Select(choice, []string{"Private", "Team", "Public"}, ui.FieldProps{
+				Size:      ui.FieldSM,
+				AriaLabel: "Visibility",
+			}).OnChange(func() { changes++ })
+			ui.Slider(opacity, 0, 100, ui.SliderProps{AriaLabel: "Opacity", Step: 5}).Style(s.Width(216))
 		})
 	}, 340, 340)
 	if f := controlAccess(t, v, mygo.RoleTextField, "Name"); !f.Invalid || f.Placeholder != "Add a title" {
@@ -197,40 +227,43 @@ func TestControlFieldsSelectAndSlider(t *testing.T) {
 	}
 	v.Key(0, mygo.KeyTab)
 	v.Type("读书")
-	if title != "读书" || controlAccess(t, v, mygo.RoleTextField, "Name").Invalid {
-		t.Fatalf("typed title %q", title)
+	if title.Peek() != "读书" || controlAccess(t, v, mygo.RoleTextField, "Name").Invalid {
+		t.Fatalf("typed title %q", title.Peek())
 	}
 	clickControl(t, v, "Summary")
 	v.Type("one")
 	v.Key(0, mygo.KeyEnter)
 	v.Type("two")
-	if note != "one\ntwo" || !controlAccess(t, v, mygo.RoleTextField, "Summary").Multiline {
-		t.Fatalf("multiline input %q", note)
+	if note.Peek() != "one\ntwo" || !controlAccess(t, v, mygo.RoleTextField, "Summary").Multiline {
+		t.Fatalf("multiline input %q", note.Peek())
 	}
 	clickControl(t, v, "Visibility")
-	controlAccess(t, v, mygo.RoleOption, "Team")
+	controlAccess(t, v, mygo.RoleListItem, "Team")
 	v.Key(0, mygo.KeyEnd)
 	v.Key(0, mygo.KeyEnter)
-	if choice != "Public" || changes != 1 {
-		t.Fatalf("select chose %q and reported %d changes", choice, changes)
+	if choice.Peek() != "Public" || changes != 1 {
+		t.Fatalf("select chose %q and reported %d changes", choice.Peek(), changes)
 	}
 	clickControl(t, v, "Visibility")
 	clickControl(t, v, "Team")
-	if choice != "Team" || changes != 2 {
-		t.Fatalf("pointer chose %q, changes %d", choice, changes)
+	if choice.Peek() != "Team" || changes != 2 {
+		t.Fatalf("pointer chose %q, changes %d", choice.Peek(), changes)
 	}
 	r := controlAccess(t, v, mygo.RoleSlider, "Opacity").Bounds
 	y := r.Y + r.H/2
-	v.Press(r.X+8, y)
-	v.Move(r.X+158, y)
-	if opacity != 75 {
-		t.Fatalf("drag set opacity to %v", opacity)
+	v.Press(mygo.Point{X: r.X + 8, Y: y}, 0)
+	v.MoveTo(mygo.Point{X: r.X + 158, Y: y})
+	if opacity.Peek() != 75 {
+		t.Fatalf("drag set opacity to %v", opacity.Peek())
 	}
-	v.Release(r.X+158, y)
+	v.Release(mygo.Point{X: r.X + 158, Y: y})
 	v.Key(0, mygo.KeyEnd)
 	v.Key(0, mygo.KeyLeft)
-	if n := controlAccess(t, v, mygo.RoleSlider, "Opacity"); opacity != 95 || n.Now != 95 || n.Step != 5 {
-		t.Fatalf("keyboard opacity %v, accessible range %+v", opacity, n)
+	if n := controlAccess(t, v, mygo.RoleSlider, "Opacity"); opacity.Peek() != 95 || n.Now != 95 || n.Step != 5 {
+		t.Fatalf("keyboard opacity %v, accessible range %+v", opacity.Peek(), n)
+	}
+	if u := v.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
 	}
 }
 
@@ -240,18 +273,20 @@ func TestControlThemesHoverPressAndFocus(t *testing.T) {
 	custom.Geo.ControlHeight = 44
 	dark := preset.Dark().Clone()
 	dark.ID, dark.Mode = "raised-paper", token.Light
-	v := mygo.NewTester(func(c *mygo.Context) {
-		theme.Apply(c, preset.Light())
-		mygo.Column(c).Padding(12).Gap(12).Children(func() {
-			theme.Scoped(c, custom).Children(func() { ui.Button(c, "Save").Width(92) })
-			theme.Scoped(c, dark).Children(func() {
-				ui.Card(c, func() { ui.Button(c, "Raised", ui.ButtonProps{Variant: ui.ButtonGhost, Selected: true}).Width(92) }).Width(125)
-				ui.Button(c, "Page", ui.ButtonProps{Variant: ui.ButtonGhost, Selected: true}).Width(92)
+	v := mygo.NewTester(func() {
+		theme.Apply(preset.Light())
+		mygo.Column().Style(s.Padding(12), s.Gap(12)).Children(func() {
+			theme.Scoped(custom).Children(func() { ui.Button("Save").Style(s.Width(92)) })
+			theme.Scoped(dark).Children(func() {
+				ui.Card(func() {
+					ui.Button("Raised", ui.ButtonProps{Variant: ui.ButtonGhost, Selected: true}).Style(s.Width(92))
+				}).Style(s.Width(125))
+				ui.Button("Page", ui.ButtonProps{Variant: ui.ButtonGhost, Selected: true}).Style(s.Width(92))
 			})
 		})
 	}, 210, 210)
 	pixel := func(x, y float32) color.RGBA { return v.Image().RGBAAt(int(x), int(y)) }
-	wantColor := func(actual color.RGBA, want mygo.Color) {
+	wantColor := func(actual color.RGBA, want s.Color) {
 		t.Helper()
 		if math.Abs(float64(actual.R)-float64(want.R)) > 2 || math.Abs(float64(actual.G)-float64(want.G)) > 2 || math.Abs(float64(actual.B)-float64(want.B)) > 2 {
 			t.Fatalf("actual pixel %v, want %v", actual, want)
@@ -263,13 +298,13 @@ func TestControlThemesHoverPressAndFocus(t *testing.T) {
 	}
 	sample := func() color.RGBA { return pixel(r.X+12, r.Y+r.H/2) }
 	wantColor(sample(), theme.Color(custom.Colors.Primary))
-	v.Move(r.X+12, r.Y+r.H/2)
+	v.MoveTo(mygo.Point{X: r.X + 12, Y: r.Y + r.H/2})
 	wantColor(sample(), theme.Color(custom.Colors.PrimaryHover))
-	v.Press(r.X+12, r.Y+r.H/2)
+	v.Press(mygo.Point{X: r.X + 12, Y: r.Y + r.H/2}, 0)
 	if pressed := controlAccess(t, v, mygo.RoleButton, "Save").Bounds; pressed.Y != r.Y+1 {
 		t.Fatalf("pressed y %v, rest %v", pressed.Y, r.Y)
 	}
-	v.Release(r.X+12, r.Y+r.H/2)
+	v.Release(mygo.Point{X: r.X + 12, Y: r.Y + r.H/2})
 	for _, tc := range []struct {
 		name string
 		fill token.Color
@@ -294,17 +329,17 @@ func TestCustomControlStateColors(t *testing.T) {
 	c.GhostHover, c.ToggleOutline = token.MustHex("#88aa33"), token.MustHex("#664488")
 	c.DestructiveHover, c.SegmentSelected = token.MustHex("#993344"), token.MustHex("#3366aa")
 	skin.Geo.SegmentBorderWidth = 3
-	var on bool
-	var selected int
-	v := mygo.NewTester(func(ctx *mygo.Context) {
-		theme.Apply(ctx, skin)
-		mygo.Column(ctx).Padding(8).Gap(5).Children(func() {
-			ui.Button(ctx, "", ui.ButtonProps{Variant: ui.ButtonOutline, AriaLabel: "Outline"})
-			ui.Button(ctx, "", ui.ButtonProps{Variant: ui.ButtonDestructive, AriaLabel: "Delete"})
-			ui.Button(ctx, "", ui.ButtonProps{Variant: ui.ButtonGhost, AriaLabel: "Ghost"})
-			ui.Toggle(ctx, &on, "", ui.ToggleProps{Outline: true, AriaLabel: "Toggle"})
-			ui.BlockHandle(ctx, "type", "Handle")
-			ui.Segmented(ctx, &selected, []ui.Segment{{AriaLabel: "Selected"}})
+	on := mygo.NewSignal(false)
+	selected := mygo.NewSignal(0)
+	v := mygo.NewTester(func() {
+		theme.Apply(skin)
+		mygo.Column().Style(s.Padding(8), s.Gap(5)).Children(func() {
+			ui.Button("", ui.ButtonProps{Variant: ui.ButtonOutline, AriaLabel: "Outline"})
+			ui.Button("", ui.ButtonProps{Variant: ui.ButtonDestructive, AriaLabel: "Delete"})
+			ui.Button("", ui.ButtonProps{Variant: ui.ButtonGhost, AriaLabel: "Ghost"})
+			ui.Toggle(on, "", ui.ToggleProps{Outline: true, AriaLabel: "Toggle"})
+			ui.BlockHandle("type", "Handle")
+			ui.Segmented(selected, []ui.Segment{{AriaLabel: "Selected"}})
 		})
 	}, 180, 285)
 	for _, tc := range []struct {
@@ -318,13 +353,13 @@ func TestCustomControlStateColors(t *testing.T) {
 		{"Ghost", true, 5, c.GhostHover}, {"Toggle", false, 5, c.ToggleOutline},
 		{"Handle", false, 5, c.Outline}, {"Selected", false, 5, c.SegmentSelected}, {"Selected", false, 1, c.Input},
 	} {
-		n, ok := v.Access(tc.name)
+		n, ok := v.AccessNamed(tc.name)
 		if !ok {
 			t.Fatalf("missing native control %q", tc.name)
 		}
 		x, y := n.Bounds.X+tc.x, n.Bounds.Y+n.Bounds.H/2
 		if tc.hover {
-			v.Move(x, y)
+			v.MoveTo(mygo.Point{X: x, Y: y})
 		}
 		r, g, b, a := tc.want.ToSRGB()
 		if got := v.Image().RGBAAt(int(x), int(y)); got != (color.RGBA{r, g, b, a}) {
@@ -334,33 +369,27 @@ func TestCustomControlStateColors(t *testing.T) {
 }
 
 func TestControlNilBindingsAndCallbacks(t *testing.T) {
-	// A missing context produces absent MyGO elements, including for composed containers.
-	for _, el := range []mygo.Element{ui.Button(nil, "x"), ui.Field(nil, nil), ui.Switch(nil, nil, "x"), ui.Toolbar(nil, nil), ui.Card(nil, nil), ui.Slider(nil, nil, 0, 1)} {
-		if el.Valid() {
-			t.Fatal("control returned a live element without a frame")
-		}
-	}
-	v := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).Padding(8).Gap(4).Children(func() {
-			ui.Checkbox(c, nil, "check")
-			ui.CheckboxState(c, nil, "tristate")
-			ui.Switch(c, nil, "switch")
-			ui.Radio(c, nil, 1, "radio")
-			ui.Field(c, nil, ui.FieldProps{AriaLabel: "input"})
-			ui.Textarea(c, nil, ui.FieldProps{AriaLabel: "area"})
-			ui.Select(c, nil, []string{"value"}, ui.FieldProps{AriaLabel: "select"})
-			ui.Segmented(c, nil, []ui.Segment{{Label: "a"}}, ui.ControlProps{AriaLabel: "segments"})
-			ui.Swatch(c, nil, 1, mygo.RGB(1, 2, 3), "swatch")
-			ui.Slider(c, nil, 0, 10, ui.SliderProps{AriaLabel: "slider"})
-			ui.Toggle(c, nil, "toggle")
-			ui.RadioGroup(c, "empty", nil)
-			ui.Toolbar(c, nil)
-			ui.Card(c, nil)
-			ui.Button(c, "next")
+	v := mygo.NewTester(func() {
+		mygo.Column().Style(s.Padding(8), s.Gap(4)).Children(func() {
+			ui.Checkbox(nil, "check")
+			ui.CheckboxState(nil, "tristate")
+			ui.Switch(nil, "switch")
+			ui.Radio[int](nil, 1, "radio")
+			ui.Field(nil, ui.FieldProps{AriaLabel: "input"})
+			ui.Textarea(nil, ui.FieldProps{AriaLabel: "area"})
+			ui.Select(nil, []string{"value"}, ui.FieldProps{AriaLabel: "select"})
+			ui.Segmented(nil, []ui.Segment{{Label: "a"}}, ui.ControlProps{AriaLabel: "segments"})
+			ui.Swatch[int](nil, 1, s.RGB(1, 2, 3), "swatch")
+			ui.Slider(nil, 0, 10, ui.SliderProps{AriaLabel: "slider"})
+			ui.Toggle(nil, "toggle")
+			ui.RadioGroup("empty", nil)
+			ui.Toolbar(nil)
+			ui.Card(nil)
+			ui.Button("next")
 		})
 	}, 300, 540)
 	for _, n := range []string{"check", "tristate", "switch", "radio", "input", "area", "select", "segments", "swatch", "slider", "toggle"} {
-		if a, ok := v.Access(n); !ok || !a.Disabled {
+		if a, ok := v.AccessNamed(n); !ok || !a.Disabled {
 			t.Fatalf("nil %s was not exposed as disabled: %+v", n, a)
 		}
 	}
@@ -375,10 +404,10 @@ func TestButtonFollowsThemeStyle(t *testing.T) {
 	raised.Style = token.Classic
 	raised.Geo.ControlHeight = 40
 	raised.Material = token.Material{PressScale: .97}
-	v := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).Padding(12).Gap(12).Children(func() {
-			theme.Scoped(c, raised).Children(func() { ui.Button(c, "Classic").Width(92) })
-			theme.Scoped(c, preset.Light()).Children(func() { ui.Button(c, "Clean").Width(92) })
+	v := mygo.NewTester(func() {
+		mygo.Column().Style(s.Padding(12), s.Gap(12)).Children(func() {
+			theme.Scoped(raised).Children(func() { ui.Button("Classic").Style(s.Width(92)) })
+			theme.Scoped(preset.Light()).Children(func() { ui.Button("Clean").Style(s.Width(92)) })
 		})
 	}, 140, 140)
 	// Sample the face's left margin, between the edge and the label.
@@ -393,13 +422,13 @@ func TestButtonFollowsThemeStyle(t *testing.T) {
 	if top, bottom := shade(clean, 4), shade(clean, clean.H-4); top != bottom {
 		t.Fatalf("Clean primary is not flat: %v over %v", top, bottom)
 	}
-	at := func(r mygo.Rect) (float32, float32) { return r.X + r.W/2, r.Y + r.H/2 }
-	v.Press(at(classic))
+	at := func(r mygo.Rect) mygo.Point { return mygo.Point{X: r.X + r.W/2, Y: r.Y + r.H/2} }
+	v.Press(at(classic), 0)
 	if pressed := controlAccess(t, v, mygo.RoleButton, "Classic").Bounds; pressed.W >= classic.W || pressed.Y <= classic.Y {
 		t.Fatalf("Classic press did not shrink around the center: %+v from %+v", pressed, classic)
 	}
 	v.Release(at(classic))
-	v.Press(at(clean))
+	v.Press(at(clean), 0)
 	if pressed := controlAccess(t, v, mygo.RoleButton, "Clean").Bounds; pressed.W != clean.W || pressed.Y != clean.Y+1 {
 		t.Fatalf("Clean press did not nudge down: %+v from %+v", pressed, clean)
 	}

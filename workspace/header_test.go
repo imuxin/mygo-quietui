@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -16,7 +17,7 @@ import (
 	"github.com/imuxin/mygo-quietui/ui"
 )
 
-func headerNode(t *testing.T, tt *mygo.Tester, role mygo.Role, label string) mygo.AccessInfo {
+func headerNode(t *testing.T, tt *mygo.Tester, role mygo.AccessRole, label string) mygo.AccessInfo {
 	t.Helper()
 	n, ok := tt.AccessByRole(role, label)
 	if !ok {
@@ -31,18 +32,20 @@ func TestHeaderGeometryAndInk(t *testing.T) {
 	names := []string{"新建", "显示", "搜索", "更多"}
 	for _, look := range []*token.Theme{preset.Light(), preset.Dark()} {
 		t.Run(look.Name, func(t *testing.T) {
-			tt := mygo.NewTester(func(c *mygo.Context) {
-				theme.Apply(c, look)
-				mygo.Column(c).Fill().Background(theme.Color(look.Colors.Background)).Children(func() {
+			tt := mygo.NewTester(func() {
+				theme.Apply(look)
+				mygo.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Color(look.Colors.Background))).Children(func() {
 					items := []ui.MenuItem{{Label: "选择", OnSelect: func() {}}}
-					Header(c, "HHH", HeaderProps{
+					Header("HHH", HeaderProps{
 						Parent: "文档", OnParent: func() {}, ViewIcon: "view-list",
 						New: items, Display: items, More: items, OnSearch: func() {},
 					})
 					// The first row of the body paints just the four reference SVGs.
-					mygo.Row(c).Size(134, 32).AlignSelf(mygo.End).MarginEnd(8).Gap(2).Children(func() {
+					mygo.Row().Style(style.Width(134), style.Height(32), style.AlignSelf(style.End), style.MarginEnd(8), style.Gap(2)).Children(func() {
 						for _, glyph := range glyphs {
-							mygo.Box(c).Size(32, 32).Center().Children(func() { icon.Glyph(c, glyph, 16, theme.Color(look.Colors.Foreground)) })
+							mygo.Box().Style(style.Width(32), style.Height(32), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+								icon.Glyph(glyph, 16, theme.Color(look.Colors.Foreground))
+							})
 						}
 					})
 				})
@@ -122,25 +125,32 @@ func headerInk(img *image.RGBA, r mygo.Rect, scale int) image.Rectangle {
 func TestHeaderInsetsTruncationAndDrag(t *testing.T) {
 	parent := strings.Repeat("上级文件夹", 12)
 	title := strings.Repeat("Document 文档", 15)
-	var leftInset float32
-	var sidebar float32 = 180
+	leftInset := mygo.NewSignal[float32](0)
+	sidebar := mygo.NewSignal[float32](180)
 	var leading, drags, parentClicks, searchClicks int
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Row(c).Fill().Children(func() {
-			mygo.Box(c).Width(sidebar).Shrink(0)
-			mygo.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
-				p := HeaderProps{Parent: parent, LeftInset: leftInset, OnParent: func() { parentClicks++ }, OnSearch: func() { searchClicks++ }}
-				if sidebar == 0 {
-					p.Leading = func() {
-						if ui.IconButton(c, "sidebar", "展开侧栏").Clicked() {
-							leading++
+	tt := mygo.NewTester(func() {
+		mygo.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			mygo.Box().Style(style.Width(func() style.Length { return style.Px(sidebar.Get()) }), style.NoShrink(true))
+			mygo.Column().Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).Children(func() {
+				mygo.Dynamic(func() {
+					p := HeaderProps{
+						Parent:    parent,
+						LeftInset: leftInset.Get(),
+						OnParent:  func() { parentClicks++ },
+						OnSearch:  func() { searchClicks++ },
+					}
+					if sidebar.Get() == 0 {
+						p.Leading = func() {
+							ui.IconButton("sidebar", "展开侧栏").OnClick(func() {
+								leading++
+							})
 						}
 					}
-				}
-				if Header(c, title, p).WindowDoubleClicked() {
-					drags++
-				}
-				mygo.Box(c).Grow(1).Label("正文")
+					Header(title, p).OnWindowDoubleClick(func() {
+						drags++
+					})
+				})
+				mygo.Box().Style(style.Grow(1)).Label("正文")
 			})
 		})
 	}, 780, 200)
@@ -167,11 +177,12 @@ func TestHeaderInsetsTruncationAndDrag(t *testing.T) {
 	}
 	tt.SetTitleBar(mygo.TitleBar{Left: 86, Height: 28, Bottom: 20})
 	check(180, 600, 198, 8) // The lights are above the sidebar.
-	sidebar, leftInset = 0, 86
-	tt.SetSize(400, 200)
+	sidebar.Set(0)
+	leftInset.Set(86)
+	tt.Resize(400, 200)
 	check(0, 400, 86+28+12, 8)
 	b := headerNode(t, tt, mygo.RoleButton, "展开侧栏").Bounds
-	if b.X != leftInset || b.Y+b.H/2 != 24 {
+	if b.X != leftInset.Peek() || b.Y+b.H/2 != 24 {
 		t.Fatalf("disclosure under the window controls or off baseline: %+v", b)
 	}
 	for _, name := range []string{"展开侧栏", parent, "搜索"} {
@@ -188,13 +199,12 @@ func TestHeaderInsetsTruncationAndDrag(t *testing.T) {
 	}
 	page := headerNode(t, tt, mygo.RoleText, title).Bounds
 	x := page.X + page.W/2
-	tt.ClickAt(x, 24)
-	tt.ClickAt(x, 24)
+	tt.ClickCount(mygo.Point{X: x, Y: 24}, 2)
 	if drags != 1 {
 		t.Fatal("double-clicking the current title did not reach the native drag region")
 	}
-	leftInset = 0
-	tt.SetSize(620, 200)
+	leftInset.Set(0)
+	tt.Resize(620, 200)
 	tt.SetTitleBar(mygo.TitleBar{Right: 144, Height: 32, Bottom: 32})
 	check(0, 620, 18+28+12, 144)
 	tt.SetDirection(mygo.RightToLeft)
@@ -204,8 +214,8 @@ func TestHeaderInsetsTruncationAndDrag(t *testing.T) {
 func TestHeaderMenuAndButtonInput(t *testing.T) {
 	var selected []string
 	add := func(name string) func() { return func() { selected = append(selected, name) } }
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		Header(c, "工作笔记", HeaderProps{
+	tt := mygo.NewTester(func() {
+		Header("工作笔记", HeaderProps{
 			New: []ui.MenuItem{
 				{Kind: ui.MenuLabel, Label: "创建"}, {Label: "不可用", Disabled: true},
 				{Label: "文档", OnSelect: add("文档")}, {Kind: ui.MenuSeparator}, {Label: "导入", OnSelect: add("导入")},
@@ -281,10 +291,10 @@ func TestHeaderMenuAndButtonInput(t *testing.T) {
 		}
 	}
 	newButton := headerNode(t, tt, mygo.RoleMenuButton, "新建").Bounds
-	x, y := newButton.X+newButton.W/2, newButton.Y+newButton.H/2
-	tt.Press(x, y)
+	pt := mygo.Point{X: newButton.X + newButton.W/2, Y: newButton.Y + newButton.H/2}
+	tt.Press(pt, 0)
 	open("新建")
-	tt.Release(x, y)
+	tt.Release(pt)
 	click("文档")
 	for _, pick := range [][2]string{{"新建", "导入"}, {"显示", "列表"}, {"显示", "宫格"}} {
 		click(pick[0])
@@ -295,24 +305,24 @@ func TestHeaderMenuAndButtonInput(t *testing.T) {
 	click("更多")
 	open("更多")
 	move := headerNode(t, tt, mygo.RoleMenuItem, "移动到").Bounds
-	tt.Move(move.X+move.W/2, move.Y+move.H/2)
+	tt.MoveTo(mygo.Point{X: move.X + move.W/2, Y: move.Y + move.H/2})
 	sub := headerNode(t, tt, mygo.RoleMenu, "移动到").Bounds
 	rename := headerNode(t, tt, mygo.RoleMenuItem, "重命名").Bounds
 	// This right-aligned menu opens its submenu to the left of the parent.
 	if sub.X+sub.W > move.X {
 		t.Fatalf("submenu covers its trigger: submenu %+v, trigger %+v", sub, move)
 	}
-	tt.Move(move.X+8, rename.Y+4)
-	tt.Advance(299 * time.Millisecond)
+	tt.MoveTo(mygo.Point{X: move.X + 8, Y: rename.Y + 4})
+	tt.Advance(267 * time.Millisecond) // MoveTo + Advance Frame advance 16ms each -> 299ms elapsed
 	headerNode(t, tt, mygo.RoleMenu, "移动到")
-	tt.Advance(2 * time.Millisecond)
+	tt.Advance(0) // +16ms -> past 300ms grace period
 	if _, ok := tt.AccessByRole(mygo.RoleMenu, "移动到"); ok {
 		t.Fatal("pointer resting on the sibling past the grace period kept the submenu open")
 	}
 	click("重命名")
 	for _, dest := range []string{"桌面", "归档"} {
 		click("更多")
-		tt.Move(move.X+move.W/2, move.Y+move.H/2)
+		tt.MoveTo(mygo.Point{X: move.X + move.W/2, Y: move.Y + move.H/2})
 		click(dest)
 	}
 	want := []string{
@@ -325,21 +335,18 @@ func TestHeaderMenuAndButtonInput(t *testing.T) {
 }
 
 func TestHeaderDisabledInputs(t *testing.T) {
-	if Header(nil, "").Valid() {
-		t.Fatal("absent context produced a header")
-	}
-	tt := mygo.NewTester(func(c *mygo.Context) {
-		mygo.Column(c).Fill().Children(func() {
-			Header(c, "文档", HeaderProps{Parent: "目录"})
-			ui.Button(c, "正文按钮")
+	tt := mygo.NewTester(func() {
+		mygo.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Header("文档", HeaderProps{Parent: "目录"})
+			ui.Button("正文按钮")
 		})
 	}, 320, 160)
 	for _, name := range []string{"目录", "新建", "显示", "搜索", "更多"} {
-		n, ok := tt.Access(name)
+		n, ok := tt.AccessNamed(name)
 		if !ok || !n.Disabled {
 			t.Fatalf("%q is actionable without a callback or menu: %+v", name, n)
 		}
-		tt.ClickAt(n.Bounds.X+n.Bounds.W/2, 24)
+		tt.ClickAt(mygo.Point{X: n.Bounds.X + n.Bounds.W/2, Y: 24})
 	}
 	tt.Key(0, mygo.KeyTab)
 	if _, ok := tt.AccessByRole(mygo.RoleMenu, ""); ok || !tt.Focused("正文按钮") {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	mygo "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/token/preset"
@@ -29,7 +29,7 @@ func TestPythonSyntax(t *testing.T) {
 
 			type run struct {
 				text  string
-				color mygo.Color
+				color style.Color
 			}
 			rows := []struct {
 				source string
@@ -55,26 +55,26 @@ func TestPythonSyntax(t *testing.T) {
 			for i, row := range rows {
 				lines[i] = row.source
 			}
-			for i, spans := range highlightCode(look, "Py", lines, ink) {
+			for i, spans := range highlightCodeSpans(look, "Py", lines, ink) {
 				var source strings.Builder
 				var paint []run
 				previous := ink
 				for _, span := range spans {
-					if span.Text == "" {
+					if span.text == "" {
 						continue
 					}
-					source.WriteString(span.Text)
-					if span.Italic != (span.Color == comment) {
-						t.Errorf("line %d: %q italic = %v", i+1, span.Text, span.Italic)
+					source.WriteString(span.text)
+					if span.italic != (span.color == comment) {
+						t.Errorf("line %d: %q italic = %v", i+1, span.text, span.italic)
 					}
-					if span.Color != ink {
-						if span.Color == previous {
-							paint[len(paint)-1].text += span.Text
+					if span.color != ink {
+						if span.color == previous {
+							paint[len(paint)-1].text += span.text
 						} else {
-							paint = append(paint, run{span.Text, span.Color})
+							paint = append(paint, run{span.text, span.color})
 						}
 					}
-					previous = span.Color
+					previous = span.color
 				}
 				if source.String() != lines[i] || !slices.Equal(paint, rows[i].paint) {
 					t.Errorf("line %d: %q painted %v, want %q with %v", i+1, source.String(), paint, lines[i], rows[i].paint)

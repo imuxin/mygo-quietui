@@ -3,6 +3,7 @@ package document
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
@@ -20,13 +21,18 @@ const (
 
 func cubicOut(t float32) float32 { return 1 - (1-t)*(1-t)*(1-t) }
 
-func paragraphOpacity(row mygo.Element, enabled bool) {
-	to := float32(1)
-	if enabled && !row.FocusWithin() {
-		to = .3
+func paragraphOpacity(row mygo.Element, enabled func() bool) {
+	if enabled == nil {
+		return
 	}
 	// editor/render.rs FOCUS_DIM and FOCUS_FADE, driven by native focus.
-	row.Opacity(row.AnimateTo("paragraph focus", to, mygo.Animation{Duration: 150 * time.Millisecond, Ease: cubicOut}))
+	alpha := mygo.AnimateTo(func() float32 {
+		if enabled() && !row.FocusWithin() {
+			return .3
+		}
+		return 1
+	}, mygo.Animation{Duration: 150 * time.Millisecond, Ease: cubicOut})
+	row.Style(mygo.LiveOpacity(alpha))
 }
 
 func (v blockView) gripGlyph() (icon.Name, int) {
@@ -72,97 +78,182 @@ func (v blockView) gripGlyph() (icon.Name, int) {
 
 const gripHint = "拖动调整顺序，Shift 点击手柄连续选择，或用 ⌥↑ / ⌥↓ 移动"
 
-func (v blockView) gutter(row mygo.Element, gutter float32, foldable bool, motion *blockMotion, move func(int)) mygo.Element {
-	c := v.c
-	label := v.b.Text.String()
-	if pic, ok := v.b.Content.(*Picture); ok && label == "" {
-		label = pic.Alt
-		if label == "" {
-			label = pic.Source
+func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutter float32, foldable func() bool, motion *blockMotion, move func(int)) mygo.Element {
+	b := v.b
+	bRev := b.revision()
+	blockLabel := func() string {
+		bRev.Get()
+		label := b.Text.String()
+		if pic, ok := b.Content.(*Picture); ok && label == "" {
+			label = pic.Alt
+			if label == "" {
+				label = pic.Source
+			}
 		}
-	}
-	if label == "" {
-		label = "内容块"
+		if label == "" {
+			label = "内容块"
+		}
+		return label
 	}
 	firstLine := float32(22)
-	if h, ok := blockHeading(v.b.Content); ok {
+	if h, ok := blockHeading(b.Content); ok {
 		firstLine = headingStyle(h.Level).height
-	} else if isCode(v.b.Content) {
+	} else if isCode(b.Content) {
 		firstLine = 32
 	}
-	left, top := float32(-48), (firstLine-26)/2
-	if foldable {
-		left -= 14
+	_, isTable := b.Content.(*Table)
+	gripPos := func() (left, top float32) {
+		if isTable {
+			// editor/overlays.rs measures 44.5pt left and 29.5pt above the cells.
+			// Our scroll reach and header bar occupy the first 26pt on each axis.
+			return 26 - 44.5, 26 - 29.5
+		}
+		l := float32(-48)
+		if foldable() {
+			l -= 14
+		}
+		return l, (firstLine - 26) / 2
 	}
-	if _, table := v.b.Content.(*Table); table {
-		// editor/overlays.rs measures 44.5pt left and 29.5pt above the cells.
-		// Our scroll reach and header bar occupy the first 26pt on each axis.
-		left, top = 26-44.5, 26-29.5
+
+	menu := mygo.NewSignal(false)
+	// Suppress the popover when a grip press turned into a drag or Shift range select.
+	mygo.Watch(menu.Get, func(open, _ bool) {
+		if open && motion.swallow == b {
+			menu.Set(false)
+		}
+	})
+
+	showControls := func() bool {
+		return rowHovered.Get() || row.FocusWithin() || menu.Get()
 	}
-	menu := mygo.Local(row, "block actions", func() bool { return false })
+
 	glyph, family := v.gripGlyph()
-	grip := ui.BlockHandle(c, glyph, "移动「"+label+"」", ui.BlockHandleProps{Open: *menu, GlyphColor: theme.Color(v.t.Colors.Chips[family].Ink)}).
-		Absolute().Left(gutter + left).Top(top).ZIndex(2)
-	b := v.b
-	if kindForDrag(b) != dragGrid {
-		grip.Drag(b).ObserveInput(func(e mygo.InputEvent) { motion.observeGrip(b, e) })
-		grip.Shortcut(mygo.Shift, mygo.KeyUp)
-		grip.Shortcut(mygo.Shift, mygo.KeyDown)
-	}
-	show := row.Hovered() || row.FocusWithin() || *menu
-	if !show || motion.held() {
-		grip.Opacity(0)
-	}
-	if grip.Dragging() || motion.held() && motion.drag.handle == b {
-		grip.Cursor(mygo.CursorGrabbing).Opacity(0).ClipInset(0, 42, 0, 0, 0)
-	} else {
-		ui.Tooltip(c, grip, gripHint, ui.TooltipProps{Side: ui.TooltipAbove})
-	}
-	if grip.Shortcut(mygo.Alt, mygo.KeyUp) {
-		move(-1)
-	}
-	if grip.Shortcut(mygo.Alt, mygo.KeyDown) {
-		move(1)
-	}
-	if motion.swallow == b {
-		*menu = false
-		grip.HasPopup(mygo.PopupDialog).Expanded(false)
-	} else {
-		ui.Popover(c, menu, grip, func() {
-			for i, name := range []string{"上移一块", "下移一块"} {
-				if tool(c, name).Clicked() {
-					move(2*i - 1)
-					*menu = false
-				}
+	var grip mygo.Element
+	grip = ui.BlockHandle(glyph, "", ui.BlockHandleProps{
+		OpenWhen:       menu.Get,
+		GlyphColorWhen: func() s.Color { return theme.Color(v.theme().Colors.Chips[family].Ink) },
+	}).Label(func() string {
+		return "移动「" + blockLabel() + "」"
+	}).AccessSelected(func() bool {
+		return motion.isSelected(b)
+	}).Style(
+		s.Position(s.Absolute),
+		s.Left(func() float32 {
+			left, _ := gripPos()
+			return gutter + left
+		}),
+		s.Top(func() float32 {
+			_, top := gripPos()
+			return top
+		}),
+		s.ZIndex(2),
+		s.Cursor(func() s.CursorShape {
+			if motion.isHeldHandle(b) {
+				return s.CursorGrabbing
 			}
-		}, ui.PopoverProps{Width: 136, AriaLabel: "移动内容块"})
+			return s.CursorGrab
+		}),
+		s.ClipInset(func() s.Inset {
+			if motion.isHeldHandle(b) {
+				return s.Inset{Right: 42}
+			}
+			return s.Inset{}
+		}),
+		mygo.LiveOpacity(func() float32 {
+			if !showControls() || motion.isHeld() || motion.isHeldHandle(b) {
+				return 0
+			}
+			return 1
+		}),
+		mygo.LivePose(motion.gripPose(b)),
+	)
+
+	if kindForDrag(b) != dragGrid {
+		grip.OnPointer(func(e mygo.PointerEvent) {
+			motion.onGripPointer(b, grip, e)
+		})
+		grip.ObserveInput(func(e mygo.InputEvent) {
+			motion.observeGrip(b, e)
+		})
+		grip.OnShortcut(mygo.Shift, mygo.KeyUp, func() {
+			motion.extendSelection(b, -1)
+		})
+		grip.OnShortcut(mygo.Shift, mygo.KeyDown, func() {
+			motion.extendSelection(b, 1)
+		})
 	}
-	if foldable {
-		action := "折叠"
-		if v.b.Folded {
-			action = "展开"
+	grip.OnShortcut(mygo.Alt, mygo.KeyUp, func() {
+		move(-1)
+	})
+	grip.OnShortcut(mygo.Alt, mygo.KeyDown, func() {
+		move(1)
+	})
+
+	ui.Tooltip(grip, gripHint, ui.TooltipProps{Side: ui.TooltipAbove})
+
+	ui.Popover(menu, grip, func() {
+		for i, name := range []string{"上移一块", "下移一块"} {
+			delta := 2*i - 1
+			tool(name).OnClick(func() {
+				move(delta)
+				menu.Set(false)
+			})
 		}
-		fold := mygo.ButtonBase(c).Absolute().Left(gutter-20).Top((firstLine-16)/2).Size(18, 16).PaddingStart(2).
-			Cursor(mygo.CursorPointer).Label(action + "「" + label + "」").Expanded(!v.b.Folded)
-		if fold.Clicked() {
-			v.b.Folded = !v.b.Folded
+	}, ui.PopoverProps{Width: 136, AriaLabel: "移动内容块"})
+
+	mygo.Show(foldable, func() {
+		foldHovered := mygo.NewSignal(false)
+		isFolded := func() bool {
+			bRev.Get()
+			return b.Folded
 		}
-		turn := float32(0)
-		if v.b.Folded {
-			turn = -90
+		actionLabel := func() string {
+			if isFolded() {
+				return "展开"
+			}
+			return "折叠"
 		}
 		// editor/render.rs fold_button rotates the 16pt triangle 90° in .2s.
-		angle := fold.AnimateTo("fold turn", turn, mygo.Animation{Duration: 200 * time.Millisecond, Ease: cubicOut})
-		ink := theme.Color(v.t.Colors.MutedForeground)
-		if fold.Hovered() || fold.FocusVisible() {
-			ink = v.ink
-		}
-		fold.Children(func() { icon.Glyph(c, "triangle-down", 16, ink).Rotate(angle).AccessHidden(true) })
-		if (!show && !v.b.Folded) || motion.held() {
-			fold.Opacity(0)
-		}
-		ui.Tooltip(c, fold, action, ui.TooltipProps{Side: ui.TooltipAbove})
-	}
+		angle := mygo.AnimateTo(func() float32 {
+			if isFolded() {
+				return -90
+			}
+			return 0
+		}, mygo.Animation{Duration: 200 * time.Millisecond, Ease: cubicOut})
+
+		fold := mygo.ButtonBase().Style(
+			s.Position(s.Absolute), s.Left(gutter-20), s.Top((firstLine-16)/2),
+			s.Width(18), s.Height(16), s.PaddingStart(2), s.Cursor(s.CursorPointer),
+			mygo.LiveOpacity(func() float32 {
+				if (!showControls() && !isFolded()) || motion.isHeld() {
+					return 0
+				}
+				return 1
+			}),
+		).Label(func() string {
+			return actionLabel() + "「" + blockLabel() + "」"
+		}).Expanded(func() bool {
+			return !isFolded()
+		}).OnHover(foldHovered.Set).OnClick(func() {
+			b.Folded = !b.Folded
+			b.bump()
+			v.bumpTree()
+		})
+
+		fold.Children(func() {
+			mygo.Dynamic(func() {
+				ink := theme.Color(v.theme().Colors.MutedForeground)
+				if foldHovered.Get() || fold.FocusVisible() {
+					ink = v.inkColor()
+				}
+				icon.Glyph("triangle-down", 16, ink).Style(
+					mygo.LivePose(mygo.AnimatedPose{Rotate: angle}),
+				).AccessHidden(true)
+			})
+		})
+		ui.TooltipFunc(fold, actionLabel, ui.TooltipProps{Side: ui.TooltipAbove})
+	})
+
 	return grip
 }
 
@@ -170,30 +261,5 @@ func (v blockView) gutter(row mygo.Element, gutter float32, foldable bool, motio
 type motionRow struct {
 	block                     *Block
 	row, sheet, content, grip mygo.Element
-	gap, above, below         float32
-}
-
-func (row motionRow) cardHandle(r renderer, list mygo.Element, d *blockDrag) {
-	glyph, family := (blockView{renderer: r, b: row.block}).gripGlyph()
-	list.Children(func() {
-		ui.BlockHandle(r.c.Key("carried handle"), glyph, "", ui.BlockHandleProps{GlyphColor: theme.Color(r.t.Colors.Chips[family].Ink)}).
-			Absolute().Left(d.card.X + d.grab.X - d.local.X).Top(d.card.Y + d.grab.Y - d.local.Y).
-			ZIndex(3).TabStop(false).IgnoreInput(true).AccessHidden(true)
-	})
-}
-
-func (row motionRow) paper(r renderer, width, height float32) {
-	row.sheet.Children(func() {
-		paper := mygo.Box(r.c).Key("lifted paper").Absolute().Top(0).Left(-chipPad).Width(width).Height(height).ZIndex(-1).
-			IgnoreInput(true).AccessHidden(true)
-		theme.Surface(paper, theme.Color(r.t.Colors.Paper), 9)
-		theme.ApplyShadow(paper, r.t.Shadows.Toast)
-	})
-}
-
-func (row motionRow) wash(r renderer, key string, color mygo.Color) {
-	row.sheet.Children(func() {
-		mygo.Box(r.c).Key(key).Absolute().Top(0).Bottom(0).Left(0).Right(0).Radius(3).
-			Background(color).IgnoreInput(true).AccessHidden(true)
-	})
+	meta                      func() blockFlowMeta
 }

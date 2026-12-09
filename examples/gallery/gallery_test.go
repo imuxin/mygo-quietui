@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"log"
 	"slices"
 	"strings"
 	"testing"
@@ -15,11 +17,28 @@ type galleryWindow struct {
 	app *gallery
 }
 
-func openGalleryWindow(width, height int) galleryWindow {
+func assertGalleryReactiveHygiene(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) != 0 {
+		t.Errorf("writes in owned scope: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) != 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) != 0 {
+		t.Errorf("store writes outside Update: %v", sw)
+	}
+}
+
+func openGalleryWindow(width, height float32) galleryWindow {
 	g := newGallery()
 	tt := mygo.NewTesterWith(g.view, width, height, mygo.TesterOptions{
-		Now:         time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC),
-		Preferences: mygo.Preferences{ReduceMotion: true},
+		Now:          time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC),
+		ReduceMotion: true,
+		Preferences:  mygo.Preferences{ReduceMotion: true},
 	})
 	// Input and accessibility bounds use window DIPs. A smaller backing
 	// bitmap keeps the software renderer inexpensive under the race detector.
@@ -37,7 +56,7 @@ func (w galleryWindow) click(t *testing.T, names ...string) {
 	}
 }
 
-func (w galleryWindow) visible(t *testing.T, role mygo.Role, name string) mygo.AccessInfo {
+func (w galleryWindow) visible(t *testing.T, role mygo.AccessRole, name string) mygo.AccessInfo {
 	t.Helper()
 	n, ok := w.AccessByRole(role, name)
 	if !ok || n.Offscreen || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
@@ -46,7 +65,7 @@ func (w galleryWindow) visible(t *testing.T, role mygo.Role, name string) mygo.A
 	return n
 }
 
-func (w galleryWindow) absent(t *testing.T, role mygo.Role, name string) {
+func (w galleryWindow) absent(t *testing.T, role mygo.AccessRole, name string) {
 	t.Helper()
 	if _, ok := w.AccessByRole(role, name); ok {
 		t.Fatalf("page %q still contains %q (role %v)", w.app.current(), name, role)
@@ -83,6 +102,7 @@ func TestGalleryStaticRoutes(t *testing.T) {
 			w.visible(t, mygo.RoleButton, group.pages[0].Title)
 			for _, page := range group.pages {
 				t.Run(page.ID, func(t *testing.T) {
+					beforeU := len(w.Untracked())
 					w.click(t, page.Title)
 					if got := w.currentTitle(t); got != page.Title {
 						t.Fatalf("current breadcrumb = %q, want %q", got, page.Title)
@@ -92,11 +112,15 @@ func TestGalleryStaticRoutes(t *testing.T) {
 					} else {
 						w.visible(t, mygo.RoleHeading, page.Title)
 					}
+					if u := w.Untracked()[beforeU:]; len(u) != 0 {
+						t.Errorf("page %q untracked signal reads (%d): %v", page.ID, len(u), u[:min(4, len(u))])
+					}
 				})
 			}
 			w.click(t, "折叠 "+group.name)
 		})
 	}
+	assertGalleryReactiveHygiene(t, w.Tester)
 }
 
 func TestGallerySearchAndSidebarSelection(t *testing.T) {
@@ -130,6 +154,7 @@ func TestGallerySearchAndSidebarSelection(t *testing.T) {
 	}
 	w.click(t, "更多", "后退")
 	w.visible(t, mygo.RoleHeading, "输入框与选择框")
+	assertGalleryReactiveHygiene(t, w.Tester)
 }
 
 func TestGalleryFolderPlaybackFinishes(t *testing.T) {
@@ -146,6 +171,7 @@ func TestGalleryFolderPlaybackFinishes(t *testing.T) {
 	}
 	w.click(t, "上一帧")
 	w.visible(t, mygo.RoleText, "119 / 120 帧")
+	assertGalleryReactiveHygiene(t, w.Tester)
 }
 
 func TestGalleryHeaderAndAppearance(t *testing.T) {
@@ -154,7 +180,7 @@ func TestGalleryHeaderAndAppearance(t *testing.T) {
 	bar := w.visible(t, mygo.RoleGroup, "工作区顶栏").Bounds
 	var actions []string
 	for _, n := range w.AccessAll() {
-		if (n.Role == mygo.RoleButton || n.Role == mygo.RoleMenuButton) && !n.Offscreen && bar.Contains(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2) {
+		if (n.Role == mygo.RoleButton || n.Role == mygo.RoleMenuButton) && !n.Offscreen && bar.Contains(mygo.Point{X: n.Bounds.X + n.Bounds.W/2, Y: n.Bounds.Y + n.Bounds.H/2}) {
 			actions = append(actions, n.Name)
 		}
 	}
@@ -217,7 +243,7 @@ func TestGalleryHeaderAndAppearance(t *testing.T) {
 		}
 	}
 	checkPair(false)
-	w.SetSize(580, 620)
+	w.Resize(580, 620)
 	checkPair(true)
 	w.absent(t, mygo.RoleTree, "组件库目录")
 	w.click(t, "展开侧栏")
@@ -225,4 +251,81 @@ func TestGalleryHeaderAndAppearance(t *testing.T) {
 	w.click(t, "折叠 置顶", "折叠 我的文档", "文档")
 	w.absent(t, mygo.RoleDialog, "浏览组件库")
 	w.visible(t, mygo.RoleHeading, "文档")
+	assertGalleryReactiveHygiene(t, w.Tester)
+}
+
+func TestGalleryLiveMotionRetinaAtlasAndReactiveHygiene(t *testing.T) {
+	var logs bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(origOut)
+
+	g := newGallery()
+	tt := mygo.NewTesterWith(g.view, 1440, 900, mygo.TesterOptions{
+		Now: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC),
+	})
+	tt.SetScale(2)
+	tt.SetTitleBar(mygo.TitleBar{Left: 86, Height: workspace.HeaderHeight})
+
+	// Hover all glass folders and drag across board thumbnails at 2x Retina:
+	// paper sheets (GPU OpFill) and board thumbnail paths (0.25 LOD) must fit
+	// in the mask atlas without spilling paths to the CPU.
+	for _, name := range []string{"写作手记", "田野资料", "设计工作室"} {
+		card, ok := tt.AccessByRole(mygo.RoleButton, name)
+		if !ok {
+			t.Fatalf("missing folder card %q", name)
+		}
+		p0 := mygo.Point{X: card.Bounds.X + card.Bounds.W/2, Y: card.Bounds.Y + card.Bounds.H/2}
+		tt.MoveTo(p0)
+		for range 20 {
+			tt.Advance(16 * time.Millisecond)
+		}
+	}
+	card, ok := tt.AccessByRole(mygo.RoleButton, "写作手记")
+	if !ok {
+		t.Fatal("missing folder card 写作手记")
+	}
+	p0 := mygo.Point{X: card.Bounds.X + card.Bounds.W/2, Y: card.Bounds.Y + card.Bounds.H/2}
+	tt.MoveTo(p0)
+	tt.Press(p0, 0)
+	for i := range 36 {
+		tt.MoveTo(mygo.Point{X: p0.X + float32(i*15), Y: p0.Y + float32((i%5)*8)})
+		tt.Advance(16 * time.Millisecond)
+	}
+	tt.Release(mygo.Point{X: p0.X + 540, Y: p0.Y})
+	for range 20 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if strings.Contains(logs.String(), "drawing paths on the CPU") {
+		t.Fatalf("mask atlas spilled paths to CPU:\n%s", logs.String())
+	}
+
+	// Click into a document paragraph to edit (exercises richtext.EditorBase / typewriter.go).
+	if err := visitStory(tt, g, "doc-writing"); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := tt.Find("这一页收集了日常写作常用的排版样式"); ok {
+		pt := mygo.Point{X: r.X + 20, Y: r.Y + r.H/2}
+		tt.ClickAt(pt)
+		tt.Frame()
+		tt.Type("测试")
+		tt.Frame()
+		tt.Key(0, mygo.KeyEscape)
+		tt.Frame()
+	}
+
+	// Enter focus mode with live motion (exercises FocusHeader mount & hover fade).
+	if err := visitStory(tt, g, "motion-focus-header"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("专注模式"); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	tt.Key(0, mygo.KeyEscape)
+	tt.Frame()
+
+	assertGalleryReactiveHygiene(t, tt)
 }

@@ -5,6 +5,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	mygostyle "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
@@ -13,24 +14,26 @@ import (
 type textStyle struct {
 	size, height float32
 	weight       int
-	align        mygo.Align
-	strike       bool
-	prefix       string
+	align        mygostyle.Alignment
+	strike       func() bool
+	prefix       func() string
 }
 
 type inlineState struct {
-	editing, focus bool
-	run            int
-	reminder       *Reminder
-	file           *File
+	editing  *mygo.Signal[bool]
+	focus    bool
+	run      *mygo.Signal[int]
+	reminder *mygo.Signal[*Reminder]
+	file     *mygo.Signal[*File]
+	rev      *mygo.Signal[uint64]
 }
 
 type inlineView struct {
 	renderer
-	state   *inlineState
-	at      int
-	objects map[int]mathBox
-	size    float32
+	state  *inlineState
+	at     int
+	size   float32
+	height float32
 }
 
 // String returns readable text including the original TeX and the names of inline objects.
@@ -47,43 +50,56 @@ func (rich RichText) String() string {
 }
 
 // View draws a standalone native paragraph. Text runs can be edited independently.
-func (rich RichText) View(c *mygo.Context) mygo.Element {
-	return newRenderer(c).rich(rich, textStyle{size: 15, height: 22})
+func (rich RichText) View() mygo.Element {
+	if mygo.Current() == nil {
+		return mygo.Element{}
+	}
+	return newRenderer().rich(rich, textStyle{size: 15, height: 22})
 }
 
-func (r renderer) rich(runs RichText, style textStyle) mygo.Element {
-	root := mygo.Column(r.c).MinWidth(0).FillWidth()
-	state := mygo.Local(root, "inline", func() inlineState { return inlineState{} })
-	reader := r.readingViewport()
+func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
+	root := mygo.Column().Style(mygostyle.MinWidth(0), mygostyle.Width(mygostyle.Fill))
+	initialEdit := !r.cell && r.editFocus.peek()
+	state := &inlineState{
+		editing:  mygo.NewSignal(initialEdit),
+		focus:    initialEdit,
+		run:      mygo.NewSignal(0),
+		reminder: mygo.NewSignal[*Reminder](nil),
+		file:     mygo.NewSignal[*File](nil),
+		rev:      mygo.NewSignal[uint64](0),
+	}
+	reader := r.viewport
+	isEditCell := func() bool { return r.editCell != nil && r.editCell() }
+	isEditing := func() bool { return isEditCell() || state.editing.Get() }
+	plain := len(runs) == 1 && runs[0].Object == nil && runs[0].Marks.Link == ""
+
 	root.Children(func() {
-		v := inlineView{renderer: r, state: state, size: style.size}
-		if !r.editCell && r.editFocus != nil && *r.editFocus {
-			state.editing, state.focus, state.run = true, true, 0
+		v := inlineView{renderer: r, state: state, size: st.size, height: st.height}
+		paraAttrs := []mygostyle.Attr{
+			mygostyle.Width(mygostyle.Fill),
+			mygostyle.MinWidth(0),
+			mygostyle.TextAlign(st.align),
+			mygostyle.FontSize(st.size),
+			mygostyle.FixedLineHeight(st.height),
+			mygostyle.TextColor(r.inkColor),
+			mygostyle.MinHeight(st.height),
 		}
-		para := mygo.RichText(r.c).FillWidth().MinWidth(0).TextAlign(style.align).FontSize(style.size).
-			FixedLineHeight(style.height).TextColor(r.ink).MinHeight(style.height)
-		if style.weight != 0 {
-			para.FontWeight(style.weight)
+		if st.weight != 0 {
+			paraAttrs = append(paraAttrs, mygostyle.FontWeight(st.weight))
 		}
-		if style.strike {
-			para.Strikethrough()
+		if st.strike != nil {
+			paraAttrs = append(paraAttrs, mygostyle.Strikethrough(st.strike))
 		}
-		if !r.cell {
-			para.Selectable()
-			if len(runs) == 1 && runs[0].Object == nil && runs[0].Marks.Link == "" && (reader != nil || runs[0].Text == "") {
-				para.Focusable()
-				if runs[0].Text == "" {
-					para.Label("空段落")
-				}
-				if para.DoubleClicked() || para.Focused() && para.Shortcut(0, mygo.KeyEnter) {
-					state.editing, state.focus, state.run = true, true, 0
-				}
-			}
+
+		type editableRun struct {
+			idx int
+			el  mygo.Element
 		}
-		para.Children(func() {
-			if style.prefix != "" {
-				mygo.Text(r.c, style.prefix)
-				v.at += utf8.RuneCountInString(style.prefix)
+		var editableRuns []editableRun
+		var para mygo.Element
+		para = mygo.RichText(func() {
+			if st.prefix != nil {
+				mygo.Text(st.prefix)
 			}
 			for i := 0; i < len(runs); i++ {
 				run := &runs[i]
@@ -92,142 +108,336 @@ func (r renderer) rich(runs RichText, style textStyle) mygo.Element {
 					continue
 				}
 				if url := run.Marks.Link; url != "" {
+					start := i
 					end := i + 1
 					for end < len(runs) && runs[end].Object == nil && runs[end].Marks.Link == url {
 						end++
 					}
-					v.link(runs[i:end], !r.editCell && !state.editing)
+					group := runs[start:end]
+					groupIdx := start
+					mygo.Show(func() bool {
+						state.rev.Get()
+						return len(group) > 0 && group[0].Marks.Link != ""
+					}, func() {
+						v.link(group, groupIdx, func() bool { return !isEditing() })
+					}, func() {
+						for j := range group {
+							idx := start + j
+							mygo.Text(func() string {
+								state.rev.Get()
+								return runs[idx].Text
+							}).Style(markedRunAttr(r, &runs[idx], st.size, state.rev))
+						}
+					})
+					v.at += utf8.RuneCountInString(group.String())
 					i = end - 1
 					continue
 				}
-				part := mygo.RichText(r.c, markedSpan(r, *run, style.size))
+				idx := i
+				part := mygo.Text(func() string {
+					state.rev.Get()
+					return runs[idx].Text
+				}).Style(markedRunAttr(r, &runs[idx], st.size, state.rev))
 				v.at += utf8.RuneCountInString(run.Text)
-				if !r.cell && part.DoubleClicked() {
-					state.editing, state.focus, state.run = true, true, i
+				if !r.cell {
+					editableRuns = append(editableRuns, editableRun{idx: idx, el: part})
 				}
 			}
-		})
-		if len(v.objects) > 0 {
-			para.DrawObjects(func(p *mygo.Painter, at int, box mygo.Rect) {
-				if eq, ok := v.objects[at]; ok {
-					eq.paint(p, box, r.ink)
+		}).Style(paraAttrs...).Hidden(func() bool { return isEditing() && plain })
+
+		if !r.cell {
+			para.Selectable()
+			var lastClickAt time.Time
+			var lastClickPt mygo.Point
+			para.OnPointer(func(e mygo.PointerEvent) {
+				if e.Kind != mygo.PointerPress || e.Button != 0 {
+					return
 				}
-			})
-		}
-		plain := len(runs) == 1 && runs[0].Object == nil && runs[0].Marks.Link == ""
-		if (r.editCell || state.editing) && plain {
-			para.Hidden(true)
-		}
-		if r.editCell || state.editing {
-			for i := range runs {
-				if runs[i].Object != nil || (!r.editCell && i != state.run) {
-					continue
+				now := mygo.Current().Now()
+				double := e.Clicks >= 2
+				if !double && !lastClickAt.IsZero() && now.Sub(lastClickAt) <= 400*time.Millisecond {
+					dx, dy := e.Window.X-lastClickPt.X, e.Window.Y-lastClickPt.Y
+					if dx*dx+dy*dy <= 16 {
+						double = true
+					}
 				}
-				takeFocus := state.focus || (r.editFocus != nil && *r.editFocus)
-				weight := style.weight
-				if weight == 0 && runs[i].Marks.Bold {
-					weight = 700
-				}
-				runStyle := style
-				runStyle.weight = weight
-				var input mygo.Element
-				if reader != nil {
-					input = r.editRun(reader, root, i, &runs[i], runStyle, takeFocus)
+				if double {
+					lastClickAt = time.Time{}
 				} else {
-					// Seamless in-place text editor matching Quiet's document/cell
-					// prose: no box, border or focus halo, exact same line metrics.
-					input = mygo.TextAreaBase(r.c, &runs[i].Text).FillWidth().MinWidth(0).Lines(1, 32).
-						FontSize(runStyle.size).FixedLineHeight(runStyle.height).TextAlign(runStyle.align).
-						TextColor(r.ink).CaretColor(r.ink).SelectionColor(theme.Color(r.t.Colors.Selection)).
-						Background(mygo.Transparent).Padding(0).BorderWidth(0).FocusRing(false).Label("编辑文字")
-					if runStyle.weight != 0 {
-						input.FontWeight(runStyle.weight)
-					}
-					if r.editCell && r.editTable != nil {
-						table := r.editTable
-						input.OnTextKey(func(k mygo.TextKey) bool {
-							if k.Key == mygo.KeyTab {
-								table.stepCell(k.Mods&mygo.Shift == 0)
-								return true
-							}
-							return false
-						})
-					}
+					lastClickAt = now
+					lastClickPt = e.Window
+					return
 				}
-				if takeFocus {
-					input.Focus(mygo.FocusOptions{PreventScroll: reader != nil})
-					if reader == nil {
-						end := utf8.RuneCountInString(runs[i].Text)
-						input.SetTextSelection(end, end)
-					}
-					state.focus = false
-					if r.editFocus != nil {
-						*r.editFocus = false
-					}
-				}
-				if !r.editCell {
-					finish := input.Shortcut(0, mygo.KeyEscape) || input.Shortcut(mygo.Cmd, mygo.KeyEnter)
-					if finish || input.PressedOutside() {
-						state.editing = false
-						if finish {
-							para.Hidden(false).Focus(mygo.FocusOptions{PreventScroll: reader != nil})
+				idx := -1
+				if plain {
+					idx = 0
+				} else {
+					for _, er := range editableRuns {
+						if er.el.Bounds().Contains(e.Window) {
+							idx = er.idx
+							break
 						}
 					}
 				}
-			}
-		}
-		if rem := state.reminder; rem != nil {
-			mygo.Row(r.c).Wrap().Gap(6).Children(func() {
-				mygo.DateInput(r.c, &rem.At).Label("提醒日期")
-				if !rem.WholeDay {
-					mygo.TimeInput(r.c, &rem.At).Label("提醒时间")
-				}
-				ui.Checkbox(r.c, &rem.WholeDay, "全天")
-				if tool(r.c, "完成").Clicked() {
-					state.reminder = nil
+				if idx >= 0 {
+					state.focus = true
+					state.run.Set(idx)
+					state.editing.Set(true)
 				}
 			})
+			if plain && (reader != nil || runs[0].Text == "") {
+				para.Focusable()
+				if runs[0].Text == "" {
+					para.Label("空段落")
+				}
+				para.OnShortcut(0, mygo.KeyEnter, func() {
+					if para.Focused() {
+						state.focus = true
+						state.run.Set(0)
+						state.editing.Set(true)
+					}
+				})
+			}
+		} else if !hasInlineRunInteractive(runs) {
+			para.PassThrough(true)
 		}
-		if file := state.file; file != nil {
-			file.preview(r)
-		}
+
+		mygo.Show(isEditing, func() {
+			type editKey struct {
+				run int
+				ink mygostyle.Color
+				sel mygostyle.Color
+			}
+			mygo.DynamicOn(func() editKey {
+				active := state.run.Get()
+				if isEditCell() {
+					active = -1
+				}
+				if reader == nil {
+					return editKey{run: active}
+				}
+				return editKey{
+					run: active,
+					ink: r.inkColor(),
+					sel: theme.Color(r.theme().Colors.Selection),
+				}
+			}, func(k editKey) {
+				activeRun := k.run
+				for i := range runs {
+					if runs[i].Object != nil || (activeRun >= 0 && i != activeRun) {
+						continue
+					}
+					idx := i
+					wantFocus := state.focus
+					if !wantFocus && r.editFocus.peek() && (r.editPaneFocused == nil || r.editPaneFocused()) {
+						wantFocus = true
+					}
+					weight := st.weight
+					if weight == 0 && runs[idx].Marks.Bold {
+						weight = 700
+					}
+					runStyle := st
+					runStyle.weight = weight
+					var input mygo.Element
+					if reader != nil {
+						input = r.editRun(reader, idx, &runs[idx], runStyle, wantFocus, state.rev, k.ink, k.sel)
+						if wantFocus {
+							state.focus = false
+							r.editFocus.claim()
+						}
+					} else {
+						// Seamless in-place text editor matching Quiet's document/cell
+						// prose: no box, border or focus halo, exact same line metrics.
+						textSig := mygo.NewSignal(runs[idx].Text)
+						ta := mygo.TextAreaBase(textSig).Lines(1, 32).OnChange(func() {
+							runs[idx].Text = textSig.Peek()
+							state.rev.Set(state.rev.Peek() + 1)
+						})
+						if r.editCell != nil && r.editTable != nil {
+							table := r.editTable
+							ta.OnTextKey(func(k mygo.TextKey) bool {
+								if k.Key == mygo.KeyTab {
+									table.stepCell(k.Mods&mygo.Shift == 0)
+									return true
+								}
+								return false
+							})
+						}
+						attrs := []mygostyle.Attr{
+							mygostyle.Width(mygostyle.Fill), mygostyle.MinWidth(0),
+							mygostyle.FontSize(runStyle.size), mygostyle.FixedLineHeight(runStyle.height),
+							mygostyle.TextAlign(runStyle.align),
+							mygostyle.TextColor(r.inkColor), mygostyle.CaretColor(r.inkColor),
+							mygostyle.SelectionColor(func() mygostyle.Color { return theme.Color(r.theme().Colors.Selection) }),
+							mygostyle.Background(mygostyle.Transparent), mygostyle.Padding(0), mygostyle.BorderWidth(0),
+						}
+						if runStyle.weight != 0 {
+							attrs = append(attrs, mygostyle.FontWeight(runStyle.weight))
+						}
+						input = ta.Style(attrs...).FocusRing(false).Label("编辑文字")
+						if r.editDrag != nil {
+							input.OnPointer(r.editDrag)
+						}
+						if wantFocus {
+							end := utf8.RuneCountInString(runs[idx].Text)
+							ta.SetTextSelection(end, end)
+							ta.AutoFocus()
+							state.focus = false
+							r.editFocus.claim()
+						}
+					}
+					if r.editCell == nil {
+						finish := func() {
+							state.editing.Set(false)
+							para.Focus(mygo.FocusOptions{PreventScroll: reader != nil})
+						}
+						input.OnShortcut(0, mygo.KeyEscape, finish)
+						input.OnShortcut(mygo.Cmd, mygo.KeyEnter, finish)
+						input.OnPressOutside(func() {
+							state.editing.Set(false)
+						})
+					}
+				}
+			})
+		})
+
+		mygo.DynamicOn(state.reminder.Get, func(rem *Reminder) {
+			if rem == nil {
+				return
+			}
+			atSig := mygo.NewSignal(rem.At)
+			wholeSig := mygo.NewSignal(rem.WholeDay)
+			mygo.Watch(atSig.Get, func(t, _ time.Time) {
+				rem.At = t
+				state.rev.Set(state.rev.Peek() + 1)
+			})
+			mygo.Watch(wholeSig.Get, func(w, _ bool) {
+				rem.WholeDay = w
+				state.rev.Set(state.rev.Peek() + 1)
+			})
+			mygo.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(6)).Children(func() {
+				mygo.DateInput(atSig).Label("提醒日期")
+				mygo.Show(func() bool { return !wholeSig.Get() }, func() {
+					mygo.TimeInput(atSig).Label("提醒时间")
+				})
+				ui.Checkbox(wholeSig, "全天")
+				tool("完成").OnClick(func() {
+					state.reminder.Set(nil)
+				})
+			})
+		})
+
+		mygo.DynamicOn(state.file.Get, func(file *File) {
+			if file != nil {
+				file.preview(r)
+			}
+		})
 	})
 	return root
 }
 
-func markedSpan(r renderer, run Run, size float32) mygo.Span {
-	m := run.Marks
-	s := mygo.Span{Text: run.Text, Color: m.Color, Background: m.Background, Italic: m.Italic, Underline: m.Underline, Strikethrough: m.Strike}
-	if m.Link != "" && s.Color.A == 0 {
-		s.Color = theme.Color(r.t.Colors.Link)
-	}
-	if m.Bold {
-		s.Weight = 700
-	}
-	if m.Code {
-		s.Font, s.Size, s.Radius, s.PaddingX = "monospace", size*.92, 3, 4
-		if s.Background.A == 0 {
-			s.Background = theme.Color(r.t.Colors.Code)
+func hasInlineRunInteractive(runs RichText) bool {
+	for _, run := range runs {
+		switch run.Object.(type) {
+		case Button, DocLink, *Reminder, OtherInline:
+			return true
 		}
 	}
-	return s
+	return false
 }
 
-func activated(el mygo.Element, role mygo.Role, hint string) bool {
-	el.Focusable().Role(role).Cursor(mygo.CursorPointer)
+func markedRunAttr(r renderer, run *Run, size float32, rev *mygo.Signal[uint64]) mygostyle.Attr {
+	return mygostyle.Dynamic(func() mygostyle.Attr {
+		if rev != nil {
+			rev.Get()
+		}
+		m := run.Marks
+		attrs := []mygostyle.Attr{
+			mygostyle.Italic(m.Italic),
+			mygostyle.Underline(m.Underline),
+			mygostyle.Strikethrough(m.Strike),
+		}
+		if m.Color.A > 0 {
+			attrs = append(attrs, mygostyle.TextColor(m.Color))
+		} else if m.Link != "" {
+			attrs = append(attrs, mygostyle.TextColor(theme.Color(r.theme().Colors.Link)))
+		}
+		if m.Bold {
+			attrs = append(attrs, mygostyle.FontWeight(700))
+		}
+		if m.Code {
+			bg := m.Background
+			if bg.A == 0 {
+				bg = theme.Color(r.theme().Colors.Code)
+			}
+			attrs = append(attrs,
+				mygostyle.Font("monospace"),
+				mygostyle.FontSize(size*.92),
+				mygostyle.Radius(3),
+				mygostyle.PaddingX(4),
+				mygostyle.Background(bg),
+			)
+		} else if m.Background.A > 0 {
+			attrs = append(attrs, mygostyle.Background(m.Background))
+		}
+		return mygostyle.Of(attrs...)
+	})
+}
+
+func markedSpan(r renderer, run Run, size float32) mygo.Span {
+	m := run.Marks
+	attrs := []mygostyle.Attr{
+		mygostyle.Italic(m.Italic),
+		mygostyle.Underline(m.Underline),
+		mygostyle.Strikethrough(m.Strike),
+	}
+	if m.Color.A > 0 {
+		attrs = append(attrs, mygostyle.TextColor(m.Color))
+	} else if m.Link != "" {
+		attrs = append(attrs, mygostyle.TextColor(theme.Color(r.theme().Colors.Link)))
+	}
+	if m.Bold {
+		attrs = append(attrs, mygostyle.FontWeight(700))
+	}
+	if m.Code {
+		bg := m.Background
+		if bg.A == 0 {
+			bg = theme.Color(r.theme().Colors.Code)
+		}
+		attrs = append(attrs,
+			mygostyle.Font("monospace"),
+			mygostyle.FontSize(size*.92),
+			mygostyle.Radius(3),
+			mygostyle.PaddingX(4),
+			mygostyle.Background(bg),
+		)
+	} else if m.Background.A > 0 {
+		attrs = append(attrs, mygostyle.Background(m.Background))
+	}
+	return mygo.Span{Text: run.Text, Style: mygostyle.Of(attrs...)}
+}
+
+func activateElement(el mygo.Element, role mygo.AccessRole, hint string, fn func()) mygo.Element {
+	el.Focusable().Role(role).Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(fn)
 	if hint != "" {
 		el.Tooltip(hint)
 	}
-	return el.Clicked() || el.Shortcut(0, mygo.KeyEnter) || (role == mygo.RoleButton && el.Shortcut(0, mygo.KeySpace))
+	return el
 }
 
-func tool(c *mygo.Context, label string) mygo.Element {
-	return ui.Button(c, label, ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS})
+func tool(label string) mygo.Element {
+	return ui.Button(label, ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS})
 }
 
-func (v *inlineView) chip(label string, ink, fill mygo.Color) mygo.Element {
-	el := mygo.RichText(v.c, mygo.Span{Text: label, Color: ink, Background: fill, PaddingX: 5, PaddingY: 1, Radius: 4, Weight: 500})
-	v.at += utf8.RuneCountInString(label)
+func (v *inlineView) chip(label func() string, ink, fill func() mygostyle.Color) mygo.Element {
+	el := mygo.Text(label).Style(
+		mygostyle.TextColor(ink),
+		mygostyle.Background(fill),
+		mygostyle.Radius(4),
+		mygostyle.FontWeight(500),
+		mygostyle.Padding(1, 5),
+	)
+	v.at += utf8.RuneCountInString(mygo.Untrack(label))
 	return el
 }
 
@@ -244,33 +454,43 @@ func (b Button) String() string {
 		return "打开链接"
 	}
 }
+
 func (b Button) inline(v *inlineView) {
-	ink, fill := b.Ink, b.Fill
-	if ink.A == 0 {
-		ink = theme.Color(v.t.Colors.Link)
+	inkFn := func() mygostyle.Color {
+		if b.Ink.A > 0 {
+			return b.Ink
+		}
+		return theme.Color(v.theme().Colors.Link)
 	}
-	if fill.A == 0 {
-		fill = ink.Alpha(.12)
+	fillFn := func() mygostyle.Color {
+		if b.Fill.A > 0 {
+			return b.Fill
+		}
+		return inkFn().Alpha(.12)
 	}
-	el := v.chip(b.String(), ink, fill)
+	el := v.chip(func() string { return b.String() }, inkFn, fillFn)
 	if b.Activate == nil && (b.Action != OpenLink || b.Source == "") {
 		return
 	}
-	if activated(el, mygo.RoleButton, b.Source) {
+	activateElement(el, mygo.RoleButton, b.Source, func() {
 		if b.Activate != nil {
 			b.Activate()
 		} else {
-			v.c.OpenURL(b.Source)
+			mygo.Current().OpenURL(b.Source)
 		}
-	}
+	})
 }
 
 func (l DocLink) String() string { return "@" + l.Title }
+
 func (l DocLink) inline(v *inlineView) {
-	ink := theme.Color(v.t.Colors.Link)
-	el := v.chip(l.String(), ink, ink.Alpha(.09))
-	if v.page != nil && v.page.OpenDocument != nil && activated(el, mygo.RoleLink, l.Title) {
-		v.page.OpenDocument(l.ID)
+	inkFn := func() mygostyle.Color { return theme.Color(v.theme().Colors.Link) }
+	fillFn := func() mygostyle.Color { return inkFn().Alpha(.09) }
+	el := v.chip(func() string { return l.String() }, inkFn, fillFn)
+	if v.page != nil && v.page.OpenDocument != nil {
+		openDoc := v.page.OpenDocument
+		id := l.ID
+		activateElement(el, mygo.RoleLink, l.Title, func() { openDoc(id) })
 	}
 }
 
@@ -280,24 +500,35 @@ func (d *Reminder) String() string {
 	}
 	return d.At.Format("2006年1月2日 15:04")
 }
+
 func (d *Reminder) inline(v *inlineView) {
-	color := v.t.Colors.Link
-	remaining := d.At.Sub(v.c.Now())
-	if remaining < 0 {
-		color = v.t.Colors.Destructive
-	} else if remaining < 7*24*time.Hour {
-		color = v.t.Colors.Warning
+	rev := v.state.rev
+	inkFn := func() mygostyle.Color {
+		rev.Get()
+		t := v.theme()
+		color := t.Colors.Link
+		remaining := d.At.Sub(mygo.Current().Now())
+		if remaining < 0 {
+			color = t.Colors.Destructive
+		} else if remaining < 7*24*time.Hour {
+			color = t.Colors.Warning
+		}
+		return theme.Color(color)
 	}
-	ink := theme.Color(color)
-	if activated(v.chip(d.String(), ink, ink.Alpha(.11)), mygo.RoleButton, "修改提醒日期") {
+	fillFn := func() mygostyle.Color { return inkFn().Alpha(.11) }
+	el := v.chip(func() string {
+		rev.Get()
+		return d.String()
+	}, inkFn, fillFn)
+	activateElement(el, mygo.RoleButton, "修改提醒日期", func() {
 		if d.Edit != nil {
 			d.Edit()
-		} else if v.state.reminder == d {
-			v.state.reminder = nil
+		} else if v.state.reminder.Peek() == d {
+			v.state.reminder.Set(nil)
 		} else {
-			v.state.reminder = d
+			v.state.reminder.Set(d)
 		}
-	}
+	})
 }
 
 func (o OtherInline) String() string {
@@ -309,39 +540,34 @@ func (o OtherInline) String() string {
 	}
 	return "<" + o.Tag + ">"
 }
+
 func (o OtherInline) inline(v *inlineView) {
-	v.chip(o.String(), theme.Color(v.t.Colors.MutedForeground), theme.Color(v.t.Colors.Muted)).Tooltip(o.XML)
+	inkFn := func() mygostyle.Color { return theme.Color(v.theme().Colors.MutedForeground) }
+	fillFn := func() mygostyle.Color { return theme.Color(v.theme().Colors.Muted) }
+	v.chip(func() string { return o.String() }, inkFn, fillFn).Tooltip(o.XML)
 }
 
 func (e Equation) String() string { return string(e) }
+
 func (e Equation) inline(v *inlineView) {
-	// Cache the measured expression on its native inline element, including the font and size.
-	el := mygo.RichText(v.c)
-	type cached struct {
-		source, font string
-		size         float32
-		box          mathBox
-		valid        bool
-	}
-	cache := mygo.Local(el, "formula", func() cached { return cached{} })
-	font := v.c.Theme().Font
-	if cache.source != string(e) || cache.font != font || cache.size != v.size {
-		cache.source, cache.font, cache.size = string(e), font, v.size
-		cache.box, cache.valid = layoutMath(v.c, string(e), v.size*1.08)
-	}
-	el.Tooltip(string(e)).Label(string(e))
-	if !cache.valid {
-		el.Children(func() { mygo.Text(v.c, string(e)).Font("monospace") })
+	box, valid := layoutMath(string(e), v.size*1.08)
+	if !valid {
+		mygo.Text(string(e)).Style(mygostyle.Font("monospace")).Tooltip(string(e)).Label(string(e))
 		v.at += utf8.RuneCountInString(string(e))
 		return
 	}
-	box := cache.box
-	el.Children(func() {
-		mygo.RichText(v.c, mygo.Span{Text: "\uFFFC", ObjectWidth: box.width, ObjectHeight: box.up, ObjectDescent: box.down})
+	el := mygo.Box().Style(
+		mygostyle.Width(box.width),
+		mygostyle.Height(box.up+box.down),
+		mygostyle.BaselineShift(-box.down),
+	).Tooltip(string(e)).Label(string(e))
+	var ink mygostyle.Color
+	mygo.Effect(func() {
+		ink = v.inkColor()
+		el.Repaint()
 	})
-	if v.objects == nil {
-		v.objects = make(map[int]mathBox)
-	}
-	v.objects[v.at] = box
+	el.Draw(func(p *mygo.Painter, r mygo.Rect) {
+		box.paint(p, r, ink)
+	})
 	v.at++
 }

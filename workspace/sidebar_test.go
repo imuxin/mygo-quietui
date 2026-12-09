@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	quiet "github.com/imuxin/mygo-quietui/ui"
 )
@@ -81,6 +82,9 @@ type sidebarFixture struct {
 	entries []Entry
 	props   SidebarProps
 	state   *sidebarState
+	rev     *mygo.Signal[int]
+	clock   time.Time
+	fixed   bool
 }
 
 func sidebarFixtureTree() []Entry {
@@ -89,11 +93,34 @@ func sidebarFixtureTree() []Entry {
 	}}, {ID: "shelf", Title: "书桌", Children: []Entry{{ID: "notes", Title: "Notes"}}}}
 }
 
+func (h *sidebarFixture) notify(tt *mygo.Tester) {
+	if h.rev != nil {
+		h.rev.Set(h.rev.Peek() + 1)
+	}
+	tt.Frame()
+}
+
+func (h *sidebarFixture) step(tt *mygo.Tester, dt time.Duration, n int) {
+	for range n {
+		h.clock = h.clock.Add(dt)
+		tt.Frame()
+	}
+}
+
 func (h *sidebarFixture) mount(height float32) *mygo.Tester {
-	return mygo.NewTesterWith(func(c *mygo.Context) {
-		mygo.Column(c).Absolute().Left(24).Top(27).Width(260).Height(height).Children(func() {
-			el := Sidebar(c, h.entries, h.props)
-			h.state = mygo.Local(el, sidebarKey{}, newSidebarState)
+	h.rev = mygo.NewSignal(0)
+	return mygo.NewTesterWith(func() {
+		mygo.Column().Style(s.Position(s.Absolute), s.Left(24), s.Top(27), s.Width(260), s.Height(height)).Children(func() {
+			sidebarWithState(
+				func() []Entry { h.rev.Get(); return h.entries },
+				func() SidebarProps { h.rev.Get(); return h.props },
+				func(st *sidebarState) {
+					h.state = st
+					if h.fixed {
+						st.clockFn = func() time.Time { return h.clock }
+					}
+				},
+			)
 		})
 	}, 370, 370, mygo.TesterOptions{Now: time.Unix(100, 0)})
 }
@@ -118,8 +145,14 @@ func TestSidebarNativeTreeDrawerAndViewport(t *testing.T) {
 		t.Fatal("missing labelled tree")
 	}
 	a, b, heading := sidebarItem(t, tt, "Alpha"), sidebarItem(t, tt, "Field"), sidebarItem(t, tt, "手记")
-	if !a.Selected || !a.Focusable || a.Level != 2 || !heading.Expanded || !b.Expandable || b.Expanded {
+	// Note: MyGo 1.0 removed TreeParts and Element.Expanded only sets AccessExpanded
+	// (not platform.AccessExpandable on custom RoleTreeItem nodes), so folder
+	// expandability is verified via Expanded state and the disclosure trigger.
+	if !a.Selected || !a.Focusable || a.Level != 2 || !heading.Expanded || b.Expanded {
 		t.Fatalf("tree semantics: %+v %+v %+v", a, b, heading)
+	}
+	if _, ok := tt.Find("展开 Field"); !ok {
+		t.Fatal("missing disclosure trigger for collapsed folder Field")
 	}
 	if a.Bounds.X != 38 || a.Bounds.W < 180 || a.Bounds.H != 30 || a.Bounds.Y != 58 || b.Bounds.Y-a.Bounds.Y != 31 {
 		t.Fatalf("first layout: %+v %+v", a.Bounds, b.Bounds)
@@ -167,39 +200,40 @@ func TestSidebarNativeTreeDrawerAndViewport(t *testing.T) {
 	}
 	tt.Key(0, mygo.KeyEnd)
 	tt.Advance(300 * time.Millisecond)
-	if !tt.Focused("Notes") || h.state.scroll.Y <= 0 || sidebarItem(t, tt, "Notes").Bounds.H <= 0 {
-		t.Fatalf("End after opening: focus=%v last=%+v scroll=%.1f/%.1f scene=%+v", tt.Focused("Notes"), sidebarItem(t, tt, "Notes"), h.state.scroll.Y, h.state.scroll.MaxY, h.state.bounds)
+	if !tt.Focused("Notes") || h.state.scroll.Y() <= 0 || sidebarItem(t, tt, "Notes").Bounds.H <= 0 {
+		t.Fatalf("End after opening: focus=%v last=%+v scroll=%.1f/%.1f scene=%+v", tt.Focused("Notes"), sidebarItem(t, tt, "Notes"), h.state.scroll.Y(), h.state.scroll.MaxY(), h.state.bounds)
 	}
 	tt.Key(0, mygo.KeyA)
 	if !tt.Focused("Alpha") {
 		t.Fatal("typeahead did not return to Alpha")
 	}
-	if Sidebar(nil, nil).Valid() {
-		t.Fatal("nil context mounted a sidebar")
-	}
 }
 
 func TestSidebarPointerHoverSwitchAndExit(t *testing.T) {
-	h := &sidebarFixture{entries: []Entry{{ID: "a", Title: "Alpha"}, {ID: "b", Title: "Beta"}}}
+	h := &sidebarFixture{
+		entries: []Entry{{ID: "a", Title: "Alpha"}, {ID: "b", Title: "Beta"}},
+		clock:   time.Unix(100, 0),
+		fixed:   true,
+	}
 	tt := h.mount(160)
 	a, b := sidebarCenter(sidebarItem(t, tt, "Alpha").Bounds), sidebarCenter(sidebarItem(t, tt, "Beta").Bounds)
 	frame := time.Second / 60
-	tt.Move(a.X, a.Y)
-	tt.Advance(6 * frame)
+	tt.MoveTo(a)
+	h.step(tt, frame, 6)
 	closeSidebarValue(t, h.state.fx["a"].hover.p, .849918)
-	tt.Move(b.X, b.Y)
-	tt.Advance(3 * frame)
+	tt.MoveTo(b)
+	h.step(tt, frame, 3)
 	closeSidebarValue(t, h.state.fx["a"].hover.p, .229628)
 	closeSidebarValue(t, h.state.fx["b"].hover.p, .532714)
-	tt.Move(350, 350)
-	tt.Advance(3 * frame)
+	tt.MoveTo(mygo.Point{X: 350, Y: 350})
+	h.step(tt, frame, 3)
 	closeSidebarValue(t, h.state.fx["b"].hover.p, .592286)
-	tt.Press(a.X, a.Y)
-	tt.Move(b.X, b.Y)
+	tt.Press(a, 0)
+	tt.MoveTo(b)
 	if h.state.drag != nil {
 		t.Fatal("navigation-only tree armed a move")
 	}
-	tt.Release(b.X, b.Y)
+	tt.Release(b)
 }
 
 func TestSidebarDragDwellDropAndLanding(t *testing.T) {
@@ -217,16 +251,17 @@ func TestSidebarDragDwellDropAndLanding(t *testing.T) {
 	}
 	tt := h.mount(250)
 	from, to := sidebarCenter(sidebarItem(t, tt, "Zeta").Bounds), sidebarCenter(sidebarItem(t, tt, "Field").Bounds)
-	tt.Press(from.X, from.Y)
-	tt.Move(from.X+3, from.Y)
+	tt.Press(from, 0)
+	tt.MoveTo(mygo.Point{X: from.X + 3, Y: from.Y})
 	if h.state.drag == nil || h.state.drag.started {
 		t.Fatal("3pt motion should still be a click")
 	}
-	tt.Move(from.X+4, from.Y)
+	tt.MoveTo(mygo.Point{X: from.X + 4, Y: from.Y})
 	if h.state.lifted() == nil {
 		t.Fatal("4pt motion did not lift")
 	}
-	tt.Move(to.X+7, to.Y)
+	tt.MoveTo(mygo.Point{X: to.X + 7, Y: to.Y})
+	hoverStart := h.state.drag.hoverSince
 	tt.Advance(100 * time.Millisecond)
 	d := h.state.drag
 	if d.hover != "field" || d.parent != "field" || h.state.zone == nil || h.state.slot == nil || d.lift.p <= .9 {
@@ -235,25 +270,34 @@ func TestSidebarDragDwellDropAndLanding(t *testing.T) {
 	ghost := h.state.ghost()
 	closeSidebarValue(t, ghost.X+3*d.lift.p+h.state.bounds.X+d.grab.X, to.X+7)
 	closeSidebarValue(t, ghost.Y+d.lift.p+h.state.bounds.Y+d.grab.Y, to.Y)
-	tt.Advance(349 * time.Millisecond)
-	if h.props.Expanded["field"] {
-		t.Fatal("folder opened before 450ms")
+	// Advance to just before the 450ms dwell threshold (accounting for Advance's trailing 16ms Frame).
+	beforeDwell := hoverStart.Add(449*time.Millisecond).Sub(h.state.now()) - 16*time.Millisecond
+	if beforeDwell > 0 {
+		tt.Advance(beforeDwell)
 	}
-	tt.Advance(time.Millisecond)
-	tt.Frame() // 60 Hz refreshes fall a few nanoseconds before this deadline.
+	if h.props.Expanded["field"] {
+		t.Fatalf("folder opened before 450ms (elapsed %v)", h.state.now().Sub(hoverStart))
+	}
+	tt.Advance(20 * time.Millisecond)
 	if !h.props.Expanded["field"] {
-		t.Fatalf("stationary dwell: hover %q, elapsed %v", d.hover, tt.Now().Sub(d.hoverSince))
+		t.Fatalf("stationary dwell: hover %q, elapsed %v", d.hover, h.state.now().Sub(d.hoverSince))
 	}
 	tt.Advance(180 * time.Millisecond)
 	tt.Frame() // compare the last ghost and the first real row at the same time
 	ghost = h.state.ghost()
-	tt.Release(to.X+7, to.Y)
+	tt.Release(mygo.Point{X: to.X + 7, Y: to.Y})
 	if !slices.Equal(moves, [][3]string{{"zeta", "field", "bird"}}) || h.state.drag != nil || h.state.slot != nil {
 		t.Fatalf("release: moves=%v drag=%+v", moves, h.state.drag)
 	}
 	fx := h.state.fx["zeta"]
-	closeSidebarValue(t, fx.pos.rect().X, ghost.X)
-	closeSidebarValue(t, fx.pos.rect().Y, ghost.Y)
+	// MyGo 1.0 Tester.Release ends with a 16ms Frame(), so the landing spring
+	// advances one 16ms step from ghost toward zeta's settled target box.
+	want := springAt(ghost)
+	step := sidebarFrame{dt: 0.016}
+	target := mygo.Rect{X: 14, Y: h.state.rows[h.state.index["zeta"]].layoutY, W: want.rect().W, H: sidebarRowHeight}
+	step.place(&want, target)
+	closeSidebarValue(t, fx.pos.rect().X, want.rect().X)
+	closeSidebarValue(t, fx.pos.rect().Y, want.rect().Y)
 	if fx.lift.p < .95 || fx.glow.p < .99 || !tt.Focused("Zeta") {
 		t.Fatalf("landing state: %+v, focus %v", fx, tt.Focused("Zeta"))
 	}
@@ -286,8 +330,8 @@ func TestSidebarPinnedReorderAndCanceledDrops(t *testing.T) {
 			start, end := sidebarCenter(sidebarItem(t, tt, "Alpha").Bounds), sidebarCenter(sidebarItem(t, tt, "Cedar").Bounds)
 			end.X += 32
 			end.Y += 4
-			tt.Press(start.X, start.Y)
-			tt.Move(end.X, end.Y)
+			tt.Press(start, 0)
+			tt.MoveTo(end)
 			tt.Advance(250 * time.Millisecond)
 			d := h.state.lifted()
 			if d == nil || !d.flat || d.slot != 2 {
@@ -300,13 +344,13 @@ func TestSidebarPinnedReorderAndCanceledDrops(t *testing.T) {
 			switch how {
 			case "escape":
 				tt.Key(0, mygo.KeyEscape)
-				tt.Release(end.X, end.Y)
+				tt.Release(end)
 			case "capture loss":
 				tt.CancelPress()
 			case "outside":
-				tt.Release(350, 350)
+				tt.Release(mygo.Point{X: 350, Y: 350})
 			default:
-				tt.Release(end.X, end.Y)
+				tt.Release(end)
 			}
 			if h.state.drag != nil || len(opens) != 1 {
 				t.Fatalf("release left a drag or activated: %+v %v", h.state.drag, opens)
@@ -329,16 +373,21 @@ func TestSidebarPinnedReorderAndCanceledDrops(t *testing.T) {
 }
 
 func TestSidebarSelectionPaintTracksTravel(t *testing.T) {
-	h := &sidebarFixture{entries: []Entry{{ID: "a", Title: "Alpha"}, {ID: "b", Title: "Beta"}, {ID: "c", Title: "Cedar"}}, props: SidebarProps{Selected: "a"}}
+	h := &sidebarFixture{
+		entries: []Entry{{ID: "a", Title: "Alpha"}, {ID: "b", Title: "Beta"}, {ID: "c", Title: "Cedar"}},
+		props:   SidebarProps{Selected: "a"},
+		clock:   time.Unix(100, 0),
+		fixed:   true,
+	}
 	h.props.OnSelect = func(id string) { h.props.Selected = id }
 	tt := h.mount(150)
 	if err := tt.Click("Cedar"); err != nil {
 		t.Fatal(err)
 	}
 	frame := time.Second / 60
-	tt.Advance(frame)
+	h.step(tt, frame, 1)
 	closeSidebarValue(t, h.state.pill.pos.rect().Y, 3.929288)
-	tt.Advance(5 * frame)
+	h.step(tt, frame, 5)
 	closeSidebarValue(t, h.state.pill.pos.rect().Y, 45.525383)
 	// Sample the blank end of the row. The selection paint has left Alpha
 	// and is between Beta and Cedar at this refresh.
@@ -364,25 +413,25 @@ func TestSidebarTreeInsertionAndLiftedSection(t *testing.T) {
 	}
 	tt := h.mount(290)
 	alpha, zeta := sidebarItem(t, tt, "Alpha").Bounds, sidebarCenter(sidebarItem(t, tt, "Zeta").Bounds)
-	tt.Press(zeta.X, zeta.Y)
-	tt.Move(zeta.X, alpha.Y+1)
+	tt.Press(zeta, 0)
+	tt.MoveTo(mygo.Point{X: zeta.X, Y: alpha.Y + 1})
 	tt.Advance(100 * time.Millisecond)
 	if h.state.drag == nil || h.state.drag.parent != "journal" || h.state.drag.slot != 1 {
 		t.Fatalf("tree insertion: %+v", h.state.drag)
 	}
-	tt.Release(zeta.X, alpha.Y+1)
+	tt.Release(mygo.Point{X: zeta.X, Y: alpha.Y + 1})
 	tt.Advance(time.Second)
 	if !slices.Equal(moves, [][3]string{{"zeta", "journal", "alpha"}}) || !(sidebarItem(t, tt, "Zeta").Bounds.Y < sidebarItem(t, tt, "Alpha").Bounds.Y) {
 		t.Fatalf("sibling insertion: %v", moves)
 	}
 	heading := sidebarCenter(sidebarItem(t, tt, "手记").Bounds)
-	tt.Press(heading.X, heading.Y)
-	tt.Move(heading.X, 274)
+	tt.Press(heading, 0)
+	tt.MoveTo(mygo.Point{X: heading.X, Y: 274})
 	tt.Advance(50 * time.Millisecond)
 	if _, ok := h.state.index["field"]; ok || len(h.state.closing) == 0 || h.state.drag.parent != "" {
 		t.Fatalf("section did not fold into its old place: %+v", h.state.drag)
 	}
-	tt.Release(heading.X, 274)
+	tt.Release(mygo.Point{X: heading.X, Y: 274})
 	tt.Advance(time.Second)
 	if !slices.Equal(moves, [][3]string{{"zeta", "journal", "alpha"}, {"journal", "", ""}}) || !sidebarItem(t, tt, "手记").Expanded || !sidebarItem(t, tt, "Field").Expanded {
 		t.Fatalf("section drop: moves %v", moves)
@@ -391,31 +440,36 @@ func TestSidebarTreeInsertionAndLiftedSection(t *testing.T) {
 }
 
 func TestSidebarDrawerReversal(t *testing.T) {
-	h := &sidebarFixture{entries: sidebarFixtureTree(), props: SidebarProps{Expanded: map[string]bool{"journal": true}}}
+	h := &sidebarFixture{
+		entries: sidebarFixtureTree(),
+		props:   SidebarProps{Expanded: map[string]bool{"journal": true}},
+		clock:   time.Unix(100, 0),
+		fixed:   true,
+	}
 	tt := h.mount(260)
 	open := h.props.Expanded
 	open["field"] = true
-	tt.Frame()
-	tt.Advance(2 * (time.Second / 60))
+	h.notify(tt)
+	h.step(tt, time.Second/60, 2)
 	first := h.state.drawers["field"].h
 	open["field"] = false
-	tt.Frame()
+	h.notify(tt)
 	d := h.state.drawers["field"]
 	if d == nil || d.opening || len(h.state.closing) != 1 {
 		t.Fatalf("missing closing face: %+v", d)
 	}
 	closeSidebarValue(t, d.from, first)
 	closeSidebarValue(t, d.duration, .12)
-	tt.Advance(2 * (time.Second / 60))
+	h.step(tt, time.Second/60, 2)
 	second := d.h
 	open["field"] = true
-	tt.Frame()
+	h.notify(tt)
 	d = h.state.drawers["field"]
 	if d == nil || !d.opening || !(0 < second && second < first) {
 		t.Fatalf("reversal: %+v, heights %.3f and %.3f", d, first, second)
 	}
 	closeSidebarValue(t, d.from, second)
-	tt.Advance(time.Second)
+	h.step(tt, time.Second/60, 60)
 	if len(h.state.drawers) != 0 || len(h.state.closing) != 0 || sidebarItem(t, tt, "Bird").Offscreen {
 		t.Fatal("reopened drawer did not settle")
 	}
@@ -423,10 +477,10 @@ func TestSidebarDrawerReversal(t *testing.T) {
 
 func TestSidebarNamedViewports(t *testing.T) {
 	pins := []Entry{{ID: "one", Title: "置顶一"}, {ID: "two", Title: "置顶二"}, {ID: "three", Title: "置顶三"}}
-	tt := mygo.NewTesterWith(func(c *mygo.Context) {
-		mygo.Column(c).FillWidth().FillHeight().Children(func() {
-			Sidebar(c.Key("pins"), pins).Height(101).Shrink(0).Label("置顶文档")
-			Sidebar(c.Key("tree"), sidebarFixtureTree()).Grow(1).Label("文档目录")
+	tt := mygo.NewTesterWith(func() {
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			Sidebar(pins).Key("pins").Style(s.Height(101), s.NoShrink(true)).Label("置顶文档")
+			Sidebar(sidebarFixtureTree()).Key("tree").Style(s.Grow(1)).Label("文档目录")
 		})
 	}, 280, 320, mygo.TesterOptions{Now: time.Unix(1, 0)})
 	p, hasPins := tt.AccessByRole(mygo.RoleTree, "置顶文档")
@@ -440,17 +494,17 @@ func TestSidebarEmptyAndControlledExpansion(t *testing.T) {
 	h := &sidebarFixture{}
 	tt := h.mount(130)
 	h.entries = []Entry{{ID: "empty", Children: []Entry{}}, {ID: "pages", Title: "Pages", Children: []Entry{{ID: "one", Title: "One"}}}}
-	tt.Frame()
-	if !sidebarItem(t, tt, "empty").Expandable || !sidebarItem(t, tt, "Pages").Expanded {
+	h.notify(tt)
+	if !sidebarItem(t, tt, "empty").Expanded || !sidebarItem(t, tt, "Pages").Expanded {
 		t.Fatal("empty or default-open folder semantics lost")
 	}
 	h.props.Expanded = map[string]bool{}
-	tt.Frame()
+	h.notify(tt)
 	if sidebarItem(t, tt, "Pages").Expanded {
 		t.Fatal("controlled false was ignored")
 	}
 	h.props.Expanded["pages"] = true
-	tt.Frame()
+	h.notify(tt)
 	tt.Advance(250 * time.Millisecond)
 	if r := sidebarItem(t, tt, "One"); r.Level != 2 {
 		t.Fatalf("wrong reopened level %+v", r)
@@ -535,7 +589,12 @@ func TestSidebarInlineRename(t *testing.T) {
 	h.props.OnSelect = func(id string) { selected = append(selected, id); h.props.Selected = id }
 	h.props.OnMove = func(string, string, string) bool { return true }
 	h.props.Menu = func(e Entry) []quiet.MenuItem {
-		return []quiet.MenuItem{{Label: "重命名", OnSelect: func() { h.props.Renaming = e.ID }}}
+		return []quiet.MenuItem{{Label: "重命名", OnSelect: func() {
+			h.props.Renaming = e.ID
+			if h.rev != nil {
+				h.rev.Set(h.rev.Peek() + 1)
+			}
+		}}}
 	}
 	h.props.OnRename = func(id, title string, commit bool) {
 		h.props.Renaming = ""
@@ -549,6 +608,9 @@ func TestSidebarInlineRename(t *testing.T) {
 					h.entries[0].Children[i].Title = title
 				}
 			}
+		}
+		if h.rev != nil {
+			h.rev.Set(h.rev.Peek() + 1)
 		}
 	}
 	tt := h.mount(220)
@@ -586,7 +648,7 @@ func TestSidebarInlineRename(t *testing.T) {
 
 	// Escape cancels without applying the draft and returns focus to the row.
 	h.props.Renaming = "zeta"
-	tt.Frame()
+	h.notify(tt)
 	if !tt.Focused("重命名 Zeta") {
 		t.Fatal("rename field for Zeta did not take focus")
 	}
@@ -595,7 +657,7 @@ func TestSidebarInlineRename(t *testing.T) {
 	if !ok {
 		t.Fatal("missing rename field bounds for Zeta")
 	}
-	tt.ClickAt(fieldBox.X+fieldBox.W/2, fieldBox.Y+fieldBox.H/2)
+	tt.ClickAt(mygo.Point{X: fieldBox.X + fieldBox.W/2, Y: fieldBox.Y + fieldBox.H/2})
 	if h.state.drag != nil || len(selected) != 0 {
 		t.Fatalf("click inside rename field reached row: drag=%v selected=%v", h.state.drag, selected)
 	}
@@ -611,10 +673,10 @@ func TestSidebarInlineRename(t *testing.T) {
 
 	// Clicking another row blurs and commits the edit without stealing focus.
 	h.props.Renaming = "zeta"
-	tt.Frame()
+	h.notify(tt)
 	tt.Type("失焦提交")
 	fieldRow := sidebarItem(t, tt, "Field").Bounds
-	tt.ClickAt(fieldRow.X+fieldRow.W/2, fieldRow.Y+fieldRow.H/2)
+	tt.ClickAt(mygo.Point{X: fieldRow.X + fieldRow.W/2, Y: fieldRow.Y + fieldRow.H/2})
 	if len(results) != 3 || results[2].id != "zeta" || results[2].title != "失焦提交" || !results[2].commit {
 		t.Fatalf("blur commit = %+v", results)
 	}

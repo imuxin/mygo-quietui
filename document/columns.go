@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
@@ -23,109 +24,277 @@ const (
 type columnMotion struct {
 	from      []float32
 	inserted  *Block
-	resizing  *Block
-	focusText bool
+	resizing  *mygo.Signal[*Block]
+	focusText *editFocus
+	anim      *mygo.Animated
+	rev       *mygo.Signal[uint64]
+}
+
+type columnPlacer struct {
+	host     mygo.Element
+	grid     mygo.Element
+	width    *mygo.Signal[float32]
+	readOnly *mygo.Signal[bool]
+	checkRO  func() bool
+	height   float32
+}
+
+func (p *columnPlacer) ContentSize() (w, h float32) {
+	return 0, p.height
+}
+
+func (p *columnPlacer) Place(w, _ float32) {
+	changed := false
+	if p.width.Peek() != w {
+		p.width.Set(w)
+		changed = true
+	}
+	if ro := p.checkRO(); p.readOnly.Peek() != ro {
+		p.readOnly.Set(ro)
+		changed = true
+	}
+	if changed {
+		p.host.Relayout()
+		return
+	}
+	if !p.grid.Valid() {
+		p.height = 0
+		return
+	}
+	_, gh := p.grid.MeasureWithin(w, 1e30)
+	p.height = gh
+	p.grid.Place(0, 0, w, gh)
 }
 
 func (g Grid) columns(v blockView) {
-	grid := mygo.Grid(v.c).FillWidth().MinWidth(0)
-	if v.b.Folded {
-		return
+	b := v.b
+	bRev := b.revision()
+	treeRev := v.treeRev
+	gridHovered := mygo.NewSignal(false)
+
+	s := &columnMotion{
+		resizing:  mygo.NewSignal[*Block](nil),
+		focusText: newEditFocus(false),
+		anim:      mygo.NewAnimated(1, mygo.Animation{Duration: 250 * time.Millisecond, Ease: mygo.Linear}),
+		rev:       mygo.NewSignal[uint64](0),
 	}
-	s := mygo.Local(grid, "columns", func() columnMotion { return columnMotion{} })
-	width := grid.Bounds().W
-	horizontal := width >= columnsHorizontal
-	if !horizontal || g.ReadOnly {
-		s.resizing = nil
+
+	isFolded := func() bool {
+		bRev.Get()
+		return b.Folded
 	}
-	grid.Draw(func(_ *mygo.Painter, r mygo.Rect) {
-		if (r.W >= columnsHorizontal) != horizontal {
-			v.c.Invalidate()
-		}
-	})
-	children := v.b.Children
-	ratios := columnShares(children)
-	if len(s.from) == len(ratios) && len(ratios) > 0 {
-		k := grid.AnimateTo("column widths", 1, mygo.Animation{Duration: 250 * time.Millisecond, Ease: mygo.Linear})
-		for i, old := range s.from {
-			ratios[i] = old + (ratios[i]-old)*k
-		}
-		if k >= 1 {
-			s.from = nil
-		}
-	}
-	if horizontal {
-		tracks := make([]mygo.Track, 0, len(children)*2)
-		for i, share := range ratios {
-			if i > 0 {
-				tracks = append(tracks, mygo.Fixed(columnGap))
+	checkReadOnly := func() bool {
+		switch cur := b.Content.(type) {
+		case Grid:
+			return cur.ReadOnly
+		case *Grid:
+			if cur != nil {
+				return cur.ReadOnly
 			}
-			tracks = append(tracks, mygo.Fr(share))
 		}
-		grid.ColumnTracks(tracks...)
-	} else {
-		grid.Columns(1).Gap(13)
+		return g.ReadOnly
 	}
-	add := -1
-	active := !g.ReadOnly && (grid.Hovered() || grid.FocusWithin())
-	grid.Children(func() {
-		for i, child := range children {
-			if child == nil {
-				continue
+	readOnlySig := mygo.NewSignal(checkReadOnly())
+	isReadOnly := func() bool {
+		bRev.Get()
+		readOnlySig.Get()
+		return checkReadOnly()
+	}
+
+	gridWidth := mygo.NewSignal[float32](0)
+	horizontal := func() bool {
+		return gridWidth.Get() >= columnsHorizontal
+	}
+	placer := &columnPlacer{
+		width:    gridWidth,
+		readOnly: readOnlySig,
+		checkRO:  checkReadOnly,
+	}
+	host := mygo.Box().Style(style.Width(style.Fill), style.MinWidth(0)).Placer(placer)
+	placer.host = host
+
+	var grid mygo.Element
+	host.Children(func() {
+		grid = mygo.Box()
+		placer.grid = grid
+
+		ratios := mygo.NewMemoFunc(func() []float32 {
+			bRev.Get()
+			if treeRev != nil {
+				treeRev.Get()
 			}
-			col := mygo.Column(v.c).Key(child).MinWidth(0).PaddingX(2)
-			if horizontal {
-				col.ColumnStart(2*i + 1).RowStart(1)
+			s.rev.Get()
+			children := b.Children
+			for _, child := range children {
+				if child != nil {
+					child.revision().Get()
+				}
 			}
-			col.Children(func() {
-				r := v.renderer
-				r.compact = true
-				if child == s.inserted {
-					r.editFocus = &s.focusText
+			shares := columnShares(children)
+			if len(s.from) == len(shares) && len(shares) > 0 {
+				k := s.anim.Get()
+				for i, old := range s.from {
+					shares[i] = old + (shares[i]-old)*k
 				}
-				r.blocks(Blocks{child})
-				if active {
-					mygo.Box(v.c).Key("column wash").Absolute().Left(-4).Right(-4).Top(-4).Bottom(-4).ZIndex(-1).
-						Radius(5).Background(v.ink.Alpha(.035)).IgnoreInput(true).AccessHidden(true)
+				if k >= 1 {
+					s.from = nil
 				}
-				if horizontal && !g.ReadOnly && s.resizing != nil {
-					mygo.Text(v.c, fmt.Sprintf("%.0f%%", 100*ratios[i])).Key("column width").Absolute().Top(-2).Right(-2).
-						PaddingX(5).Radius(6).FontSize(11).FixedLineHeight(18).SingleLine().
-						Background(theme.Color(v.t.Colors.Primary).Alpha(.85)).TextColor(theme.Color(v.t.Colors.PrimaryForeground)).IgnoreInput(true)
+			}
+			return shares
+		}, slices.Equal)
+
+		grid.Style(
+			style.Width(style.Fill), style.MinWidth(0),
+			style.Dynamic(func() style.Attr {
+				if isFolded() {
+					return style.Attr{}
 				}
-				if !s.focusText {
-					s.inserted = nil
+				if horizontal() {
+					rs := ratios.Get()
+					tracks := make([]style.Track, 0, len(rs)*2)
+					for i, share := range rs {
+						if i > 0 {
+							tracks = append(tracks, style.Fixed(columnGap))
+						}
+						tracks = append(tracks, style.Fr(share))
+					}
+					return style.Columns(style.Tracks(tracks...))
 				}
+				return style.Of(style.Columns(style.Repeat(1, style.Fr(1))), style.Gap(13))
+			}),
+		).OnHover(gridHovered.Set)
+
+		mygo.Watch(func() bool {
+			return !horizontal() || isReadOnly()
+		}, func(disable, _ bool) {
+			if disable && s.resizing.Peek() != nil {
+				s.resizing.Set(nil)
+			}
+		})
+
+		active := func() bool {
+			return !isReadOnly() && (gridHovered.Get() || grid.FocusWithin())
+		}
+
+		doInsert := func(at int) {
+			oldRatios := ratios.Peek()
+			s.from = slices.Insert(slices.Clone(oldRatios), at, float32(0))
+			s.inserted = insertColumn(b, at)
+			s.focusText.request()
+			s.anim.Jump(0)
+			s.anim.Set(1)
+			s.rev.Set(s.rev.Peek() + 1)
+			b.bump()
+			v.bumpTree()
+		}
+
+		grid.Children(func() {
+			mygo.Show(func() bool { return !isFolded() }, func() {
+				mygo.For(func() []*Block {
+					bRev.Get()
+					if treeRev != nil {
+						treeRev.Get()
+					}
+					var out []*Block
+					for _, ch := range b.Children {
+						if ch != nil {
+							out = append(out, ch)
+						}
+					}
+					return out
+				}, func(ch *Block) *Block { return ch }, func(child *Block) {
+					indexOf := func() int {
+						bRev.Get()
+						if treeRev != nil {
+							treeRev.Get()
+						}
+						return slices.Index(b.Children, child)
+					}
+					isLast := func() bool {
+						bRev.Get()
+						if treeRev != nil {
+							treeRev.Get()
+						}
+						idx := slices.Index(b.Children, child)
+						return idx >= 0 && idx+1 == len(b.Children)
+					}
+
+					col := mygo.Column().Key(child).Style(
+						style.MinWidth(0), style.Padding(0, 2, 0, 2),
+						style.Dynamic(func() style.Attr {
+							if !horizontal() {
+								return style.Attr{}
+							}
+							idx := indexOf()
+							if idx < 0 {
+								return style.Attr{}
+							}
+							return style.Of(style.ColumnStart(int16(2*idx+1)), style.RowStart(1))
+						}),
+					)
+					col.Children(func() {
+						r := v.renderer
+						r.compact = true
+						if child == s.inserted {
+							r.editFocus = s.focusText
+						}
+						one := Blocks{child}
+						r.blocks(&one)
+						mygo.Show(active, func() {
+							mygo.Box().Key("column wash").Style(
+								style.Position(style.Absolute), style.Left(-4), style.Right(-4), style.Top(-4), style.Bottom(-4),
+								style.ZIndex(-1), style.Radius(5),
+								style.Background(func() style.Color { return v.inkColor().Alpha(.035) }),
+							).IgnoreInput(true).AccessHidden(true)
+						})
+						mygo.Show(func() bool {
+							return horizontal() && !isReadOnly() && s.resizing.Get() != nil
+						}, func() {
+							mygo.Text(func() string {
+								rs := ratios.Get()
+								idx := indexOf()
+								if idx < 0 || idx >= len(rs) {
+									return ""
+								}
+								return fmt.Sprintf("%.0f%%", 100*rs[idx])
+							}).Key("column width").Style(
+								style.Position(style.Absolute), style.Top(-2), style.Right(-2),
+								style.Padding(0, 5, 0, 5), style.Radius(6),
+								style.FontSize(11), style.FixedLineHeight(18), style.SingleLine(true),
+								style.Background(func() style.Color { return theme.Color(v.theme().Colors.Primary).Alpha(.85) }),
+								style.TextColor(func() style.Color { return theme.Color(v.theme().Colors.PrimaryForeground) }),
+							).IgnoreInput(true)
+						})
+						mygo.Show(func() bool {
+							return horizontal() && !isReadOnly() && isLast()
+						}, func() {
+							strip := mygo.Box().Key(struct{ gap *Block }{child}).Style(
+								style.Position(style.Absolute), style.Right(-columnGap), style.Top(0), style.Bottom(0),
+								style.Width(columnGap), style.MinHeight(26),
+							)
+							s.gap(v, strip, child, indexOf, true, gridWidth.Peek, doInsert)
+						})
+					})
+
+					mygo.Show(func() bool {
+						return horizontal() && !isReadOnly() && !isLast()
+					}, func() {
+						strip := mygo.Box().Key(struct{ gap *Block }{child}).Style(
+							style.MinHeight(26),
+							style.Dynamic(func() style.Attr {
+								idx := indexOf()
+								if idx < 0 {
+									return style.Attr{}
+								}
+								return style.Of(style.ColumnStart(int16(2*idx+2)), style.RowStart(1))
+							}),
+						)
+						s.gap(v, strip, child, indexOf, false, gridWidth.Peek, doInsert)
+					})
+				})
 			})
-			if !horizontal || g.ReadOnly {
-				continue
-			}
-			last := i+1 == len(children)
-			gap := func() {
-				strip := mygo.Box(v.c).Key(struct{ gap *Block }{child}).MinHeight(26)
-				if last {
-					strip.Absolute().Right(-columnGap).Top(0).Bottom(0).Width(columnGap)
-				} else {
-					strip.ColumnStart(2*i + 2).RowStart(1)
-				}
-				if s.gap(v, strip, i, width) {
-					add = i + 1
-				}
-			}
-			if last {
-				col.Children(gap)
-			} else {
-				gap()
-			}
-		}
+		})
 	})
-	if add >= 0 {
-		s.from = slices.Insert(ratios, add, 0)
-		s.inserted = insertColumn(v.b, add)
-		s.focusText = true
-		grid.Jump("column widths", 0)
-		v.c.Invalidate()
-	}
 }
 
 func columnShares(children Blocks) []float32 {
@@ -134,6 +303,9 @@ func columnShares(children Blocks) []float32 {
 	for i, child := range children {
 		shares[i] = columnRatio(child)
 		sum += shares[i]
+	}
+	if sum == 0 {
+		return shares
 	}
 	for i := range shares {
 		shares[i] /= sum
@@ -168,82 +340,173 @@ func insertColumn(grid *Block, at int) *Block {
 	return col
 }
 
-func (s *columnMotion) gap(v blockView, strip mygo.Element, i int, width float32) bool {
-	children := v.b.Children
-	last := i+1 == len(children)
-	var add bool
+func (s *columnMotion) gap(v blockView, strip mygo.Element, child *Block, indexOf func() int, last bool, widthFn func() float32, onInsert func(int)) {
+	b := v.b
+	bRev := b.revision()
+	treeRev := v.treeRev
+	stripHovered := mygo.NewSignal(false)
+	strip.OnHover(stripHovered.Set)
+	pinHot := mygo.NewSignal(false)
+
 	strip.Children(func() {
-		hot := false
-		if len(children) < maxColumns && s.resizing == nil {
-			pin := mygo.ButtonBase(v.c).Key("column insert").Absolute().Top(-15).Left(2).Size(16, 16).ZIndex(1).
-				Cursor(mygo.CursorPointer).Label(fmt.Sprintf("在第 %d 栏后新增分栏", i+1))
-			hot = pin.Hovered() || pin.FocusVisible()
-			k := float32(0)
-			if hot {
-				k = pin.AnimateTo("add pin", 1, mygo.Animation{Duration: 150 * time.Millisecond, Ease: mygo.Linear})
-			} else {
-				pin.Jump("add pin", 0)
+		mygo.Show(func() bool {
+			bRev.Get()
+			if treeRev != nil {
+				treeRev.Get()
 			}
-			if hot || strip.Hovered() {
-				pin.Children(func() {
-					glyph := mygo.Box(v.c).Absolute().Size(22, 24).Left(-3).Top(-4).IgnoreInput(true).AccessHidden(true)
-					if hot {
-						glyph.Top(-8).Opacity(k)
-					}
+			return len(b.Children) < maxColumns && s.resizing.Get() == nil
+		}, func() {
+			pinHovered := mygo.NewSignal(false)
+			var pin mygo.Element
+			hot := func() bool {
+				return pinHovered.Get() || (pin.Valid() && pin.FocusVisible())
+			}
+			k := mygo.NewAnimated(0, mygo.Animation{Duration: 150 * time.Millisecond, Ease: mygo.Linear})
+			mygo.Watch(hot, func(isHot, _ bool) {
+				pinHot.Set(isHot)
+				if isHot {
+					k.Set(1)
+				} else {
+					k.Jump(0)
+				}
+			})
+			mygo.OnCleanup(func() { pinHot.Set(false) })
+
+			pin = mygo.ButtonBase().Key("column insert").Style(
+				style.Position(style.Absolute), style.Top(-15), style.Left(2),
+				style.Width(16), style.Height(16), style.ZIndex(1), style.Cursor(style.CursorPointer),
+			).Label(func() string {
+				return fmt.Sprintf("在第 %d 栏后新增分栏", indexOf()+1)
+			}).OnHover(pinHovered.Set).OnClick(func() {
+				if idx := indexOf(); idx >= 0 {
+					onInsert(idx + 1)
+				}
+			})
+
+			pin.Children(func() {
+				mygo.Show(func() bool { return hot() || stripHovered.Get() }, func() {
+					glyph := mygo.Box().Style(
+						style.Position(style.Absolute), style.Left(-3), style.Width(22), style.Height(24),
+						style.Top(func() float32 {
+							if hot() {
+								return -8
+							}
+							return -4
+						}),
+						mygo.LiveOpacity(func() float32 {
+							if hot() {
+								return k.Get()
+							}
+							return 1
+						}),
+					).IgnoreInput(true).AccessHidden(true)
+
+					var drawK float32
+					var drawFill, drawDot style.Color
+					mygo.Effect(func() {
+						drawK = k.Get()
+						drawFill = theme.Color(v.theme().Colors.Link)
+						drawDot = theme.Color(v.theme().Colors.MutedForeground)
+						glyph.Repaint()
+					})
 					glyph.Draw(func(p *mygo.Painter, r mygo.Rect) {
-						drawInsertPin(p, r, true, k, theme.Color(v.t.Colors.Link), theme.Color(v.t.Colors.MutedForeground))
+						drawInsertPin(p, r, true, drawK, drawFill, drawDot)
 					})
 				})
-			}
-			ui.Tooltip(v.c, pin, "新增分栏", ui.TooltipProps{Side: ui.TooltipAbove})
-			add = pin.Clicked()
-		}
+			})
+			ui.Tooltip(pin, "新增分栏", ui.TooltipProps{Side: ui.TooltipAbove})
+		})
+
 		if last {
 			return
 		}
-		edge := mygo.Box(v.c).Key("column resize").Absolute().Left(4).Right(4).Top(0).Bottom(0).Cursor(mygo.CursorResizeColumn).
-			Label(fmt.Sprintf("调整第 %d 栏宽度", i+1))
-		if edge.Pressed() && s.resizing == nil {
-			s.resizing = children[i]
-			v.c.Invalidate()
-		} else if !edge.Pressed() && s.resizing == children[i] {
-			s.resizing = nil
-			v.c.Invalidate()
-		}
-		if hot || strip.Hovered() || edge.Pressed() {
-			top, bottom := float32(8), float32(8)
-			if hot {
-				top, bottom = -6, -14
+
+		edgePressed := mygo.NewSignal(false)
+		var prevWinX, remainder float32
+		edge := mygo.Box().Key("column resize").Style(
+			style.Position(style.Absolute), style.Left(4), style.Right(4), style.Top(0), style.Bottom(0),
+			style.Cursor(style.CursorResizeColumn),
+		).Label(func() string {
+			return fmt.Sprintf("调整第 %d 栏宽度", indexOf()+1)
+		})
+
+		edge.OnPointer(func(e mygo.PointerEvent) {
+			switch e.Kind {
+			case mygo.PointerPress:
+				if e.Button != 0 {
+					return
+				}
+				edgePressed.Set(true)
+				prevWinX = e.Window.X
+				remainder = 0
+				if s.resizing.Peek() == nil {
+					s.resizing.Set(child)
+				}
+			case mygo.PointerMove:
+				if !edgePressed.Peek() {
+					return
+				}
+				dx := e.Window.X - prevWinX
+				prevWinX = e.Window.X
+				width := widthFn()
+				if dx == 0 || width <= 0 {
+					return
+				}
+				i := slices.Index(b.Children, child)
+				if i < 0 || i+1 >= len(b.Children) {
+					return
+				}
+				s.from = nil
+				children := b.Children
+				shares := columnShares(children)
+				pair := shares[i] + shares[i+1]
+				if pair < 2*minColumnRatio {
+					return
+				}
+				raw := max(float32(minColumnRatio), min(pair-minColumnRatio, shares[i]+dx/width+remainder))
+				left := raw
+				tenth := float32(math.Round(float64(raw)*10) / 10)
+				if math.Abs(float64(raw-pair/2)) < .01 {
+					left = pair / 2
+				} else if math.Abs(float64(raw-tenth)) < .01 {
+					left = max(float32(minColumnRatio), min(pair-minColumnRatio, tenth))
+				}
+				remainder = raw - left
+				total := (columnRatio(children[i]) + columnRatio(children[i+1])) / pair
+				setColumnRatio(children[i], left*total)
+				setColumnRatio(children[i+1], (pair-left)*total)
+				s.rev.Set(s.rev.Peek() + 1)
+				b.bump()
+			case mygo.PointerRelease, mygo.PointerCancel:
+				edgePressed.Set(false)
+				remainder = 0
+				if s.resizing.Peek() == child {
+					s.resizing.Set(nil)
+				}
 			}
-			edge.Children(func() {
-				mygo.Box(v.c).Absolute().Left(5).Width(2).Top(top).Bottom(bottom).Radius(1).
-					Background(theme.Color(v.t.Colors.Link)).IgnoreInput(true).AccessHidden(true)
+		})
+
+		edge.Children(func() {
+			mygo.Show(func() bool {
+				return pinHot.Get() || stripHovered.Get() || edgePressed.Get()
+			}, func() {
+				mygo.Box().Style(
+					style.Position(style.Absolute), style.Left(5), style.Width(2), style.Radius(1),
+					style.Top(func() float32 {
+						if pinHot.Get() {
+							return -6
+						}
+						return 8
+					}),
+					style.Bottom(func() float32 {
+						if pinHot.Get() {
+							return -14
+						}
+						return 8
+					}),
+					style.Background(func() style.Color { return theme.Color(v.theme().Colors.Link) }),
+				).IgnoreInput(true).AccessHidden(true)
 			})
-		}
-		remainder := mygo.Local(edge, "unsnapped delta", func() float32 { return 0 })
-		if !edge.Pressed() {
-			*remainder = 0
-		}
-		if dx, _, dragged := edge.Dragged(); dragged && dx != 0 && width > 0 {
-			s.from = nil
-			shares := columnShares(children)
-			pair := shares[i] + shares[i+1]
-			if pair < 2*minColumnRatio {
-				return
-			}
-			raw := max(float32(minColumnRatio), min(pair-minColumnRatio, shares[i]+dx/width+*remainder))
-			left := raw
-			tenth := float32(math.Round(float64(raw)*10) / 10)
-			if math.Abs(float64(raw-pair/2)) < .01 {
-				left = pair / 2
-			} else if math.Abs(float64(raw-tenth)) < .01 {
-				left = max(float32(minColumnRatio), min(pair-minColumnRatio, tenth))
-			}
-			*remainder = raw - left
-			total := (columnRatio(children[i]) + columnRatio(children[i+1])) / pair
-			setColumnRatio(children[i], left*total)
-			setColumnRatio(children[i+1], (pair-left)*total)
-		}
+		})
 	})
-	return add
 }
