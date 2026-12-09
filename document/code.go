@@ -139,7 +139,8 @@ func (code *Code) draw(v blockView) {
 			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(32),
 			s.Padding(func() s.Edges {
 				start, end, _ := h.headerInsets(boxWidth())
-				return s.Pad(h.geo().HeaderInset, end, 0, start)
+				// Center the row at y=19, the center of the fold button.
+				return s.Pad(6, end, 0, start)
 			}),
 			s.Align(s.Center), s.ZIndex(1),
 		)
@@ -213,11 +214,12 @@ func (h codeHeader) caption(gap func() float32, focusSource func()) *mygo.TextIn
 		}
 		return "代码块"
 	})
+	captionHeight := func() float32 { return h.geo().CaptionHeight }
 	field.Style(
 		s.Grow(1), s.Basis(0), s.MinWidth(0),
-		s.Height(func() float32 { return h.geo().CaptionHeight }),
+		s.Height(captionHeight),
 		s.MarginEnd(gap), s.Padding(0),
-		s.FontSize(13), s.FontWeight(400), s.FixedLineHeight(30),
+		s.FontSize(13), s.FontWeight(400), s.FixedLineHeight(captionHeight),
 		s.TextColor(func() s.Color { return theme.Color(h.colors().Caption) }),
 		s.CaretColor(func() s.Color { return theme.Color(h.colors().Caret) }),
 		s.SelectionColor(func() s.Color { return theme.Color(h.colors().Selection) }),

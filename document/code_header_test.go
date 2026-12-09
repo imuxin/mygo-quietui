@@ -153,6 +153,23 @@ func TestQuietCodeHeaderAndFold(t *testing.T) {
 			}
 			click(t, w, "代码块名称")
 			w.Command("selectAll")
+			img = w.Image()
+			// Sample the selection above and below the filename glyphs at 2×.
+			caption = bounds(t, w, "代码块名称")
+			xPixel := int(2 * (caption.X + 2))
+			bg := img.RGBAAt(xPixel, int(2*(box.Y+2)))
+			first, last := -1, -1
+			for y := int(2 * (box.Y + 2)); y < int(2*(box.Y+tc.folded-2)); y++ {
+				if img.RGBAAt(xPixel, y) != bg {
+					if first == -1 {
+						first = y
+					}
+					last = y
+				}
+			}
+			if got, want := float32(first+last+1)/4, fold.Center().Y; first == -1 || got != want {
+				t.Errorf("selected caption center = %g, disclosure center = %g (pixels %d through %d)", got, want, first, last)
+			}
 			w.Type("renamed.py")
 			if code.Caption != "renamed.py" || !block.Folded {
 				t.Fatal("editing a folded caption changed the disclosure state")
