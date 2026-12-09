@@ -198,22 +198,7 @@ func (g *gridView) sheetTable() {
 			}
 		}, slices.Equal[[]mygo.SortOrder])
 
-		// Work around upstream mygo choice.extend / choice.all including Header rows:
-		// strip any non-record keys (group headers, trailing add row) before paint.
-		mygo.WatchFunc(func() []string {
-			rows := rowsMemo.Get()
-			var bad []string
-			for _, it := range rows.items {
-				if (it.addRow || it.recordID == "") && s.selection.Has(it.key) {
-					bad = append(bad, it.key)
-				}
-			}
-			return bad
-		}, func(bad, _ []string) {
-			for _, k := range bad {
-				s.selection.Set(k, false)
-			}
-		}, slices.Equal[[]string])
+		s.watchRecordSelection(rowsMemo)
 
 		if s.focusGridNext {
 			table.Rows.Focus()
@@ -239,21 +224,19 @@ func (g *gridView) sheetTable() {
 				}
 				g.gridTextInput(table, ev.Text)
 			case mygo.InputCommand:
-				if ev.Text == "selectAll" && s.edit.Peek() == nil && table.Rows.Focused() {
-					g.selectAllRecords(rowsMemo)
+				if ev.Text == "selectAll" && table.Rows.Focused() {
+					s.selectAllRecords(rowsMemo)
 				}
 			}
 		})
 
-		table.OnKey(func(k mygo.KeyEvent) bool {
-			if s.edit.Peek() != nil || (table.Rows.FocusWithin() && !table.Rows.Focused() && g.c.FocusTakesText()) {
+		table.Rows.OnKey(func(k mygo.KeyEvent) bool {
+			if s.edit.Peek() != nil || (!table.Rows.Focused() && g.c.FocusTakesText()) {
 				// Work around upstream mygo List/Table key handlers processing keys
-				// bubbling from a focused child text input: absorb navigation and
-				// selection keys while letting window shortcuts continue to bubble.
+				// bubbling from a focused child text input: attach before CellSelect's
+				// handler on table.Rows so navigation/selection keys are absorbed while
+				// window shortcuts continue to bubble.
 				return tableNavKey(k)
-			}
-			if !table.Rows.FocusWithin() {
-				return false
 			}
 			return g.gridKey(table, rowsMemo, k, table.Rows.Focused())
 		})
@@ -273,10 +256,32 @@ func tableNavKey(k mygo.KeyEvent) bool {
 		mygo.KeyEnter, mygo.KeySpace, mygo.KeyF2:
 		return true
 	}
-	return k.Mods == 0 && k.Key != mygo.KeyEscape && k.Key != mygo.KeyTab
+	return k.Mods&^mygo.Shift == 0 && k.Key != mygo.KeyEscape && k.Key != mygo.KeyTab
 }
 
-func (g *gridView) selectAllRecords(rowsMemo *mygo.Memo[computedRows]) {
+// watchRecordSelection works around upstream mygo choice.extend / choice.all
+// including Header rows by stripping non-record keys before paint.
+func (s *blockState) watchRecordSelection(rowsMemo *mygo.Memo[computedRows]) {
+	mygo.WatchFunc(func() []string {
+		rows := rowsMemo.Get()
+		var bad []string
+		for _, it := range rows.items {
+			if (it.addRow || it.recordID == "") && s.selection.Has(it.key) {
+				bad = append(bad, it.key)
+			}
+		}
+		return bad
+	}, func(bad, _ []string) {
+		for _, k := range bad {
+			s.selection.Set(k, false)
+		}
+	}, slices.Equal[[]string])
+}
+
+func (s *blockState) selectAllRecords(rowsMemo *mygo.Memo[computedRows]) {
+	if s.edit.Peek() != nil {
+		return
+	}
 	rows := rowsMemo.Peek()
 	keys := make([]string, 0, len(rows.items))
 	for _, it := range rows.items {
@@ -284,13 +289,20 @@ func (g *gridView) selectAllRecords(rowsMemo *mygo.Memo[computedRows]) {
 			keys = append(keys, it.key)
 		}
 	}
-	g.s.selection.Replace(keys...)
-	if len(keys) > 0 && !g.s.selection.PeekHas(g.s.cursor.Peek()) {
-		g.s.cursor.Set(keys[0])
+	s.selection.Replace(keys...)
+	if len(keys) > 0 && !s.selection.PeekHas(s.cursor.Peek()) {
+		s.cursor.Set(keys[0])
 	}
-	c := g.s.cells.Peek()
+	c := s.cells.Peek()
 	c.All = true
-	g.s.cells.Set(c)
+	s.cells.Set(c)
+}
+
+func (s *blockState) collapseMultiRowOnPress(rowKey string) {
+	if s.edit.Peek() == nil && s.selection.PeekLen() > 1 && s.selection.PeekHas(rowKey) {
+		s.selection.Replace(rowKey)
+		s.cursor.Set(rowKey)
+	}
 }
 
 func (g *gridView) selectionFill(th *token.Theme, focused bool) mygostyle.Color {
@@ -719,10 +731,8 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsMemo
 	var pressX, pressY float32
 	var editOnUp bool
 	box.ObserveInput(func(ev mygo.InputEvent) {
-		if ev.Kind == mygo.InputPointerDown && ev.Button == 0 && ev.Mods == 0 && ev.Clicks < 2 &&
-			g.s.edit.Peek() == nil && g.s.selection.PeekLen() > 1 && g.s.selection.PeekHas(item.key) {
-			g.s.selection.Replace(item.key)
-			g.s.cursor.Set(item.key)
+		if ev.Kind == mygo.InputPointerDown && ev.Button == 0 && ev.Mods == 0 && ev.Clicks < 2 {
+			g.s.collapseMultiRowOnPress(item.key)
 		}
 		if f.Kind == Checkbox || f.Kind == Rating || f.readOnly() {
 			return
@@ -1030,7 +1040,7 @@ func (g *gridView) gridKey(table *mygo.TableElement[sheetRow, string], rowsMemo 
 	switch k.Key {
 	case mygo.KeyA:
 		if k.Mods == mygo.Cmd && rowsFocused {
-			g.selectAllRecords(rowsMemo)
+			g.s.selectAllRecords(rowsMemo)
 			return true
 		}
 		return false

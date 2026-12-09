@@ -354,8 +354,18 @@ func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
 	clickCell(t, gtt, "人月神话")
 	gtt.Key(mygo.Shift, mygo.KeyDown)
 	gtt.Frame()
-	if !gtt.HasText("已选 2 条记录") {
-		t.Fatalf("grouped Shift+Down across header = %v, want 已选 2 条记录", gtt.Texts())
+	if !containingCell(t, gtt, "人月神话").Selected || !containingCell(t, gtt, "沉思录").Selected {
+		t.Fatalf("grouped Shift+Down did not select across group header")
+	}
+	for _, n := range gtt.AccessAll() {
+		if n.Role == mygo.RoleRow && n.Name == "平静" && n.Selected {
+			t.Fatalf("grouped Shift+Down selected group header row: %+v", n)
+		}
+	}
+	gtt.Key(mygo.Cmd, mygo.KeyC)
+	gtt.Frame()
+	if got := gtt.Clipboard(); got != "人月神话\n沉思录" {
+		t.Fatalf("grouped Shift+Down Cmd+C = %q, want %q", got, "人月神话\n沉思录")
 	}
 	gtt.Key(mygo.Cmd, mygo.KeyA)
 	gtt.Frame()
@@ -369,8 +379,11 @@ func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
 	ftt.Key(mygo.Shift, mygo.KeyDown)
 	ftt.Key(0, mygo.KeyDown)
 	ftt.Frame()
-	if containingCell(t, ftt, "深度工作").Selected || !containingCell(t, ftt, "人月神话").Selected {
-		t.Fatalf("bubbled editor keys mutated table selection")
+	if containingCell(t, ftt, "深度工作").Selected {
+		t.Fatalf("bubbled editor keys mutated table selection while editing")
 	}
 	press(ftt, mygo.KeyEscape)
+	if containingCell(t, ftt, "深度工作").Selected || !containingCell(t, ftt, "人月神话").Selected {
+		t.Fatalf("bubbled editor keys shifted selection away from edited cell")
+	}
 }

@@ -283,7 +283,7 @@ func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
 		t.Fatal("clicking outside table did not exit cell editing")
 	}
 
-	// Viewport (reading editor / richtext.EditorBase) also supports caret-at-end and Tab stepping.
+	// Viewport (reading mode) also supports caret-at-end and Tab stepping in table cells.
 	vt := NewTable(1, 2)
 	vt.At(0, 0).Blocks = Blocks{P("甲")}
 	vt.At(0, 1).Blocks = Blocks{P("乙")}
@@ -418,7 +418,7 @@ func TestTableMultiCellDragEditEdgeBarsAndDelete(t *testing.T) {
 		t.Fatalf("all-column delete left %d columns, want 1", table.Columns())
 	}
 
-	// 6. Viewport (richtext.EditorBase) also supports dragging out of an editing cell into multi-cell selection.
+	// 6. Viewport (reading mode) also supports dragging out of an editing cell into multi-cell selection.
 	vt := NewTable(2, 2)
 	vt.At(0, 0).Blocks = Blocks{P("甲")}
 	vt.At(0, 1).Blocks = Blocks{P("乙")}
