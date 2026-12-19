@@ -42,25 +42,22 @@ func (s *sidebarState) local(p mygo.Point) mygo.Point {
 	return mygo.Point{X: p.X + s.viewport.X - s.bounds.X, Y: p.Y + s.viewport.Y - s.bounds.Y}
 }
 
-func (s *sidebarState) arm(at mygo.Point) bool {
-	p := s.local(at)
-	for i, r := range s.rows {
-		if !r.contains(p) {
-			continue
-		}
-		if r.entry.ID == s.renameID {
-			return false
-		}
-		s.drag = &sidebarDrag{id: r.entry.ID, start: at, at: at, flat: s.flat,
-			grab: mygo.Point{X: p.X - r.box.X, Y: p.Y - r.box.Y}, original: r, from: i, slot: i,
-			depth: r.depth, initialDepth: r.depth, initialX: at.X, parent: r.parent, width: r.box.W}
-		end := subtreeEnd(s.rows, i)
-		if end < len(s.rows) && s.rows[end].parent == r.parent {
-			s.drag.next = s.rows[end].entry.ID
-		}
-		return true
+func (s *sidebarState) arm(id string, at mygo.Point) {
+	i, ok := s.index[id]
+	if !ok || id == s.renameID {
+		return
 	}
-	return false
+	r, p := s.rows[i], s.local(at)
+	if !r.contains(p) {
+		return
+	}
+	s.drag = &sidebarDrag{id: r.entry.ID, start: at, at: at, flat: s.flat,
+		grab: mygo.Point{X: p.X - r.box.X, Y: p.Y - r.box.Y}, original: r, from: i, slot: i,
+		depth: r.depth, initialDepth: r.depth, initialX: at.X, parent: r.parent, width: r.box.W}
+	end := subtreeEnd(s.rows, i)
+	if end < len(s.rows) && s.rows[end].parent == r.parent {
+		s.drag.next = s.rows[end].entry.ID
+	}
 }
 
 func (s *sidebarState) remainingRows() []sidebarRow {
@@ -85,10 +82,10 @@ func (s *sidebarState) ghost() mygo.Rect {
 		x = d.original.box.X
 	}
 	l := max(0, d.lift.p)
-	return mygo.Rect{X: x - 3*l, Y: p.Y - d.grab.Y - l, W: d.width + 6*l, H: sidebarRowHeight}
+	return mygo.Rect{X: x - 3*l, Y: p.Y - d.grab.Y - l, W: d.width + 6*l, H: s.rowHeight}
 }
 
-func (s *sidebarState) pointer(ev mygo.PointerEvent, now time.Time, props SidebarProps) bool {
+func (s *sidebarState) pointer(id string, ev mygo.PointerEvent, now time.Time, props SidebarProps) bool {
 	if ev.Button != 0 {
 		return false
 	}
@@ -105,7 +102,11 @@ func (s *sidebarState) pointer(ev mygo.PointerEvent, now time.Time, props Sideba
 	at := mygo.Point{X: ev.Window.X - s.viewport.X, Y: ev.Window.Y - s.viewport.Y}
 	switch ev.Kind {
 	case mygo.PointerPress:
-		return props.OnMove != nil && s.arm(at)
+		if props.OnMove != nil {
+			s.arm(id, at)
+		}
+		// Arming captures the pointer but does not move any row.
+		return false
 	case mygo.PointerMove, mygo.PointerRelease, mygo.PointerCancel:
 		d := s.drag
 		if d == nil {
@@ -123,12 +124,16 @@ func (s *sidebarState) pointer(ev mygo.PointerEvent, now time.Time, props Sideba
 			s.project(s.remainingRows(), props, now)
 		}
 		if ev.Kind == mygo.PointerRelease {
-			if !d.started && s.inside(at) && d.original.contains(s.local(at)) {
-				s.click = d.id
+			if !d.started {
+				s.drag = nil
+				if i, ok := s.index[d.id]; ok && s.renameID != d.id && s.inside(at) && s.rows[i].contains(s.local(at)) {
+					s.activate(props, s.rows[i].entry)
+				}
+				return false
 			}
 			s.release(props, !s.inside(at))
 		}
-		return true
+		return d.started
 	}
 	return false
 }
@@ -141,7 +146,7 @@ func (s *sidebarState) project(rows []sidebarRow, props SidebarProps, now time.T
 		return false
 	}
 	p := s.local(d.at)
-	y := p.Y - d.grab.Y + sidebarRowHeight/2
+	y := p.Y - d.grab.Y + s.rowHeight/2
 	d.slot = min(d.slot, len(rows))
 	if !s.inside(d.at) {
 		d.hover = ""
@@ -156,7 +161,7 @@ func (s *sidebarState) project(rows []sidebarRow, props SidebarProps, now time.T
 			if i >= d.from {
 				laid++
 			}
-			if float32(laid)*sidebarPitch+sidebarRowHeight/2 < y {
+			if float32(laid)*s.pitch()+s.rowHeight/2 < y {
 				d.slot++
 			}
 		}
@@ -165,12 +170,12 @@ func (s *sidebarState) project(rows []sidebarRow, props SidebarProps, now time.T
 	gaps := groupGaps(rows)
 	if d.original.heading() {
 		d.slot = len(rows)
-		nearest := absSidebar(float32(len(rows))*sidebarPitch + gaps[len(rows)] + sidebarRowHeight/2 - y)
+		nearest := absSidebar(float32(len(rows))*s.pitch() + gaps[len(rows)] + s.rowHeight/2 - y)
 		for i, r := range rows {
 			if r.depth != 0 {
 				continue
 			}
-			distance := absSidebar(float32(i)*sidebarPitch + gaps[i+1] + sidebarRowHeight/2 - y)
+			distance := absSidebar(float32(i)*s.pitch() + gaps[i+1] + s.rowHeight/2 - y)
 			if distance < nearest {
 				nearest, d.slot = distance, i
 			}
@@ -182,9 +187,9 @@ func (s *sidebarState) project(rows []sidebarRow, props SidebarProps, now time.T
 		if r.entry.Children == nil || p.X < r.indent() {
 			continue
 		}
-		top := float32(i)*sidebarPitch + gaps[i+1]
+		top := float32(i)*s.pitch() + gaps[i+1]
 		if i >= d.slot {
-			top += sidebarPitch
+			top += s.pitch()
 		}
 		if old, ok := s.index[r.entry.ID]; ok {
 			visible := s.rows[old]
@@ -193,7 +198,7 @@ func (s *sidebarState) project(rows []sidebarRow, props SidebarProps, now time.T
 			}
 			top = visible.box.Y
 		}
-		if p.Y <= top+5 || p.Y >= top+26 {
+		if p.Y <= top+5 || p.Y >= top+s.rowHeight-4 {
 			continue
 		}
 		id := r.entry.ID
@@ -211,13 +216,13 @@ func (s *sidebarState) project(rows []sidebarRow, props SidebarProps, now time.T
 		return false
 	}
 	d.hover = ""
-	slotY := float32(d.slot)*sidebarPitch + gaps[d.slot]
-	if y < slotY || y > slotY+sidebarPitch {
+	slotY := float32(d.slot)*s.pitch() + gaps[d.slot]
+	if y < slotY || y > slotY+s.pitch() {
 		index := 0
 		for i := range rows {
-			mid := float32(i)*sidebarPitch + gaps[i+1] + sidebarRowHeight/2
+			mid := float32(i)*s.pitch() + gaps[i+1] + s.rowHeight/2
 			if i >= d.slot {
-				mid += sidebarPitch
+				mid += s.pitch()
 			}
 			if y > mid {
 				index++
@@ -282,9 +287,9 @@ func (s *sidebarState) release(props SidebarProps, cancel bool) {
 			}
 			for i, r := range rows {
 				row := r.box
-				row.Y = float32(i) * sidebarPitch
+				row.Y = float32(i) * s.pitch()
 				if i >= to {
-					row.Y += sidebarPitch
+					row.Y += s.pitch()
 				}
 				s.fx[r.entry.ID].pos = springAt(row)
 			}
@@ -335,21 +340,21 @@ func (s *sidebarState) dropMotion(f *sidebarFrame, gaps []float32, width float32
 	var slot, zone mygo.Rect
 	if d != nil {
 		x := float32(max(0, d.depth-1)) * sidebarIndent
-		y := float32(d.slot)*sidebarPitch + gaps[d.slot]
+		y := float32(d.slot)*s.pitch() + gaps[d.slot]
 		d.width = max(0, width-x)
 		if receiver >= 0 {
 			d.width = max(0, d.width-8)
 			r := s.rows[receiver]
-			bottom := r.box.Y + sidebarRowHeight
+			bottom := r.box.Y + s.rowHeight
 			for _, child := range s.rows[receiver:end] {
-				bottom = max(bottom, child.box.Y+sidebarRowHeight)
+				bottom = max(bottom, child.box.Y+s.rowHeight)
 			}
 			if d.slot > receiver && d.slot <= end {
-				bottom = max(bottom, y+sidebarRowHeight)
+				bottom = max(bottom, y+s.rowHeight)
 			}
 			zone = mygo.Rect{X: r.indent() - 3, Y: r.box.Y - 3, W: width - r.indent() + 3, H: bottom - r.box.Y + 6}
 		}
-		slot = mygo.Rect{X: x, Y: y, W: d.width, H: sidebarRowHeight}
+		slot = mygo.Rect{X: x, Y: y, W: d.width, H: s.rowHeight}
 		f.fade(&d.lift, 1, 520, 24)
 		if !d.flat && s.inside(d.at) {
 			delta := float32(0)

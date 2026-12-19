@@ -117,6 +117,70 @@ func (fx *sidebarFX) step(f *sidebarFrame, id, hot string) {
 	f.fade(&fx.pop, 1, 600, 15)
 }
 
+// Hover and selection move on a stable tree. Only layout changes (folds,
+// dragging, resizing) require visiting the other rows.
+func (s *sidebarState) feedback(selected string) {
+	if s.layoutMoving {
+		s.wakeAndReconcile()
+		return
+	}
+	now := s.now()
+	if !s.loop.Running() {
+		s.last = now
+	}
+	s.stepFeedback(now, selected)
+	if s.moving {
+		s.loop.Start()
+	}
+}
+
+func (s *sidebarState) stepFeedback(now time.Time, selected string) {
+	f := s.frame(now, false)
+	for id := range s.fading {
+		fx, rs := s.fx[id], s.rowSigs[id]
+		if fx == nil || rs == nil {
+			delete(s.fading, id)
+			continue
+		}
+		fx.step(&f, id, s.hotID)
+		rs.hot.Set(sidebarUnit(fx.hover.p))
+		rs.el.Repaint()
+		if fx.hover.v == 0 && fx.hover.p == 0 && id != s.hotID {
+			delete(s.fading, id)
+		}
+	}
+	changed := selected != s.lastSelected
+	if changed || s.pill.travel {
+		_, hasFocus := s.index[s.lastFocused]
+		if changed {
+			if prev := s.rowSigs[s.lastSelected]; prev != nil {
+				prev.selected.Set(false)
+				if !hasFocus {
+					prev.syncAccess(false)
+				}
+				prev.el.Repaint()
+			}
+			s.lastSelected = selected
+		}
+		if i, ok := s.index[selected]; ok {
+			s.pill.selectRow(&f, selected, s.rows[i].box)
+			if changed {
+				next := s.rowSigs[selected]
+				next.selected.Set(true)
+				if !hasFocus {
+					next.syncAccess(true)
+				}
+				next.el.ScrollIntoView(mygo.ScrollIntoViewOptions{})
+				next.el.Repaint()
+			}
+		} else {
+			s.pill = sidebarPill{}
+		}
+		s.listEl.Repaint()
+	}
+	s.moving = f.moving
+}
+
 type sidebarPill struct {
 	id     string
 	pos    sidebarSpring
@@ -148,15 +212,15 @@ type sidebarDrawer struct {
 	h, from, elapsed, duration float32
 }
 
-func (d *sidebarDrawer) step(dt, span, full float32) bool {
-	span = min(full, max(min(sidebarPitch, full), span))
+func (d *sidebarDrawer) step(dt, span, full, pitch float32) bool {
+	span = min(full, max(min(pitch, full), span))
 	var goal float32
 	if d.opening {
 		goal = span
 	}
 	if d.duration == 0 {
 		d.from = min(d.h, span)
-		d.duration = min(.25, max(.15, .13+float32(.012*absSidebar(goal-d.from)/sidebarPitch)))
+		d.duration = min(.25, max(.15, .13+float32(.012*absSidebar(goal-d.from)/pitch)))
 		if !d.opening {
 			d.duration *= .8
 		}
@@ -171,18 +235,21 @@ func (d *sidebarDrawer) step(dt, span, full float32) bool {
 }
 
 type sidebarRow struct {
-	entry           Entry
-	parent          string
-	depth           int
-	open            bool
-	box             mygo.Rect
-	layoutY, reveal float32
-	clipped         bool
-	lo, hi          float32
+	entry                Entry
+	parent               string
+	depth                int
+	posInSet, setSize    int
+	open                 bool
+	box                  mygo.Rect
+	layoutY, reveal, gap float32
+	clipped              bool
+	lo, hi               float32
 }
 
 func (r sidebarRow) indent() float32 { return float32(max(0, r.depth-1)) * sidebarIndent }
 func (r sidebarRow) heading() bool   { return r.depth == 0 && r.entry.Children != nil }
+
+func (s *sidebarState) pitch() float32 { return s.rowHeight + 1 }
 
 func (r *sidebarRow) revealIn(top, h float32, index int) {
 	lo, hi := top, top+h
@@ -190,7 +257,7 @@ func (r *sidebarRow) revealIn(top, h float32, index int) {
 		lo, hi = max(lo, r.lo), min(hi, r.hi)
 	}
 	r.clipped, r.lo, r.hi = true, lo, hi
-	x := sidebarUnit((h - float32(index)*sidebarPitch) / (sidebarPitch * float32(.7)))
+	x := sidebarUnit((h - float32(index)*(r.box.H+1)) / ((r.box.H + 1) * float32(.7)))
 	r.reveal = min(r.reveal, x*x*(3-2*x))
 }
 
@@ -234,7 +301,7 @@ func (s *sidebarState) syncDrawers(rows []sidebarRow, held string) bool {
 		if old := s.drawers[id]; old != nil {
 			h = old.h
 		} else if !opening {
-			h = float32(len(children)) * sidebarPitch
+			h = float32(len(children)) * s.pitch()
 		}
 		d := &sidebarDrawer{opening: opening, anchor: anchor, h: h}
 		if !opening {
@@ -278,10 +345,10 @@ func (s *sidebarState) drawDrawer(f *sidebarFrame, rows []sidebarRow, id string,
 	if d.opening {
 		count = end - first
 	}
-	full := float32(count) * sidebarPitch
+	full := float32(count) * s.pitch()
 	// Quiet pads the viewport band by one screen for a scroll during a fold.
 	span := s.viewport.Y + s.viewport.H - s.bounds.Y + max(s.viewport.H, 200) - top
-	if d.step(f.dt, span, full) && !f.still {
+	if d.step(f.dt, span, full, s.pitch()) && !f.still {
 		f.moving = true
 	} else {
 		delete(s.drawers, id)
@@ -297,11 +364,11 @@ func (s *sidebarState) drawDrawer(f *sidebarFrame, rows []sidebarRow, id string,
 		shift -= full
 	} else {
 		for i, r := range d.rows {
-			y := top + float32(i)*sidebarPitch
+			y := top + float32(i)*s.pitch()
 			if y >= top+d.h {
 				break
 			}
-			r.box = mygo.Rect{X: r.indent(), Y: y, W: width - r.indent(), H: sidebarRowHeight}
+			r.box = mygo.Rect{X: r.indent(), Y: y, W: width - r.indent(), H: s.rowHeight}
 			r.clipped, r.reveal = false, 1
 			r.revealIn(top, d.h, i)
 			s.closing = append(s.closing, r)
@@ -339,21 +406,21 @@ func (s *sidebarState) layout(f *sidebarFrame, rows []sidebarRow, width float32,
 			receiver, afterReceiver = i, subtreeEnd(rows, i)
 		}
 	}
-	height := float32(len(rows))*sidebarPitch + gaps[len(rows)]
+	height := float32(len(rows))*s.pitch() + gaps[len(rows)]
 	if d != nil {
-		height += sidebarPitch
+		height += s.pitch()
 	}
 	for i := range rows {
 		r := &rows[i]
-		x, y := r.indent(), float32(i)*sidebarPitch+gaps[i+1]
+		x, y := r.indent(), float32(i)*s.pitch()+gaps[i+1]
 		w := max(0, width-x)
 		if d != nil && i >= d.slot {
-			y += sidebarPitch
+			y += s.pitch()
 		}
 		if i >= receiver && i < afterReceiver {
 			w = max(0, w-8)
 		}
-		to := mygo.Rect{X: x, Y: y, W: w, H: sidebarRowHeight}
+		to := mygo.Rect{X: x, Y: y, W: w, H: s.rowHeight}
 		fx := s.fx[r.entry.ID]
 		if fx == nil {
 			fx = &sidebarFX{pos: springAt(to), pop: sidebarFade{p: 1}}
@@ -369,7 +436,7 @@ func (s *sidebarState) layout(f *sidebarFrame, rows []sidebarRow, width float32,
 			if d != nil && i >= d.from {
 				laid++
 			}
-			originY = float32(laid) * sidebarPitch
+			originY = float32(laid) * s.pitch()
 		}
 		fx.pos.relativeTo(originY)
 		if started && fx.lift.p < .005 {
@@ -382,7 +449,7 @@ func (s *sidebarState) layout(f *sidebarFrame, rows []sidebarRow, width float32,
 	s.closing = s.closing[:0]
 	if folded := s.drawers[held]; folded != nil && folded.anchor >= 0 {
 		at := min(folded.anchor, len(rows))
-		top := float32(at+1)*sidebarPitch + gaps[min(at+1, len(rows))]
+		top := float32(at+1)*s.pitch() + gaps[min(at+1, len(rows))]
 		height += s.drawDrawer(f, rows, held, top, width, at, at)
 	}
 	for i := range rows {
@@ -392,7 +459,7 @@ func (s *sidebarState) layout(f *sidebarFrame, rows []sidebarRow, width float32,
 			if drawer.opening {
 				end = subtreeEnd(rows, i)
 			}
-			height += s.drawDrawer(f, rows, r.entry.ID, r.layoutY+sidebarPitch, width, i+1, end)
+			height += s.drawDrawer(f, rows, r.entry.ID, r.layoutY+s.pitch(), width, i+1, end)
 		}
 	}
 	for id := range s.fx {

@@ -64,12 +64,12 @@ func TestSidebarReferenceFrames(t *testing.T) {
 		{true, 0, 310, 620, .125, .25, 271.25}, {false, 620, 310, 620, .1, .2, 38.75},
 	} {
 		d := sidebarDrawer{opening: sample.open, h: sample.from}
-		if !d.step(sample.dt, sample.span, sample.full) {
+		if !d.step(sample.dt, sample.span, sample.full, sidebarPitch) {
 			t.Fatal("drawer finished at half time")
 		}
 		closeSidebarValue(t, d.duration, sample.duration)
 		closeSidebarValue(t, d.h, sample.height)
-		d.step(sample.duration, sample.span, sample.full)
+		d.step(sample.duration, sample.span, sample.full, sidebarPitch)
 		if sample.open {
 			closeSidebarValue(t, d.h, sample.full)
 		} else {

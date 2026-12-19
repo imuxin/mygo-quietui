@@ -22,6 +22,8 @@ type Entry struct {
 	ID, Title string
 	Icon      icon.Name
 	Children  []Entry
+	Detail    string // trailing text, replaced by actions on hover
+	Marked    bool   // status dot in the leading icon slot
 }
 
 // SidebarProps connects a sidebar to the caller's tree. Selected and OnSelect
@@ -49,7 +51,26 @@ type SidebarProps struct {
 	New      func(Entry) []quiet.MenuItem
 	Renaming string
 	OnRename func(id, title string, commit bool)
+
+	// SelectedWhen tracks selection independently of tree edits. It takes precedence over Selected.
+	SelectedWhen func() string
+	// ToggleFolders makes the whole folder row a disclosure instead of navigating to it.
+	ToggleFolders bool
+	// OnExpand notifies the owner after a click, arrow key or drag changes Expanded.
+	OnExpand        func(id string, open bool)
+	RowHeight       float32 // defaults to 30
+	SelectedOpacity float32 // defaults to Quiet's selection wash
+	// BindRow can attach a context menu and return custom trailing buttons
+	// in place of Menu/New. It runs once per mounted row, keyed by ID.
+	BindRow func(id string, row mygo.Element) RowActions
+	// Editor supplies a caller-owned full-width input for Renaming, including
+	// focus, keyboard handling and commit. The default uses OnRename.
+	Editor func(id string, titleInset float32) mygo.Element
 }
+
+// RowActions renders up to two buttons. Bind a popup to open so the bar
+// remains visible while the pointer moves from the trigger into its menu.
+type RowActions func(open *mygo.Signal[bool], size float32)
 
 // Sidebar builds a scrollable tree, filling its parent's height by default.
 // Set Height for a fixed viewport or Grow(1) below a header in a bounded
@@ -65,7 +86,7 @@ func Sidebar(entries []Entry, props ...SidebarProps) mygo.Element {
 	return sidebarMount(
 		func() []Entry { return entries },
 		func() SidebarProps { return p },
-		false,
+		p.SelectedWhen != nil,
 		nil,
 	)
 }
@@ -118,6 +139,7 @@ func sidebarMount(entriesFn func() []Entry, propsFn func() SidebarProps, reactiv
 		style.Width(style.Fill),
 		style.Height(style.Fill),
 		style.MinHeight(0),
+		style.TextColor(func() style.Color { return theme.Color(s.getTheme().Colors.MutedForeground) }),
 	).Role(mygo.RoleTree).Label("侧栏导航")
 	if !root.Valid() {
 		return root
@@ -130,17 +152,29 @@ func sidebarMount(entriesFn func() []Entry, propsFn func() SidebarProps, reactiv
 	root.OnKey(s.onKey)
 
 	if reactive {
-		first := true
-		mygo.WatchFunc(func() sidebarSnapshot {
-			return sidebarSnapshot{entries: s.entriesFn(), props: s.propsFn()}
-		}, func(snap, _ sidebarSnapshot) {
-			if first {
-				first = false
-				s.reconcileWith(s.now(), false, snap.entries, snap.props)
-				return
+		tree := mygo.NewMemo(func() *sidebarSnapshot {
+			return &sidebarSnapshot{entries: entriesFn(), props: propsFn()}
+		})
+		type view struct {
+			*sidebarSnapshot
+			selected string
+		}
+		mygo.Watch(func() view {
+			v := view{sidebarSnapshot: tree.Get()}
+			if v.props.SelectedWhen != nil {
+				v.selected = v.props.SelectedWhen()
 			}
-			s.wakeAndReconcileWith(snap.entries, snap.props)
-		}, nil)
+			return v
+		}, func(v, prev view) {
+			switch {
+			case prev.sidebarSnapshot == nil:
+				s.reconcileWith(s.now(), false, v.entries, v.props)
+			case v.sidebarSnapshot == prev.sidebarSnapshot:
+				s.feedback(v.selected)
+			default:
+				s.wakeAndReconcileWith(v.entries, v.props)
+			}
+		})
 	} else {
 		s.reconcileWith(s.now(), false, s.entriesFn(), s.propsFn())
 	}
@@ -225,6 +259,7 @@ type sidebarRowSig struct {
 	id             string
 	el             mygo.Element
 	row            *mygo.Signal[sidebarRow]
+	actions        *mygo.Memo[float32]
 	hot            *mygo.Signal[float32]
 	glow           *mygo.Signal[float32]
 	lift           *mygo.Signal[float32]
@@ -272,31 +307,34 @@ type sidebarState struct {
 	getTheme  func() *token.Theme
 	entriesFn func() []Entry
 	propsFn   func() SidebarProps
+	bindRow   func(string, mygo.Element) RowActions
 	clockFn   func() time.Time
 
-	rootEl, listEl     mygo.Element
-	rootSize, listSize mygo.Reader[mygo.Size]
-	measuredW          float32
+	rootEl, listEl                        mygo.Element
+	rootSize, listSize                    mygo.Reader[mygo.Size]
+	measuredW, rowHeight, selectedOpacity float32
+	fading                                map[string]bool
+	layoutMoving                          bool
 
-	expanded                       map[string]bool
-	selected, click, focus, reopen string
-	pendingReveal                  string
-	lastFocused, lastSelected      string
-	followSelection                bool
-	scroll                         *mygo.ScrollState
-	viewport, bounds               mygo.Rect // window DIPs, refreshed by layout/paint
-	last                           time.Time
-	rows, closing                  []sidebarRow
-	index                          map[string]int
-	fx                             map[string]*sidebarFX
-	drawers                        map[string]*sidebarDrawer
-	pill                           sidebarPill
-	flat                           bool
-	drag                           *sidebarDrag
-	slot, zone                     *sidebarWash
-	renameID, renameDraft          string
-	renameFocus                    bool
-	renameFade                     sidebarFade
+	expanded                  map[string]bool
+	selected, focus, reopen   string
+	pendingReveal             string
+	lastFocused, lastSelected string
+	followSelection           bool
+	scroll                    *mygo.ScrollState
+	viewport, bounds          mygo.Rect // window DIPs, refreshed by layout/paint
+	last                      time.Time
+	rows, closing             []sidebarRow
+	index                     map[string]int
+	fx                        map[string]*sidebarFX
+	drawers                   map[string]*sidebarDrawer
+	pill                      sidebarPill
+	flat                      bool
+	drag                      *sidebarDrag
+	slot, zone                *sidebarWash
+	renameID, renameDraft     string
+	renameFocus               bool
+	renameFade                sidebarFade
 
 	hotID, focusedID, pendingClick string
 	typeahead                      string
@@ -333,6 +371,7 @@ func newSidebarState(c *mygo.Context, entriesFn func() []Entry, propsFn func() S
 		scroll:      mygo.NewScrollState(),
 		index:       make(map[string]int),
 		fx:          make(map[string]*sidebarFX),
+		fading:      make(map[string]bool),
 		drawers:     make(map[string]*sidebarDrawer),
 		rowSigs:     make(map[string]*sidebarRowSig),
 		closingSigs: make(map[string]*mygo.Signal[sidebarRow]),
@@ -342,13 +381,13 @@ func newSidebarState(c *mygo.Context, entriesFn func() []Entry, propsFn func() S
 func sameSidebarRow(a, b sidebarRow) bool {
 	return a.entry.ID == b.entry.ID &&
 		a.entry.Title == b.entry.Title &&
-		a.entry.Icon == b.entry.Icon &&
+		a.entry.Icon == b.entry.Icon && a.entry.Detail == b.entry.Detail && a.entry.Marked == b.entry.Marked &&
 		(a.entry.Children != nil) == (b.entry.Children != nil) &&
 		a.parent == b.parent &&
 		a.depth == b.depth &&
 		a.open == b.open &&
 		a.box == b.box &&
-		a.layoutY == b.layoutY &&
+		a.layoutY == b.layoutY && a.gap == b.gap &&
 		a.reveal == b.reveal &&
 		a.clipped == b.clipped &&
 		a.lo == b.lo &&
@@ -390,9 +429,15 @@ func (s *sidebarState) expand(p SidebarProps, id string, open bool) {
 	} else {
 		s.expanded[id] = open
 	}
+	if p.OnExpand != nil {
+		p.OnExpand(id, open)
+	}
 }
 
 func (s *sidebarState) current(p SidebarProps) string {
+	if p.SelectedWhen != nil {
+		return mygo.Untrack(p.SelectedWhen)
+	}
 	if p.Selected != "" || p.OnSelect != nil {
 		return p.Selected
 	}
@@ -401,17 +446,26 @@ func (s *sidebarState) current(p SidebarProps) string {
 
 func (s *sidebarState) activate(p SidebarProps, entry Entry) {
 	if entry.Children != nil {
-		if s.current(p) == entry.ID {
+		if p.ToggleFolders || s.current(p) == entry.ID {
 			s.expand(p, entry.ID, !s.isOpen(p, entry.ID))
 		} else {
 			s.expand(p, entry.ID, true)
 		}
 		s.kick(entry.ID, 3.5)
+		if p.ToggleFolders {
+			s.wakeAndReconcile()
+			return
+		}
 	}
 	if p.OnSelect != nil {
 		p.OnSelect(entry.ID)
 	} else if p.Selected == "" {
 		s.selected = entry.ID
+	}
+	// A reactive selection has its own watcher. Ordinary activation needs no
+	// structural pass unless a folder also changed its expansion state.
+	if entry.Children != nil || p.SelectedWhen == nil {
+		s.wakeAndReconcile()
 	}
 }
 
@@ -428,7 +482,11 @@ func (s *sidebarState) onFrame(fr mygo.Frame) bool {
 	if s.clockFn != nil {
 		now = s.clockFn()
 	}
-	s.reconcile(now, false)
+	if s.layoutMoving {
+		s.reconcile(now, false)
+	} else {
+		s.stepFeedback(now, s.lastSelected)
+	}
 	return s.moving
 }
 
@@ -470,16 +528,11 @@ func (s *sidebarState) currentWidth() float32 {
 	return 0
 }
 
-type flatRowMeta struct {
-	row      sidebarRow
-	posInSet int
-	setSize  int
-}
-
-func (s *sidebarState) flattenEntries(entries []Entry, props SidebarProps) (visible []flatRowMeta, liftedMeta *flatRowMeta, foundDrag bool) {
+func (s *sidebarState) flattenEntries(entries []Entry, props SidebarProps) (visible []sidebarRow, liftedMeta *sidebarRow, foundDrag bool) {
 	lifted := s.lifted()
 	var walk func(items []Entry, parent string, depth int)
 	walk = func(items []Entry, parent string, depth int) {
+		visible = slices.Grow(visible, len(items))
 		count := 0
 		for _, e := range items {
 			if e.ID != "" {
@@ -496,14 +549,13 @@ func (s *sidebarState) flattenEntries(entries []Entry, props SidebarProps) (visi
 				foundDrag = true
 			}
 			open := entry.Children != nil && s.isOpen(props, entry.ID)
-			meta := flatRowMeta{
-				row:      sidebarRow{entry: entry, parent: parent, depth: depth, open: open},
+			meta := sidebarRow{
+				entry: entry, parent: parent, depth: depth, open: open,
 				posInSet: pos,
 				setSize:  count,
 			}
 			if lifted != nil && lifted.id == entry.ID {
-				cp := meta
-				liftedMeta = &cp
+				liftedMeta = new(meta)
 				continue
 			}
 			visible = append(visible, meta)
@@ -520,7 +572,7 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 	s.reconcileWith(now, holdClock, s.entriesFn(), s.propsFn())
 }
 
-func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []Entry, props SidebarProps) {
+func (s *sidebarState) frame(now time.Time, holdClock bool) sidebarFrame {
 	f := sidebarFrame{dt: 1.0 / 120, still: s.c.Instant() || mygo.Untrack(func() bool { return s.c.Preferences().ReduceMotion })}
 	if holdClock {
 		f.dt = 0
@@ -531,42 +583,33 @@ func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []En
 		s.last = now
 	}
 
+	return f
+}
+
+func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []Entry, props SidebarProps) {
+	f := s.frame(now, holdClock)
+	s.bindRow = props.BindRow
+	s.rowHeight = props.RowHeight
+	if s.rowHeight <= 0 {
+		s.rowHeight = sidebarRowHeight
+	}
+	s.selectedOpacity = props.SelectedOpacity
+	if s.selectedOpacity <= 0 {
+		s.selectedOpacity = .072
+	}
 	s.flat = !slices.ContainsFunc(entries, func(e Entry) bool { return e.Children != nil })
 	if s.drag != nil && props.OnMove == nil {
 		s.release(props, true)
 	}
 
-	// Process click deferred from pointer release inside a row.
-	if s.click != "" {
-		clickID := s.click
-		s.click = ""
-		if s.renameID != clickID {
-			if e, ok := findEntry(entries, clickID); ok {
-				s.activate(props, e)
-				entries = s.entriesFn()
-				props = s.propsFn()
-			}
-		}
-	}
-
-	metas, liftedMeta, foundDrag := s.flattenEntries(entries, props)
+	rows, liftedMeta, foundDrag := s.flattenEntries(entries, props)
 	if s.drag != nil && !foundDrag {
 		s.release(props, true)
-		metas, liftedMeta, _ = s.flattenEntries(entries, props)
+		rows, liftedMeta, _ = s.flattenEntries(entries, props)
 	}
-
-	rows := make([]sidebarRow, len(metas))
-	for i, m := range metas {
-		rows[i] = m.row
-	}
-
 	if s.project(rows, props, now) {
-		// Dwell opened a folder; re-flatten immediately so children appear in this frame.
-		metas, liftedMeta, _ = s.flattenEntries(entries, props)
-		rows = make([]sidebarRow, len(metas))
-		for i, m := range metas {
-			rows[i] = m.row
-		}
+		// Dwell opened a folder; show its children in the same frame.
+		rows, liftedMeta, _ = s.flattenEntries(entries, props)
 	}
 
 	selected := s.current(props)
@@ -590,21 +633,27 @@ func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []En
 	// Build ordered ID list for live rows (keeping lifted row mounted hidden for pointer capture & Escape focus).
 	ids := make([]string, 0, len(s.rows)+1)
 	if liftedMeta != nil {
-		ids = append(ids, liftedMeta.row.entry.ID)
+		ids = append(ids, liftedMeta.entry.ID)
 	}
+	// Keep rows in normal flow so MyGo can spatially index large trees. The
+	// gap can be negative while drawers and springs overlap their neighbours.
+	var bottom float32
 	for i := range s.rows {
 		ids = append(ids, s.rows[i].entry.ID)
+		b := s.rows[i].faceBox()
+		s.rows[i].gap = b.Y - bottom
+		bottom = b.Y + b.H
 	}
 
 	// Update per-row reactive signals.
 	d := s.lifted()
 	if liftedMeta != nil && d != nil {
-		rs := s.ensureRowSig(liftedMeta.row)
-		rs.posInSet, rs.setSize, rs.level = liftedMeta.posInSet, liftedMeta.setSize, liftedMeta.row.depth+1
-		assignSigFunc(&rs.row, liftedMeta.row, sameSidebarRow)
+		rs := s.ensureRowSig(*liftedMeta)
+		rs.posInSet, rs.setSize, rs.level = liftedMeta.posInSet, liftedMeta.setSize, liftedMeta.depth+1
+		assignSigFunc(&rs.row, *liftedMeta, sameSidebarRow)
 		assignSig(&rs.hidden, true)
 		assignSig(&rs.liftedBox, d.original.box)
-		assignSig(&rs.selected, selected == liftedMeta.row.entry.ID)
+		assignSig(&rs.selected, selected == liftedMeta.entry.ID)
 		assignSig(&rs.receiving, false)
 		assignSig(&rs.renaming, false)
 		assignSig(&rs.hot, float32(0))
@@ -624,7 +673,7 @@ func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []En
 	for i := range s.rows {
 		r := s.rows[i]
 		rs := s.ensureRowSig(r)
-		rs.posInSet, rs.setSize, rs.level = metas[i].posInSet, metas[i].setSize, r.depth+1
+		rs.posInSet, rs.setSize, rs.level = r.posInSet, r.setSize, r.depth+1
 		assignSig(&rs.hidden, false)
 		assignSigFunc(&rs.row, r, sameSidebarRow)
 
@@ -656,8 +705,8 @@ func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []En
 			rs.liftedBox = mygo.NewSignal(mygo.Rect{})
 		}
 
-		hasMenu := props.Menu != nil && len(props.Menu(r.entry)) > 0
-		hasCreate := props.New != nil && r.entry.Children != nil && len(props.New(r.entry)) > 0
+		hasMenu := props.BindRow == nil && props.Menu != nil && len(props.Menu(r.entry)) > 0
+		hasCreate := props.BindRow == nil && props.New != nil && r.entry.Children != nil && len(props.New(r.entry)) > 0
 		assignSig(&rs.hasMenu, hasMenu)
 		assignSig(&rs.hasCreate, hasCreate)
 
@@ -668,13 +717,9 @@ func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []En
 		}
 	}
 
-	// Prune stale rowSigs that are no longer mounted.
-	liveSet := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		liveSet[id] = struct{}{}
-	}
+	// The lifted row stays mounted for pointer capture, outside the layout index.
 	for id := range s.rowSigs {
-		if _, ok := liveSet[id]; !ok {
+		if _, visible := s.index[id]; !visible && (liftedMeta == nil || id != liftedMeta.entry.ID) {
 			delete(s.rowSigs, id)
 		}
 	}
@@ -793,21 +838,8 @@ func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []En
 	if s.listEl.Valid() {
 		s.listEl.Repaint()
 	}
+	s.layoutMoving = f.moving || d != nil
 	s.moving = f.moving
-}
-
-func findEntry(entries []Entry, id string) (Entry, bool) {
-	for _, e := range entries {
-		if e.ID == id {
-			return e, true
-		}
-		if len(e.Children) > 0 {
-			if found, ok := findEntry(e.Children, id); ok {
-				return found, true
-			}
-		}
-	}
-	return Entry{}, false
 }
 
 func (s *sidebarState) syncRename(f *sidebarFrame, props SidebarProps) {
@@ -832,7 +864,9 @@ func (s *sidebarState) syncRename(f *sidebarFrame, props SidebarProps) {
 			return
 		}
 	}
-	f.fade(&s.renameFade, 1, 900, 60)
+	if props.Editor == nil {
+		f.fade(&s.renameFade, 1, 900, 60)
+	}
 }
 
 func (s *sidebarState) finishRename(commit, focusRow bool) {
@@ -882,7 +916,7 @@ func (s *sidebarState) onKey(ev mygo.KeyEvent) bool {
 		}
 		id := s.rows[idx].entry.ID
 		if rs := s.rowSigs[id]; rs != nil && rs.el.Valid() {
-			rs.el.Focus()
+			rs.el.Focus(mygo.FocusOptions{FocusVisible: true})
 			rs.el.ScrollIntoView(mygo.ScrollIntoViewOptions{})
 			s.focusedID = id
 			s.lastFocused = id
@@ -939,7 +973,6 @@ func (s *sidebarState) onKey(ev mygo.KeyEvent) bool {
 		r := s.rows[curIdx]
 		if s.renameID != r.entry.ID {
 			s.activate(props, r.entry)
-			s.wakeAndReconcile()
 		}
 		return true
 	}
@@ -1011,7 +1044,7 @@ func (s *sidebarState) paintBackground(p *mygo.Painter, origin mygo.Rect) {
 	}
 	if i, ok := s.index[s.pill.id]; ok {
 		r := s.rows[i]
-		paint := func() { fill(s.pill.pos.rect(), .072*r.reveal, sidebarRadius) }
+		paint := func() { fill(s.pill.pos.rect(), s.selectedOpacity*r.reveal, sidebarRadius) }
 		if r.clipped && !s.pill.travel {
 			p.Clip(mygo.Rect{X: origin.X, Y: origin.Y + r.lo, W: origin.W, H: max(0, r.hi-r.lo)}, 0, paint)
 		} else {
@@ -1038,16 +1071,6 @@ func (s *sidebarState) actionWidth(rs *sidebarRowSig) float32 {
 	return w
 }
 
-func (s *sidebarState) actionReveal(rs *sidebarRowSig) float32 {
-	if !rs.hasMenu.Get() && !rs.hasCreate.Get() {
-		return 0
-	}
-	if rs.moreOpen.Get() || rs.addingOpen.Get() {
-		return 1
-	}
-	return rs.hot.Get()
-}
-
 func (s *sidebarState) raisedShadow(shadowAlpha float32) token.Elevation {
 	shadow := s.getTheme().Shadows.Toast
 	shadow.Ring = shadow.Ring.Alpha(shadowAlpha)
@@ -1068,24 +1091,18 @@ func (s *sidebarState) mountRow(id string) {
 	if level <= 0 {
 		level = initial.depth + 1
 	}
-	el := mygo.Row().Key(id).
-		Role(mygo.RoleTreeItem).
-		Focusable().
-		FocusRing(true).
-		Level(level).
-		Label(func() string { return rs.row.Get().entry.label() }).
-		AccessSelected(rs.selected).
-		AccessHidden(rs.hidden).
-		PassThrough(rs.hidden).
+	// Tree items are accessibility leaves. Keep their buttons as siblings
+	// in the same hover and clipping region.
+	wrap := mygo.Row().Key(id).PassThrough(rs.hidden).
 		Style(
-			style.Position(style.Absolute),
+			style.NoShrink(true),
 			style.Align(style.Center),
 			style.Radius(sidebarRadius),
 			style.Cursor(style.CursorPointer),
 			style.Dynamic(func() style.Attr {
 				if rs.hidden.Get() {
 					b := rs.liftedBox.Get()
-					return style.Of(
+					return style.Of(style.Position(style.Absolute),
 						style.Left(b.X),
 						style.Top(b.Y),
 						style.Width(b.W),
@@ -1096,25 +1113,16 @@ func (s *sidebarState) mountRow(id string) {
 				r := rs.row.Get()
 				b := r.faceBox()
 				lift := rs.lift.Get()
-				renaming := rs.renaming.Get()
-				endPad := float32(6)
-				if renaming {
-					endPad = 4
-				} else if lift < .005 {
-					endPad += s.actionWidth(rs) * s.actionReveal(rs)
-				}
 				var attrs []style.Attr
 				attrs = append(attrs,
-					style.Left(b.X),
-					style.Top(b.Y),
+					style.Margin(r.gap, 0, 0, b.X),
 					style.Height(b.H),
 					style.Opacity(r.reveal),
-					style.Padding(0, endPad, 0, 6),
 				)
 				if b.W > 0 {
 					attrs = append(attrs, style.Width(b.W))
 				} else {
-					attrs = append(attrs, style.Right(0))
+					attrs = append(attrs, style.Width(style.Fill))
 				}
 				if r.clipped && lift < .005 {
 					attrs = append(attrs, style.ClipInset(style.Inset{
@@ -1131,6 +1139,62 @@ func (s *sidebarState) mountRow(id string) {
 				return style.Of(attrs...)
 			}),
 		)
+
+	wrap.OnHover(func(in bool) {
+		if in {
+			s.hotID = id
+		} else if s.hotID == id {
+			s.hotID = ""
+		}
+		s.fading[id] = true
+		s.feedback(s.lastSelected)
+	})
+	wrap.Children(func() {
+		s.mountItem(wrap, rs, initial, level)
+	})
+}
+
+func (s *sidebarState) mountItem(wrap mygo.Element, rs *sidebarRowSig, initial sidebarRow, level int) {
+	id := rs.id
+	el := mygo.Row().
+		Role(mygo.RoleTreeItem).
+		Focusable().
+		FocusRing(true).
+		Level(level).
+		Label(func() string { return rs.row.Get().entry.label() }).
+		AccessSelected(rs.selected).
+		AccessHidden(rs.hidden).
+		PassThrough(rs.hidden).
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Radius(sidebarRadius))
+	var actions RowActions
+	if s.bindRow != nil {
+		actions = s.bindRow(id, el)
+	}
+	rs.actions = mygo.NewMemo(func() float32 {
+		if actions == nil && !rs.hasMenu.Get() && !rs.hasCreate.Get() {
+			return 0
+		}
+		if rs.moreOpen.Get() || rs.addingOpen.Get() {
+			return 1
+		}
+		if actions != nil && (el.FocusVisible() || (!el.Focused() && wrap.FocusWithin())) {
+			return 1
+		}
+		return rs.hot.Get()
+	})
+	el.Style(style.Padding(func() style.Edges {
+		endPad := float32(6)
+		if rs.renaming.Get() {
+			endPad = 4
+		} else if rs.lift.Get() < .005 {
+			if actions != nil {
+				endPad += 52 * rs.actions.Get()
+			} else if rs.hasMenu.Get() || rs.hasCreate.Get() {
+				endPad += s.actionWidth(rs) * rs.actions.Get()
+			}
+		}
+		return style.Pad(0, endPad, 0, 6)
+	}))
 
 	if initial.entry.Children != nil {
 		el.Expanded(func() bool { return rs.row.Get().open })
@@ -1180,15 +1244,6 @@ func (s *sidebarState) mountRow(id string) {
 		}
 	})
 
-	el.OnHover(func(in bool) {
-		if in {
-			s.hotID = id
-		} else if s.hotID == id {
-			s.hotID = ""
-		}
-		s.wakeAndReconcile()
-	})
-
 	el.OnFocus(func(in bool) {
 		if in {
 			s.focusedID = id
@@ -1204,7 +1259,7 @@ func (s *sidebarState) mountRow(id string) {
 		}
 		props := s.propsFn()
 		if props.OnMove != nil || s.drag != nil {
-			if s.pointer(ev, s.now(), props) {
+			if s.pointer(id, ev, s.now(), props) {
 				s.wakeAndReconcile()
 			}
 			return
@@ -1232,7 +1287,6 @@ func (s *sidebarState) mountRow(id string) {
 					r := rs.row.Peek()
 					if s.inside(at) && r.contains(s.local(at)) {
 						s.activate(props, r.entry)
-						s.wakeAndReconcile()
 					}
 				}
 			}
@@ -1243,14 +1297,16 @@ func (s *sidebarState) mountRow(id string) {
 		}
 	})
 
-	// Secondary-click context menu.
-	quiet.ContextMenuFunc(el, rs.ctxOpen, initial.entry.label(), func() []quiet.MenuItem {
-		props := s.propsFn()
-		if props.Menu == nil {
-			return nil
-		}
-		return props.Menu(rs.row.Peek().entry)
-	})
+	if s.bindRow == nil {
+		// Secondary-click context menu.
+		quiet.ContextMenuFunc(el, rs.ctxOpen, initial.entry.label(), func() []quiet.MenuItem {
+			props := s.propsFn()
+			if props.Menu == nil {
+				return nil
+			}
+			return props.Menu(rs.row.Peek().entry)
+		})
+	}
 
 	// Return focus to the row when a row menu closes (unless rename started).
 	refocusOnClose := func(open, prev bool) {
@@ -1258,31 +1314,44 @@ func (s *sidebarState) mountRow(id string) {
 			rs.el.Focus(mygo.FocusOptions{PreventScroll: true})
 			s.focusedID = id
 			s.lastFocused = id
+			s.wakeAndReconcile()
 		}
-		s.wakeAndReconcile()
 	}
-	mygo.Watch(rs.moreOpen.Get, refocusOnClose)
-	mygo.Watch(rs.addingOpen.Get, refocusOnClose)
-
-	el.Children(func() {
-		s.mountLiveFace(rs)
-		mygo.Show(func() bool {
-			return !rs.hidden.Get() && !rs.renaming.Get() && rs.lift.Get() < .005 && (rs.hasMenu.Get() || rs.hasCreate.Get())
-		}, func() {
-			s.mountRowActions(rs)
-		})
-	})
+	if actions != nil || s.bindRow == nil {
+		mygo.Watch(rs.moreOpen.Get, refocusOnClose)
+		if actions == nil {
+			mygo.Watch(rs.addingOpen.Get, refocusOnClose)
+		}
+	}
+	el.Children(func() { s.mountLiveFace(rs) })
+	mygo.Show(func() bool {
+		if rs.hidden.Get() || rs.renaming.Get() || rs.lift.Get() >= .005 {
+			return false
+		}
+		if actions != nil {
+			return initial.entry.Children != nil || rs.actions.Get() > 0
+		}
+		return rs.hasMenu.Get() || rs.hasCreate.Get()
+	}, func() { s.mountRowActions(rs, actions) })
 }
 
-func (s *sidebarState) mountRowActions(rs *sidebarRowSig) {
+func (s *sidebarState) mountRowActions(rs *sidebarRowSig, actions RowActions) {
 	bar := mygo.Row().Key("actions").Style(
 		style.Position(style.Absolute),
-		style.Top((sidebarRowHeight-24)/2),
+		style.Top(func() float32 { return (rs.row.Get().box.H - 24) / 2 }),
 		style.Right(4),
-		style.Gap(2),
-	).IgnoreInput(func() bool { return s.actionReveal(rs) <= 0 })
+		style.Gap(2), style.Align(style.Center),
+		style.Opacity(rs.actions),
+	).IgnoreInput(func() bool { return rs.actions.Get() <= 0 })
+	if actions != nil {
+		bar.Hidden(func() bool { return rs.actions.Get() == 0 })
+	}
 	bar.OnPointer(func(ev mygo.PointerEvent) {})
 	bar.Children(func() {
+		if actions != nil {
+			actions(rs.moreOpen, 24)
+			return
+		}
 		mygo.Show(rs.hasMenu.Get, func() {
 			title := rs.row.Peek().entry.label()
 			b := quiet.MenuFunc(rs.moreOpen, "“"+title+"”的菜单", func() []quiet.MenuItem {
@@ -1295,7 +1364,6 @@ func (s *sidebarState) mountRowActions(rs *sidebarRowSig) {
 			b.Style(
 				style.Width(24),
 				style.Height(24),
-				style.Opacity(func() float32 { return s.actionReveal(rs) }),
 			).TabStop(false)
 		})
 		mygo.Show(rs.hasCreate.Get, func() {
@@ -1310,7 +1378,6 @@ func (s *sidebarState) mountRowActions(rs *sidebarRowSig) {
 			b.Style(
 				style.Width(24),
 				style.Height(24),
-				style.Opacity(func() float32 { return s.actionReveal(rs) }),
 			).TabStop(false)
 			quiet.Tooltip(b, "新建")
 		})
@@ -1321,12 +1388,13 @@ func (s *sidebarState) mountRowActions(rs *sidebarRowSig) {
 // folders the disclosure replaces the icon as the pointer comes over it.
 // A closing or lifted face shows only the item's title and glyph.
 type sidebarFace struct {
-	title        string
-	glyph, arrow icon.Name
+	title, detail string
+	marked        bool
+	glyph, arrow  icon.Name
 }
 
 func (r sidebarRow) appearance(live, receiving bool) sidebarFace {
-	face := sidebarFace{title: r.entry.label()}
+	face := sidebarFace{title: r.entry.label(), detail: r.entry.Detail, marked: r.entry.Marked && r.entry.Children == nil}
 	if live && r.entry.Children != nil {
 		face.arrow = "chevron-right"
 		if r.open {
@@ -1371,104 +1439,63 @@ func (s *sidebarState) bindDisclosure(el mygo.Element, rs *sidebarRowSig) {
 }
 
 func (s *sidebarState) mountLiveFace(rs *sidebarRowSig) {
-	glyphColor := func() style.Color { return theme.Color(s.getTheme().Colors.MutedForeground) }
-	faceOf := func() sidebarFace {
+	// Resolve the small content tree as one unit. Position, hover, selection
+	// and theme changes update existing elements without rebuilding the face.
+	mygo.DynamicOn(func() sidebarFace {
 		return rs.row.Get().appearance(true, rs.receiving.Get())
-	}
-
-	// Leading icon / folder disclosure box (omitted on section headings).
-	mygo.Show(func() bool { return faceOf().glyph != "" }, func() {
-		box := mygo.Box().Style(
-			style.Width(20),
-			style.Height(20),
-			style.NoShrink(true),
-			style.Align(style.Center),
-			style.Justify(style.Center),
-		)
-		if rs.row.Peek().entry.Children != nil {
-			s.bindDisclosure(box, rs)
-		}
-		chevronOf := func() float32 {
-			if faceOf().arrow != "" && !rs.renaming.Get() {
-				return rs.hot.Get()
-			}
-			return 0
-		}
-		box.Children(func() {
-			mygo.DynamicOn(func() icon.Name { return faceOf().glyph }, func(name icon.Name) {
-				if name == "" {
-					return
-				}
-				icon.Glyph(name, 18, style.Transparent).Style(
-					style.TextColor(glyphColor),
-					style.Scale(rs.pop),
-					style.Opacity(func() float32 { return 1 - chevronOf() }),
-				).IgnoreInput(true)
-			})
-			mygo.Show(func() bool { return chevronOf() > 0 }, func() {
-				mygo.DynamicOn(func() icon.Name { return faceOf().arrow }, func(name icon.Name) {
-					if name == "" {
-						return
-					}
-					icon.Glyph(name, 16, style.Transparent).Style(
-						style.Position(style.Absolute),
-						style.Left(2),
-						style.Top(2),
-						style.TextColor(glyphColor),
-						style.Opacity(chevronOf),
-					).IgnoreInput(true)
-				})
-			})
-		})
-	})
-
-	// Title and (for section headings) trailing disclosure chevron.
-	mygo.Show(func() bool { return !rs.renaming.Get() }, func() {
-		mygo.Text(func() string { return rs.row.Get().entry.label() }).Style(
-			style.SingleLine(true),
-			style.MinWidth(0),
-			style.FontSize(13),
-			style.Dynamic(func() style.Attr {
-				ink := theme.Color(s.getTheme().Colors.Foreground)
-				if faceOf().glyph == "" {
-					return style.Of(
-						style.MarginStart(2),
-						style.FontWeight(style.Weight(600)),
-						style.TextColor(ink),
-					)
-				}
-				color := ink
-				if !rs.selected.Get() && !rs.receiving.Get() {
-					color = ink.Alpha(.85)
-				}
-				return style.Of(
-					style.MarginStart(9),
-					style.TextColor(color),
-				)
-			}),
-		)
-		mygo.Show(func() bool { return faceOf().glyph == "" && faceOf().arrow != "" }, func() {
-			box := mygo.Box().Style(
-				style.MarginStart(2),
-				style.Width(18),
-				style.Height(18),
-				style.Align(style.Center),
-				style.Justify(style.Center),
-				style.NoShrink(true),
-			)
+	}, func(face sidebarFace) {
+		switch {
+		case face.marked:
+			s.mountMark().Style(style.Margin(0, 7))
+		case face.arrow == "":
+			// A leaf needs no disclosure hit box. Keep its 20-point slot.
+			icon.Glyph(face.glyph, 18, style.Color{}).Style(style.Margin(0, 1), style.NoShrink(true)).IgnoreInput(true)
+		case face.glyph != "":
+			box := mygo.Box().Style(style.Width(20), style.Height(20), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
 			s.bindDisclosure(box, rs)
 			box.Children(func() {
-				mygo.DynamicOn(func() icon.Name { return faceOf().arrow }, func(name icon.Name) {
-					if name == "" {
-						return
+				glyph := icon.Glyph(face.glyph, 18, style.Color{}).IgnoreInput(true)
+				chevron := func() float32 {
+					if rs.renaming.Get() {
+						return 0
 					}
-					icon.Glyph(name, 12, style.Transparent).Style(
-						style.TextColor(glyphColor),
-					).IgnoreInput(true)
-				})
+					return rs.hot.Get()
+				}
+				glyph.Style(style.Opacity(func() float32 { return 1 - chevron() }), style.Dynamic(func() style.Attr {
+					// An identity transform still marks the row as overflowing,
+					// disabling MyGo's spatial index for the entire list.
+					if scale := rs.pop.Get(); scale != 1 {
+						return style.Scale(scale)
+					}
+					return style.Attr{}
+				}))
+				icon.Glyph(face.arrow, 16, style.Color{}).Style(style.Position(style.Absolute), style.Left(2), style.Top(2), style.Opacity(chevron)).IgnoreInput(true)
 			})
-		})
+		}
+		title := mygo.Text(face.title).Hidden(rs.renaming).Style(style.SingleLine(true), style.MinWidth(0), style.FontSize(13))
+		if face.glyph == "" {
+			title.Style(style.MarginStart(2), style.FontWeight(style.Weight(600)), style.TextColor(func() style.Color { return theme.Color(s.getTheme().Colors.Foreground) }))
+			box := mygo.Box().Hidden(rs.renaming).Style(style.MarginStart(2), style.Width(18), style.Height(18), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
+			s.bindDisclosure(box, rs)
+			box.Children(func() { icon.Glyph(face.arrow, 12, style.Color{}).IgnoreInput(true) })
+		} else {
+			title.Style(style.MarginStart(9), style.Grow(1), style.TextColor(func() style.Color {
+				ink := theme.Color(s.getTheme().Colors.Foreground)
+				if rs.selected.Get() || rs.receiving.Get() {
+					return ink
+				}
+				return ink.Alpha(.85)
+			}))
+		}
+		if face.detail != "" {
+			mygo.Text(face.detail).Hidden(func() bool { return rs.renaming.Get() || rs.actions.Get() > 0 }).
+				Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.MarginStart(4))
+		}
 	})
+}
+
+func (s *sidebarState) mountMark() mygo.Element {
+	return mygo.Box().Style(style.NoShrink(true), style.Width(6), style.Height(6), style.Radius(3), style.Background(func() style.Color { return theme.Color(s.getTheme().Colors.Primary) }))
 }
 
 func (s *sidebarState) mountClosingRow(id string) {
@@ -1515,6 +1542,10 @@ func (s *sidebarState) mountClosingRow(id string) {
 				style.Align(style.Center),
 				style.Justify(style.Center),
 			).Children(func() {
+				if face.marked {
+					s.mountMark()
+					return
+				}
 				icon.Glyph(face.glyph, 18, style.Transparent).Style(
 					style.TextColor(glyphColor),
 				).IgnoreInput(true)
@@ -1542,7 +1573,18 @@ func (s *sidebarState) mountClosingRow(id string) {
 // mountRenameField floats the inline rename input over the row's title slot as
 // a sibling of the tree items so assistive technology sees RoleTextField (not
 // hidden under leaf RoleTreeItem) and tree key handling stays isolated.
-func (s *sidebarState) mountRenameField(_ string) {
+func (s *sidebarState) mountRenameField(id string) {
+	if editor := mygo.Untrack(s.propsFn).Editor; editor != nil {
+		inset := float32(8)
+		if !s.renameHeadingSig.Peek() {
+			inset = s.renameRectSig.Peek().X + 6 + 20 + 9
+		}
+		editor(id, inset).Style(style.Position(style.Absolute), style.Left(0), style.Right(0),
+			style.Top(func() float32 { return s.renameRectSig.Get().Y }),
+			style.Height(func() float32 { return s.renameRectSig.Get().H }))
+		s.renameFocus = false
+		return
+	}
 	in := mygo.TextInputBase(s.renameDraftSig)
 	in.Key("rename").
 		Label(func() string { return "重命名 " + s.renameLabelSig.Get() }).
@@ -1639,6 +1681,10 @@ func (s *sidebarState) mountGhostOverlay() {
 					style.Align(style.Center),
 					style.Justify(style.Center),
 				).Children(func() {
+					if face.marked {
+						s.mountMark()
+						return
+					}
 					icon.Glyph(face.glyph, 18, style.Transparent).Style(
 						style.TextColor(glyphColor),
 					).IgnoreInput(true)
