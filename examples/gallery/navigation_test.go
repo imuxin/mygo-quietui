@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	mygo "github.com/egoist/mygo/ui"
 )
@@ -20,7 +21,7 @@ func (w galleryWindow) expectTitle(t *testing.T, want string) {
 }
 
 func TestGalleryFolderHistory(t *testing.T) {
-	w := openGalleryWindow(920, 720)
+	w := openGalleryWindow(t, 920, 720)
 	const home, parent, child, renamed = "我的文档", "田野资料", "实地访谈", "访谈归档"
 	w.click(t, parent, child)
 	w.Key(mygo.Cmd, mygo.KeyBracketLeft)
@@ -70,7 +71,7 @@ func TestGalleryRenamedProjects(t *testing.T) {
 		{"画板", "展开画板", "山里的周末", "校对草图", "", mygo.RoleGroup},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			w := openGalleryWindow(960, 800)
+			w := openGalleryWindow(t, 960, 800)
 			w.click(t, "写作手记", "新建")
 			w.clickRole(t, mygo.RoleMenuItem, tc.command)
 			original := w.currentTitle(t)
@@ -109,7 +110,7 @@ func TestGalleryRenamedProjects(t *testing.T) {
 }
 
 func TestGallerySearchMergedCardBody(t *testing.T) {
-	w := openGalleryWindow(920, 720)
+	w := openGalleryWindow(t, 920, 720)
 	w.Key(mygo.Cmd, mygo.KeyK)
 	w.Type("周五的评审会")
 	w.visible(t, mygo.RoleButton, "书写与列表")
@@ -120,8 +121,14 @@ func TestGallerySearchMergedCardBody(t *testing.T) {
 }
 
 func TestGallerySidebarRowMenus(t *testing.T) {
-	w := openGalleryWindow(920, 900)
+	w := openGalleryWindow(t, 920, 900)
+	hoverRow := func(title string) {
+		b := w.visible(t, mygo.RoleTreeItem, title).Bounds
+		w.MoveTo(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+		w.Advance(50 * time.Millisecond)
+	}
 	const doc, folder = "山里的周末", "设计工作室"
+	hoverRow(doc)
 	w.click(t, "“"+doc+"”的菜单", "添加到“置顶”")
 	if pins := w.app.pinned; pins[len(pins)-1] != "lib-doc/loose-board" {
 		t.Fatalf("pins = %q", pins)
@@ -131,11 +138,13 @@ func TestGallerySidebarRowMenus(t *testing.T) {
 	}
 	w.click(t, "创建副本")
 	w.visible(t, mygo.RoleTreeItem, folder+" 副本")
+	hoverRow(folder + " 副本")
 	w.click(t, "“"+folder+" 副本”的菜单", "删除")
 	w.visible(t, mygo.RoleDialog, "删除“"+folder+" 副本”？")
 	w.clickRole(t, mygo.RoleButton, "删除")
 	w.absent(t, mygo.RoleTreeItem, folder+" 副本")
 
+	hoverRow(doc)
 	w.click(t, "“"+doc+"”的菜单", "移动到")
 	w.click(t, "目标文件夹")
 	w.click(t, "我的文档 / "+folder, "移动")
@@ -146,11 +155,13 @@ func TestGallerySidebarRowMenus(t *testing.T) {
 	}
 
 	// Inline rename from the sidebar row's "…" menu: Enter commits, Escape cancels.
+	hoverRow(folder)
 	w.click(t, "“"+folder+"”的菜单", "重命名")
 	w.visible(t, mygo.RoleTextField, "重命名 "+folder)
 	w.Type("工作室重命名")
 	w.Key(0, mygo.KeyEnter)
 	w.visible(t, mygo.RoleTreeItem, "工作室重命名")
+	hoverRow("工作室重命名")
 	w.click(t, "“工作室重命名”的菜单", "重命名")
 	w.visible(t, mygo.RoleTextField, "重命名 工作室重命名")
 	w.Type("取消改名")
@@ -162,9 +173,11 @@ func TestGallerySidebarRowMenus(t *testing.T) {
 	w.click(t, "新建")
 	w.clickRole(t, mygo.RoleMenuItem, "画板")
 	board := w.currentTitle(t)
+	hoverRow(board)
 	w.click(t, "“"+board+"”的菜单", "创建副本")
 	copyName := board + " 副本"
 	w.visible(t, mygo.RoleTreeItem, copyName)
+	hoverRow(board)
 	w.click(t, "“"+board+"”的菜单", "删除")
 	w.clickRole(t, mygo.RoleButton, "删除")
 	w.absent(t, mygo.RoleTreeItem, board)
@@ -172,6 +185,7 @@ func TestGallerySidebarRowMenus(t *testing.T) {
 	w.clickRole(t, mygo.RoleTreeItem, copyName)
 	w.expectTitle(t, copyName)
 	w.visible(t, mygo.RoleGroup, copyName)
+	hoverRow(copyName)
 	w.click(t, "“"+copyName+"”的菜单", "删除")
 	w.clickRole(t, mygo.RoleButton, "删除")
 	w.absent(t, mygo.RoleTreeItem, copyName)

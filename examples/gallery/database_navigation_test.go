@@ -17,7 +17,7 @@ func TestGalleryDatabaseEditAcrossHistory(t *testing.T) {
 		{name: "detail shortcuts", detail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := openGalleryWindow(1000, 760)
+			w := openGalleryWindow(t, 1000, 760)
 			w.click(t, "数据库", "本周阅读")
 			b := w.visible(t, mygo.RoleText, "人月神话").Bounds
 			w.ClickAt(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})

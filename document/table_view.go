@@ -2,6 +2,7 @@ package document
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,10 +27,12 @@ type cellPreview struct {
 }
 
 type tableSelection struct {
-	t       *Table
-	grid    mygo.Element
-	preview *mygo.Signal[cellPreview]
-	cells   map[*Cell]mygo.Element
+	t             *Table
+	grid          mygo.Element
+	previewActive *mygo.Signal[bool]
+	previewCells  []*Cell
+	previewSigs   map[*Cell]*mygo.Signal[bool]
+	cells         map[*Cell]mygo.Element
 
 	// Cell range drag (non-editing cell or 8pt left edge).
 	pressed  bool
@@ -57,15 +60,52 @@ func (ts *tableSelection) register(cell *Cell, el mygo.Element) {
 func (ts *tableSelection) unregister(cell *Cell, el mygo.Element) {
 	if cur, ok := ts.cells[cell]; ok && cur == el {
 		delete(ts.cells, cell)
+		delete(ts.previewSigs, cell)
 	}
 }
 
+func (ts *tableSelection) previewSignal(cell *Cell) *mygo.Signal[bool] {
+	sig := ts.previewSigs[cell]
+	if sig == nil {
+		sig = mygo.NewSignal(slices.Contains(ts.previewCells, cell))
+		ts.previewSigs[cell] = sig
+	}
+	return sig
+}
+
+func (ts *tableSelection) setPreview(p cellPreview) {
+	var next []*Cell
+	if p.active {
+		for r := p.bounds.Top; r <= p.bounds.Bottom; r++ {
+			for col := p.bounds.Left; col <= p.bounds.Right; col++ {
+				if c := ts.t.At(r, col); c != nil && c.row == r && c.col == col {
+					next = append(next, c)
+				}
+			}
+		}
+	}
+	for _, old := range ts.previewCells {
+		if !slices.Contains(next, old) {
+			if sig := ts.previewSigs[old]; sig != nil {
+				sig.Set(false)
+			}
+		}
+	}
+	for _, c := range next {
+		if sig := ts.previewSigs[c]; sig != nil {
+			sig.Set(true)
+		}
+	}
+	ts.previewCells = next
+	ts.previewActive.Set(p.active)
+}
+
 func (ts *tableSelection) cancel() bool {
-	active := ts.dragging || ts.edMulti || ts.preview.Peek().active
+	active := ts.dragging || ts.edMulti || ts.previewActive.Peek()
 	ts.pressed, ts.dragging = false, false
 	ts.edPressed, ts.edMulti = false, false
-	if ts.preview.Peek().active {
-		ts.preview.Set(cellPreview{})
+	if ts.previewActive.Peek() {
+		ts.setPreview(cellPreview{})
 	}
 	return active
 }
@@ -170,8 +210,8 @@ func (ts *tableSelection) handleEditPointer(cell *Cell, ev mygo.PointerEvent) {
 		fromEl := ts.cells[fromCell]
 		inFrom := fromEl.Valid() && fromEl.Bounds().Contains(ev.Window)
 		if inFrom {
-			if ts.edMulti && ts.preview.Peek().active {
-				ts.preview.Set(cellPreview{})
+			if ts.edMulti && ts.previewActive.Peek() {
+				ts.setPreview(cellPreview{})
 			}
 			ts.edLast = ts.edFrom
 			return
@@ -181,14 +221,14 @@ func (ts *tableSelection) handleEditPointer(cell *Cell, ev mygo.PointerEvent) {
 			return
 		}
 		if ts.t.At(pt.row, pt.col) == fromCell {
-			if ts.edMulti && ts.preview.Peek().active {
-				ts.preview.Set(cellPreview{})
+			if ts.edMulti && ts.previewActive.Peek() {
+				ts.setPreview(cellPreview{})
 			}
 			return
 		}
 		ts.edMulti = true
 		ts.edLast = pt
-		ts.preview.Set(cellPreview{active: true, bounds: ts.t.rectangle(ts.edFrom, pt)})
+		ts.setPreview(cellPreview{active: true, bounds: ts.t.rectangle(ts.edFrom, pt)})
 	case mygo.PointerRelease:
 		if !ts.edPressed {
 			return
@@ -196,10 +236,10 @@ func (ts *tableSelection) handleEditPointer(cell *Cell, ev mygo.PointerEvent) {
 		multi := ts.edMulti
 		from := ts.edFrom
 		last := ts.edLast
-		hadPreview := ts.preview.Peek().active
+		hadPreview := ts.previewActive.Peek()
 		ts.edPressed, ts.edMulti = false, false
 		if hadPreview {
-			ts.preview.Set(cellPreview{})
+			ts.setPreview(cellPreview{})
 		}
 		if multi && hadPreview {
 			if pt, ok := ts.slotAt(ev.Window, true); ok {
@@ -210,8 +250,8 @@ func (ts *tableSelection) handleEditPointer(cell *Cell, ev mygo.PointerEvent) {
 		}
 	case mygo.PointerCancel:
 		ts.edPressed, ts.edMulti = false, false
-		if ts.preview.Peek().active {
-			ts.preview.Set(cellPreview{})
+		if ts.previewActive.Peek() {
+			ts.setPreview(cellPreview{})
 		}
 	}
 }
@@ -251,7 +291,7 @@ func (ts *tableSelection) handleCellPointer(cell *Cell, isEdge bool, markEdited 
 		if pt, ok := ts.slotAt(ev.Window, true); ok {
 			ts.last = pt
 		}
-		ts.preview.Set(cellPreview{active: true, bounds: ts.t.rectangle(ts.anchor, ts.last)})
+		ts.setPreview(cellPreview{active: true, bounds: ts.t.rectangle(ts.anchor, ts.last)})
 	case mygo.PointerRelease:
 		if !ts.pressed {
 			return
@@ -263,8 +303,8 @@ func (ts *tableSelection) handleCellPointer(cell *Cell, isEdge bool, markEdited 
 		edge := ts.isEdge
 		ts.pressed, ts.dragging = false, false
 		if dragging {
-			if ts.preview.Peek().active {
-				ts.preview.Set(cellPreview{})
+			if ts.previewActive.Peek() {
+				ts.setPreview(cellPreview{})
 			}
 			if pt, ok := ts.slotAt(ev.Window, true); ok {
 				last = pt
@@ -308,7 +348,7 @@ func (t *Table) draw(v blockView) {
 		if t.editing {
 			t.editing, t.focusEditor = false, false
 			t.focusState().clear()
-			t.bump()
+			t.syncSelection()
 		}
 	})
 	mygo.Watch(outer.FocusWithin, func(in, _ bool) {
@@ -338,9 +378,13 @@ func (t *Table) draw(v blockView) {
 				return w
 			}
 			gridHovered := mygo.NewSignal(false)
-			preview := mygo.NewSignal(cellPreview{})
+			previewActive := mygo.NewSignal(false)
+			selMeta := t.selMeta()
+			editSel := mygo.NewSelector(t.editCellSignal())
+			cursorSel := mygo.NewSelector(t.cursorCellSignal())
 
-			grid := mygo.Box().Key("cells").Style(
+			var grid mygo.Element
+			grid = mygo.Box().Key("cells").Style(
 				s.Width(func() float32 { return totalWidth() + tablePadLeft + tablePadRight }),
 				s.Padding(tablePadTop, tablePadRight, tablePadBottom, tablePadLeft),
 				s.NoShrink(true),
@@ -353,21 +397,41 @@ func (t *Table) draw(v blockView) {
 					}
 					return s.Tracks(tracks...)
 				}),
+				s.Dynamic(func() s.Attr {
+					if !selMeta.Get().hasSel && grid.Valid() && grid.FocusVisible() {
+						return theme.FocusRingAttr(v.theme(), false)
+					}
+					return s.Attr{}
+				}),
 			).Role(mygo.RoleGrid).Multiselectable(true).Label("文档表格").
 				RowCount(t.Rows()).ColumnCount(t.Columns()).
 				Focusable().FocusRing(false).OnHover(gridHovered.Set)
 
+			gridDims := mygo.NewMemo(func() [2]int {
+				rev.Get()
+				return [2]int{t.Rows(), t.Columns()}
+			})
+			firstDims := true
+			mygo.Watch(gridDims.Get, func(d, _ [2]int) {
+				if firstDims {
+					firstDims = false
+					return
+				}
+				grid.RowCount(d[0]).ColumnCount(d[1])
+			})
+
 			selCtl := &tableSelection{
-				t:       t,
-				grid:    grid,
-				preview: preview,
-				cells:   make(map[*Cell]mygo.Element),
+				t:             t,
+				grid:          grid,
+				previewActive: previewActive,
+				previewSigs:   make(map[*Cell]*mygo.Signal[bool]),
+				cells:         make(map[*Cell]mygo.Element),
 			}
 
 			gridSize := grid.Size()
 			active := func() bool {
-				rev.Get()
-				return t.selected || t.editing || gridHovered.Get() || grid.FocusWithin()
+				m := selMeta.Get()
+				return m.hasSel || m.editing || gridHovered.Get() || grid.FocusWithin()
 			}
 
 			var axisEls []mygo.Element
@@ -425,9 +489,8 @@ func (t *Table) draw(v blockView) {
 						}
 					})
 					selected := func() bool {
-						rev.Get()
-						sel, ok := t.Selection()
-						return ok && sel.Top == 0 && sel.Bottom == t.Rows()-1 && col >= sel.Left && col <= sel.Right
+						m := selMeta.Get()
+						return m.fullCols && col >= m.colLeft && col <= m.colRight
 					}
 					h.Children(func() {
 						var barDragging, pointerHandled bool
@@ -519,9 +582,8 @@ func (t *Table) draw(v blockView) {
 						}
 					})
 					selected := func() bool {
-						rev.Get()
-						sel, ok := t.Selection()
-						return ok && sel.Left == 0 && sel.Right == t.Columns()-1 && r >= sel.Top && r <= sel.Bottom
+						m := selMeta.Get()
+						return m.fullRows && r >= m.rowTop && r <= m.rowBottom
 					}
 					h.Children(func() {
 						var barDragging, pointerHandled bool
@@ -577,17 +639,25 @@ func (t *Table) draw(v blockView) {
 					rev.Get()
 					return t.origins()
 				}, func(c *Cell) *Cell { return c }, func(cell *Cell) {
-					t.cellView(v, grid, cell, selCtl, paneFocused, func() { paneHasFocus = true })
+					t.cellView(v, grid, cell, selCtl, editSel, cursorSel, paneFocused, func() { paneHasFocus = true })
 				})
+			})
+
+			mygo.Watch(t.cursorCellSignal().Get, func(cur, _ *Cell) {
+				if cur == nil {
+					grid.ActiveDescendant(mygo.Element{})
+					return
+				}
+				if el, ok := selCtl.cells[cur]; ok && el.Valid() {
+					grid.ActiveDescendant(el)
+				}
 			})
 
 			t.bindKeys(grid, selCtl, axisFocused)
 		})
 
 		mygo.Show(func() bool {
-			rev.Get()
-			_, ok := t.Selection()
-			return ok
+			return t.selMeta().Get().hasSel
 		}, func() {
 			t.toolbar(v)
 		})
@@ -595,25 +665,25 @@ func (t *Table) draw(v blockView) {
 }
 
 func axisButton(v blockView, label string, active, selected func() bool) mygo.Element {
-	hovered := mygo.NewSignal(false)
-	var h mygo.Element
-	h = mygo.ButtonBase().Style(
+	return mygo.ButtonBase().Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
 		s.Radius(2), s.Cursor(s.CursorPointer),
-		s.Background(func() s.Color {
+		s.Dynamic(func() s.Attr {
 			if !active() {
-				return s.Transparent
+				return s.Background(s.Transparent)
 			}
+			c := &v.theme().Colors
 			if selected() {
-				return theme.Color(v.theme().Colors.Link)
+				return s.Background(theme.Color(c.Link))
 			}
-			if hovered.Get() || (h.Valid() && h.FocusVisible()) {
-				return theme.Color(v.theme().Colors.Selection)
-			}
-			return theme.Color(v.theme().Colors.Muted)
+			selFill := theme.Color(c.Selection)
+			return s.Of(
+				s.Background(theme.Color(c.Muted)),
+				s.Hover(s.Background(selFill)),
+				s.FocusVisible(s.Background(selFill)),
+			)
 		}),
-	).Label(label).OnHover(hovered.Set)
-	return h
+	).Label(label)
 }
 
 // Each track owns its leading boundary. The last track owns its trailing one too.
@@ -807,14 +877,11 @@ func (t *Table) cellRadii(cell *Cell) [4]float32 {
 	return [4]float32{tl, tr, br, bl}
 }
 
-func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tableSelection, paneFocused func() bool, markEdited func()) {
+func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tableSelection, editSel, cursorSel *mygo.Selector[*Cell], paneFocused func() bool, markEdited func()) {
 	rev := t.revision()
-	isEditing := func() bool { return t.isEditingCell(cell) }
-	isSelected := func() bool {
-		rev.Get()
-		sel, ok := t.Selection()
-		return ok && sel.contains(cell.row, cell.col)
-	}
+	isEditing := func() bool { return editSel.Is(cell) }
+	cellSel := t.cellSelectedSignal(cell)
+	isSelected := cellSel.Get
 
 	role := mygo.RoleCell
 	if cell.row < t.HeaderRows {
@@ -823,9 +890,24 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 		role = mygo.RoleRowHeader
 	}
 
+	cellPos := mygo.NewMemo(func() [2]int {
+		rev.Get()
+		return [2]int{cell.row, cell.col}
+	})
+	cellRadii := mygo.NewMemo(func() [4]float32 {
+		rev.Get()
+		return t.cellRadii(cell)
+	})
+
 	el := mygo.Column().Key(cell).Style(
 		s.MinHeight(36), s.MinWidth(0), s.Padding(8, 8),
 		s.BorderColor(func() s.Color { return theme.Color(v.theme().Colors.Border) }),
+		s.Cursor(func() s.CursorShape {
+			if isEditing() {
+				return s.CursorDefault
+			}
+			return s.CursorText
+		}),
 		s.Dynamic(func() s.Attr {
 			rev.Get()
 			r, col := cell.row, cell.col
@@ -856,18 +938,30 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 			if rad[0] > 0 || rad[1] > 0 || rad[2] > 0 || rad[3] > 0 {
 				attrs = append(attrs, s.Radius(rad[0], rad[1], rad[2], rad[3]))
 			}
-			if !isEditing() {
-				attrs = append(attrs, s.Cursor(s.CursorText))
-			}
 			return s.Of(attrs...)
 		}),
+		s.Dynamic(func() s.Attr {
+			if cursorSel.Is(cell) && grid.FocusVisible() {
+				return theme.FocusRingAttr(v.theme(), false)
+			}
+			return s.Attr{}
+		}),
 	).RowIndex(cell.row + 1).ColumnIndex(cell.col + 1).
-		Focusable().FocusRing(false).Role(role).
+		Focusable().TabStop(false).FocusRing(false).Role(role).
 		Label(func() string {
-			rev.Get()
-			return fmt.Sprintf("第 %d 行，第 %d 列", cell.row+1, cell.col+1)
+			p := cellPos.Get()
+			return fmt.Sprintf("第 %d 行，第 %d 列", p[0]+1, p[1]+1)
 		}).
 		AccessSelected(isSelected)
+
+	firstPos := true
+	mygo.Watch(cellPos.Get, func(p, _ [2]int) {
+		if firstPos {
+			firstPos = false
+			return
+		}
+		el.RowIndex(p[0] + 1).ColumnIndex(p[1] + 1)
+	})
 
 	selCtl.register(cell, el)
 	mygo.OnCleanup(func() { selCtl.unregister(cell, el) })
@@ -877,16 +971,15 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 	var paintSel bool
 	var selColor s.Color
 	var selRadii [4]float32
+	previewCell := selCtl.previewSignal(cell)
 	mygo.Effect(func() {
-		rev.Get()
-		p := selCtl.preview.Get()
-		if p.active {
-			paintSel = p.bounds.contains(cell.row, cell.col)
+		if selCtl.previewActive.Get() {
+			paintSel = previewCell.Get()
 		} else {
-			paintSel = isSelected() && !t.editing
+			paintSel = isSelected()
 		}
 		selColor = theme.Color(v.theme().Colors.Selection)
-		selRadii = t.cellRadii(cell)
+		selRadii = cellRadii.Get()
 		el.Repaint()
 	})
 	el.DrawOver(func(p *mygo.Painter, b mygo.Rect) {
@@ -1059,33 +1152,22 @@ func (t *Table) bindKeys(grid mygo.Element, selCtl *tableSelection, axisFocused 
 
 func (t *Table) toolbar(v blockView) {
 	rev := t.revision()
-	sel := func() (CellRange, *Cell, bool) {
-		rev.Get()
-		r, ok := t.Selection()
-		if !ok {
-			return CellRange{}, nil, false
-		}
-		return r, t.grid[r.Top][r.Left], true
-	}
+	selMeta := t.selMeta()
 	bar := mygo.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(3), s.PaddingStart(15)).Role(mygo.RoleToolbar).Label("表格工具")
 	bar.Children(func() {
 		ui.Button("合并", ui.ButtonProps{
-			Variant: ui.ButtonGhost, Size: ui.SizeXS,
-			DisabledWhen: func() bool {
-				r, first, ok := sel()
-				return !ok || first.Bounds() == r
-			},
+			Variant:      ui.ButtonGhost,
+			Size:         ui.SizeXS,
+			DisabledWhen: func() bool { return !selMeta.Get().canMerge },
 		}).OnClick(func() {
 			if r, ok := t.Selection(); ok {
 				t.Merge(r.Top, r.Left, r.Bottom, r.Right)
 			}
 		})
 		ui.Button("拆分", ui.ButtonProps{
-			Variant: ui.ButtonGhost, Size: ui.SizeXS,
-			DisabledWhen: func() bool {
-				_, first, ok := sel()
-				return !ok || first.rows*first.cols <= 1
-			},
+			Variant:      ui.ButtonGhost,
+			Size:         ui.SizeXS,
+			DisabledWhen: func() bool { return !selMeta.Get().canSplit },
 		}).OnClick(func() {
 			if r, ok := t.Selection(); ok {
 				t.Split(r.Top, r.Left)

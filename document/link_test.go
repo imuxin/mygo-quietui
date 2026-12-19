@@ -12,9 +12,9 @@ import (
 func TestLinkCardDwellFadeAndLeave(t *testing.T) {
 	const url = "https://example.com/tide"
 	runs := RichText{{Text: "查看"}, {Text: "潮", Marks: Marks{Link: url}}, {Text: "汐", Marks: Marks{Bold: true, Link: url}}}
-	tt := mygo.NewTesterWith(func() {
+	tt := guardTester(t, mygo.NewTesterWith(func() {
 		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(85, 18, 0)).Children(func() { runs.View() })
-	}, 246, 220, mygo.TesterOptions{Now: time.Unix(100, 0)})
+	}, 246, 220, mygo.TesterOptions{Now: time.Unix(100, 0)}))
 	point := func(label string) { tt.MoveTo(centerPt(bounds(t, tt, label))) }
 	shown := func() bool { _, ok := tt.Find("链接预览"); return ok }
 	point("潮汐")
@@ -67,33 +67,16 @@ func TestLinkCardDwellFadeAndLeave(t *testing.T) {
 	if shown() {
 		t.Fatal("card remained after the full leave delay")
 	}
-	assertDocHygiene(t, tt)
-}
-
-func assertDocHygiene(t *testing.T, tt *mygo.Tester) {
-	t.Helper()
-	if u := tt.Untracked(); len(u) != 0 {
-		t.Fatalf("untracked signal reads: %v", u)
-	}
-	if w := tt.OwnedWrites(); len(w) != 0 {
-		t.Fatalf("writes in owned scope: %v", w)
-	}
-	if se := tt.StaticEffects(); len(se) != 0 {
-		t.Fatalf("static effects: %v", se)
-	}
-	if sw := tt.StoreWrites(); len(sw) != 0 {
-		t.Fatalf("store writes outside Update: %v", sw)
-	}
 }
 
 func TestLinkCardSwitchWaitsForTheFinalTarget(t *testing.T) {
 	var urls = []string{"https://example.com/tide", "https://example.com/wind", "https://example.com/swell"}
-	tt := mygo.NewTesterWith(func() {
+	tt := guardTester(t, mygo.NewTesterWith(func() {
 		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(76, 14, 0)).Children(func() {
 			// A host may reconstruct styled literals on every frame.
 			RichText{{Text: "潮汐", Marks: Marks{Link: urls[0]}}, {Text: "　"}, {Text: "风向", Marks: Marks{Link: urls[1]}}, {Text: "　"}, {Text: "涌浪", Marks: Marks{Link: urls[2]}}}.View()
 		})
-	}, 600, 220, mygo.TesterOptions{Now: time.Unix(100, 0)})
+	}, 600, 220, mygo.TesterOptions{Now: time.Unix(100, 0)}))
 	tt.MoveTo(centerPt(bounds(t, tt, "潮汐")))
 	tt.Advance(1100 * time.Millisecond)
 	tt.MoveTo(centerPt(bounds(t, tt, "风向")))
@@ -112,9 +95,9 @@ func TestLinkCardSwitchWaitsForTheFinalTarget(t *testing.T) {
 func TestLinkCardKeyboardEditsGroupedRunsAndCopies(t *testing.T) {
 	const url = "https://example.com/original"
 	runs := RichText{{Text: "海岸", Marks: Marks{Link: url}}, {Text: "资料", Marks: Marks{Link: url, Italic: true}}, {Text: "。"}}
-	tt := mygo.NewTesterWith(func() {
+	tt := guardTester(t, mygo.NewTesterWith(func() {
 		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(48, 12, 0)).Children(func() { runs.View() })
-	}, 400, 240, mygo.TesterOptions{Preferences: mygo.Preferences{ReduceMotion: true}})
+	}, 400, 240, mygo.TesterOptions{Preferences: mygo.Preferences{ReduceMotion: true}}))
 	tt.Key(0, mygo.KeyTab)
 	tt.Key(0, mygo.KeyDown)
 	if !tt.HasText("编辑链接") {
@@ -140,5 +123,4 @@ func TestLinkCardKeyboardEditsGroupedRunsAndCopies(t *testing.T) {
 	if runs[0].Marks.Link != "" || runs[1].Marks.Link != "" || !runs[1].Marks.Italic || runs[2].Text != "。" {
 		t.Fatalf("unlink did not preserve the runs: %+v", runs)
 	}
-	assertDocHygiene(t, tt)
 }

@@ -169,6 +169,17 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 		matches := mygo.NewMemoFunc(func() []string {
 			return documentLanguages().matches(query.Get(), current)
 		}, slices.Equal)
+		activeName := mygo.NewMemo(func() string {
+			if pointing.Get() {
+				return hoveredName.Get()
+			}
+			ms := matches.Get()
+			if len(ms) == 0 {
+				return ""
+			}
+			return ms[min(selected.Get(), len(ms)-1)]
+		})
+		activeSel := mygo.NewSelector[string](activeName)
 
 		choose := func(name string) {
 			if name == "" {
@@ -241,14 +252,7 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 				)
 			})
 			mygo.For(matches.Get, func(name string) string { return name }, func(name string) {
-				isActive := func() bool {
-					if pointing.Get() {
-						return hoveredName.Get() == name
-					}
-					ms := matches.Get()
-					idx := slices.Index(ms, name)
-					return idx >= 0 && idx == min(selected.Get(), len(ms)-1)
-				}
+				isActive := func() bool { return activeSel.Is(name) }
 				inkFn := func() style.Color {
 					if isActive() {
 						return theme.Color(getTheme().Colors.AccentForeground)
@@ -295,9 +299,9 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 					)
 					if name == current {
 						iconSize := func() float32 { return mg().IconSize }
-						icon.Glyph("check", 14, style.Transparent).Style(
+						icon.Glyph("check", 14, style.Color{}).Style(
 							style.Width(iconSize), style.Height(iconSize),
-							style.TextColor(inkFn), style.Shrink(0),
+							style.Shrink(0),
 						).AccessHidden(true)
 					}
 				})
@@ -307,6 +311,19 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 			PaddingWhen: func() float32 { return mg().Padding },
 			RadiusWhen:  func() float32 { return mg().Radius },
 		})
+
+		firstMatches := true
+		mygo.WatchFunc(matches.Get, func(ms, _ []string) {
+			if firstMatches {
+				firstMatches = false
+				return
+			}
+			for i, name := range ms {
+				if row, ok := rowEls[name]; ok && row.Valid() {
+					row.PositionInSet(i+1, len(ms))
+				}
+			}
+		}, slices.Equal)
 
 		// Keep ActiveDescendant and ScrollIntoView synced with keyboard selection.
 		mygo.Watch(func() struct {

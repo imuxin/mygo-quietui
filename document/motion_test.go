@@ -28,7 +28,7 @@ func TestBlockChipTracksOriginalContentAndDrop(t *testing.T) {
 					mounts++
 				},
 			}}
-			tt := mygo.NewTesterWith(func() { mygo.Column().Style(s.Width(420)).Children(func() { page.View() }) }, 580, 420, mygo.TesterOptions{Now: time.Unix(100, 0)})
+			tt := guardTester(t, mygo.NewTesterWith(func() { mygo.Column().Style(s.Width(420)).Children(func() { page.View() }) }, 580, 420, mygo.TesterOptions{Now: time.Unix(100, 0)}))
 			grip := bounds(t, tt, "移动「内容块」")
 			if grip.W != 42 || grip.H != 26 {
 				t.Fatalf("grip size %v", grip)
@@ -121,7 +121,7 @@ func TestFoldedSectionKeyboardMove(t *testing.T) {
 	first.Folded, second.Folded = true, true
 	note, tail := P("第一段"), P("第二段")
 	blocks := Blocks{first, note, second, tail}
-	tt := viewTester(func() { blocks.View() })
+	tt := viewTester(t, func() { blocks.View() })
 	tt.Key(0, mygo.KeyTab)
 	if !tt.Focused("移动「东岸」") {
 		t.Fatal("first native grip did not accept Tab")
@@ -140,7 +140,7 @@ func TestFoldedSectionKeyboardMove(t *testing.T) {
 func TestGripCanStartAnotherDragDuringLanding(t *testing.T) {
 	a, b, c := P("第一块"), P("第二块"), P("第三块")
 	blocks := Blocks{a, b, c}
-	tt := viewTester(func() { blocks.View() })
+	tt := viewTester(t, func() { blocks.View() })
 	drag(tt, bounds(t, tt, "移动「第一块」"), bounds(t, tt, "第三块"), true)
 	if !slices.Equal(blocks, Blocks{b, c, a}) {
 		t.Fatal("first drop failed")
@@ -163,7 +163,7 @@ func TestGripCanStartAnotherDragDuringLanding(t *testing.T) {
 
 func TestPageParagraphFocusShortcut(t *testing.T) {
 	page := &Page{Blocks: Blocks{Line(&Todo{}, "当前段落"), P("其他段落")}}
-	tt := viewTester(func() { page.View() })
+	tt := viewTester(t, func() { page.View() })
 	click(t, tt, "任务「当前段落」")
 	r := bounds(t, tt, "其他段落")
 	original := region(tt.Image(), r)
@@ -183,7 +183,7 @@ func TestEditorFocusFoldAndTaskClock(t *testing.T) {
 	task := &Todo{}
 	heading := H(2, "章节")
 	page := Page{Title: Plain("手记"), Blocks: Blocks{heading, Line(task, "校对"), H(2, "后记"), P("远方的河岸")}}
-	tt := viewTester(func() { page.ViewWithOptions(ViewOptions{ParagraphFocus: true}) })
+	tt := viewTester(t, func() { page.ViewWithOptions(ViewOptions{ParagraphFocus: true}) })
 	fold := bounds(t, tt, "折叠「章节」")
 	other := bounds(t, tt, "远方的河岸")
 	original := region(tt.Image(), other)
@@ -214,7 +214,7 @@ func TestEditorFocusFoldAndTaskClock(t *testing.T) {
 		t.Fatal("unfocused paragraph ink did not dim")
 	}
 	var missing *Page
-	mygo.NewTester(func() { missing.View() }, 100, 100)
+	guardTester(t, mygo.NewTester(func() { missing.View() }, 100, 100))
 	if missing.View().Valid() {
 		t.Fatal("nil context produced a view")
 	}
@@ -228,7 +228,7 @@ func TestTablePinAndPictureHover(t *testing.T) {
 	}
 	pic := &Picture{Alt: "底片", Bitmap: mygo.NewBitmap(pixels), Width: 120}
 	blocks := Blocks{New(table), New(pic)}
-	tt := viewTester(func() { blocks.View() })
+	tt := viewTester(t, func() { blocks.View() })
 	column := "在第 2 列前插入列"
 	tt.MoveTo(centerPt(bounds(t, tt, column)))
 	pin := bounds(t, tt, column)
@@ -249,7 +249,7 @@ func TestTablePinAndPictureHover(t *testing.T) {
 	// Focusing a table wider than its scroll viewport must not scroll away
 	// the left gutter holding row insertion pins.
 	wide := NewTable(3, 6)
-	wtt := viewTester(func() { Blocks{New(wide)}.View() })
+	wtt := viewTester(t, func() { Blocks{New(wide)}.View() })
 	click(t, wtt, "在第 2 列前插入列")
 	click(t, wtt, "在第 3 行前插入行")
 	if wide.Rows() != 4 || wide.Columns() != 7 {
@@ -270,4 +270,37 @@ func TestTablePinAndPictureHover(t *testing.T) {
 		t.Fatal("picture focus did not retain the resize grips")
 	}
 	t.Logf("column pin %.0f × %.0f, dimensions after inserts %d × %d", pin.W, pin.H, table.Rows(), table.Columns())
+}
+
+func TestBlockSpringFrameBudget(t *testing.T) {
+	blocks := Blocks{P("第一段"), P("第二段"), P("第三段"), P("第四段")}
+	tt := guardTester(t, mygo.NewTesterWith(func() {
+		mygo.Column().Style(s.Width(420)).Children(func() { blocks.View() })
+	}, 580, 420, mygo.TesterOptions{Now: time.Unix(100, 0)}))
+
+	grip := bounds(t, tt, "移动「第一段」")
+	last := bounds(t, tt, "第四段")
+	x, y := grip.X+10, grip.Y+12
+	tx, ty := x+60, last.Y+last.H*.85
+
+	tt.Press(pt(x, y), 0)
+	tt.MoveTo(pt(tx, ty))
+	tt.Advance(16 * time.Millisecond)
+
+	// Post-drop spring settle frame (60Hz): LivePose + LiveOpacity must neither
+	// re-measure nor restyle any node.
+	tt.Release(pt(tx, ty))
+	tt.Advance(32 * time.Millisecond) // let drop highlight mount once
+	before := tt.Stats()
+	tt.Advance(16 * time.Millisecond)
+	after := tt.Stats()
+	if made := after.Made - before.Made; made != 0 {
+		t.Errorf("60Hz spring settle frame made %d nodes, want 0", made)
+	}
+	if measured := after.Measured - before.Measured; measured != 0 {
+		t.Errorf("60Hz spring settle frame measured %d nodes, want 0", measured)
+	}
+	if restyled := after.Restyled - before.Restyled; restyled != 0 {
+		t.Errorf("60Hz spring settle frame restyled %d nodes, want 0", restyled)
+	}
 }

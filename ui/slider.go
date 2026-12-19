@@ -31,11 +31,7 @@ func Slider(value *mygo.Signal[float64], lo, hi float64, props ...SliderProps) m
 		return el
 	}
 	curTheme := theme.Bound()
-	hovered := mygo.NewSignal(false)
-	if !p.Disabled {
-		el.OnHover(func(on bool) { hovered.Set(on) })
-	}
-	el.Label(p.AriaLabel).FocusRing(false).Style(
+	el.Group().Label(p.AriaLabel).FocusRing(false).Style(
 		s.Height(SliderThumb), s.Width(s.Fill), s.PaddingX(SliderThumb/2),
 	)
 	setControlAvailability(el, p.Disabled)
@@ -79,7 +75,7 @@ func Slider(value *mygo.Signal[float64], lo, hi float64, props ...SliderProps) m
 					s.Background(theme.Color(t.Colors.Background)),
 					s.BorderColor(theme.Color(t.Colors.Primary)),
 				}
-				if !p.Disabled && (hovered.Get() || el.FocusVisible()) {
+				if !p.Disabled {
 					shadows := make([]s.BoxShadow, 0, len(t.Shadows.Small.Layers)+2)
 					for i := len(t.Shadows.Small.Layers) - 1; i >= 0; i-- {
 						layer := t.Shadows.Small.Layers[i]
@@ -94,7 +90,11 @@ func Slider(value *mygo.Signal[float64], lo, hi float64, props ...SliderProps) m
 						shadows = append(shadows, s.BoxShadow{Spread: t.Shadows.Small.RingWidth, Color: theme.Color(t.Shadows.Small.Ring)})
 					}
 					shadows = append(shadows, s.BoxShadow{Spread: 4, Color: theme.Color(t.Colors.Ring).Alpha(0.5)})
-					attrs = append(attrs, s.Shadow(shadows))
+					if el.FocusVisible() {
+						attrs = append(attrs, s.Shadow(shadows))
+					} else {
+						attrs = append(attrs, theme.ShadowAttr(t.Shadows.Small), s.GroupHover(s.Shadow(shadows)))
+					}
 				} else {
 					attrs = append(attrs, theme.ShadowAttr(t.Shadows.Small))
 				}

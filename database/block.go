@@ -111,6 +111,8 @@ type gridView struct {
 	s        *blockState
 	curTheme func() *token.Theme
 	props    Props
+	rowsMemo *mygo.Memo[computedRows]
+	rowsSig  *mygo.Signal[computedRows]
 }
 
 func (g *gridView) theme() *token.Theme { return g.curTheme() }
@@ -218,11 +220,20 @@ func (g *gridView) title() string {
 }
 
 func (g *gridView) draw(inline bool) {
+	rowsMemo := g.newRowsMemo()
+	rowsSig := mygo.NewSignalFunc(mygo.Untrack(rowsMemo.Get), sameComputedRows).OwnedWrite()
+	mygo.WatchFunc(rowsMemo.Get, func(cr, _ computedRows) {
+		rowsSig.Set(cr)
+	}, sameComputedRows)
+	g.rowsMemo = rowsMemo
+	g.rowsSig = rowsSig
+
 	frame := mygo.Column().Style(
 		mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),
 		mygostyle.MinHeight(0), mygostyle.MinWidth(0),
 	)
 	if !inline {
+		frame.Style(mygostyle.Overflow(mygostyle.Clip))
 		theme.SurfaceFunc(frame, func() mygostyle.Color { return theme.Color(g.theme().Colors.Background) }, func() float32 { return g.theme().Geo.CardRadius })
 		frame.Style(mygostyle.Dynamic(func() mygostyle.Attr { return theme.ShadowAttr(g.theme().Shadows.Frame) }))
 	}
@@ -255,7 +266,7 @@ func (g *gridView) draw(inline bool) {
 
 func (g *gridView) tableTitle() {
 	mygo.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(6), mygostyle.MinWidth(0)).Children(func() {
-		icon.Glyph("doc-table", 16, mygostyle.Transparent).Style(
+		icon.Glyph("doc-table", 16, mygostyle.Color{}).Style(
 			mygostyle.TextColor(func() mygostyle.Color { return theme.Color(g.theme().Colors.MutedForeground) }),
 		)
 		mygo.Text(g.title()).Style(mygostyle.SingleLine(true), mygostyle.FontWeight(500))
@@ -269,8 +280,6 @@ func (g *gridView) toolButton(name string, glyph icon.Name, label string, select
 
 func (g *gridView) toolToggleButton(name string, glyph icon.Name, countFn func() int, compactFn func() bool, openSig *mygo.Signal[bool]) mygo.Element {
 	b := mygo.ButtonBase().Label(name).Tooltip(name).HasPopup(mygo.PopupDialog).Expanded(openSig).FocusRing(false)
-	hovered := mygo.NewSignal(false)
-	b.OnHover(func(on bool) { hovered.Set(on) })
 
 	labelText := func() string {
 		label := ""
@@ -305,36 +314,27 @@ func (g *gridView) toolToggleButton(name string, glyph icon.Name, countFn func()
 				mygostyle.Height(th.Geo.ToolHeight),
 				mygostyle.FontSize(th.Geo.Body),
 				mygostyle.TextColor(ink),
+				mygostyle.FocusVisible(theme.FocusRingAttr(th, false)),
 			}
 			if labelText() == "" {
 				attrs = append(attrs, mygostyle.Width(th.Geo.ToolHeight))
 			} else {
 				attrs = append(attrs, mygostyle.PaddingX(8), mygostyle.PaddingStart(6))
 			}
-			if b.FocusVisible() {
-				attrs = append(attrs, theme.FocusRingAttr(th, false))
-			}
 			return mygostyle.Of(attrs...)
 		}),
 	)
-	theme.SurfaceFunc(b, func() mygostyle.Color {
-		th := g.theme()
-		if isSelected() || hovered.Get() {
-			return theme.Color(th.Colors.Accent)
+	b.Style(mygostyle.Radius(func() float32 { return max(0, g.theme().Geo.ControlRadius) }))
+	b.MaterialFunc(func() mygo.Material {
+		accent := theme.Color(g.theme().Colors.Accent)
+		if isSelected() {
+			return theme.ContinuousFill(accent)
 		}
-		return mygostyle.Transparent
-	}, func() float32 { return g.theme().Geo.ControlRadius })
+		return theme.ContinuousHoverFill(mygostyle.Transparent, accent)
+	})
 
 	b.Children(func() {
-		icon.Glyph(glyph, 16, mygostyle.Transparent).Style(
-			mygostyle.TextColor(func() mygostyle.Color {
-				th := g.theme()
-				if isSelected() {
-					return theme.Color(th.Colors.AccentForeground)
-				}
-				return theme.Color(th.Colors.Foreground)
-			}),
-		).AccessHidden(true)
+		icon.Glyph(glyph, 16, mygostyle.Color{}).AccessHidden(true)
 		mygo.Show(func() bool { return labelText() != "" }, func() {
 			mygo.Text(labelText).Style(mygostyle.SingleLine(true))
 		})
@@ -453,43 +453,33 @@ func (g *gridView) viewPicker() {
 		}
 		return label
 	}, func(label string) {
-		b := ui.Button(label, ui.ButtonProps{IconEnd: "chevron-down", Variant: ui.ButtonGhost, Size: ui.SizeTool, AriaLabel: "切换视图"}).
-			Style(mygostyle.AlignSelf(mygostyle.Center))
-		b.PopoverMenuButton(func(m *mygo.Menu) {
-			g.styleMenu(m)
+		ui.MenuFunc(nil, label, func() []ui.MenuItem {
 			active := g.activeIndex(false)
+			items := make([]ui.MenuItem, 0, len(g.t.Views))
 			for i, v := range g.t.Views {
 				idx := i
-				m.Item(v.Name).Checked(idx == active).OnClick(func() {
-					g.s.active.Set(idx)
-					g.s.cursor.Set("")
-					g.s.selection.Clear()
-					g.s.cells.Set(mygo.ColumnRange{})
-					g.s.folded = map[string]bool{}
-					g.s.foldedRev.Set(g.s.foldedRev.Peek() + 1)
-					g.s.edit.Set(nil)
-					g.s.detail.Set("")
-					g.s.search.Set("")
-					g.s.closeToolsExcept("")
-					g.syncViewSignals()
+				items = append(items, ui.MenuItem{
+					Label:   v.Name,
+					Kind:    ui.MenuRadio,
+					Checked: idx == active,
+					OnSelect: func() {
+						g.s.active.Set(idx)
+						g.s.cursor.Set("")
+						g.s.selection.Clear()
+						g.s.cells.Set(mygo.ColumnRange{})
+						g.s.folded = map[string]bool{}
+						g.s.foldedRev.Set(g.s.foldedRev.Peek() + 1)
+						g.s.edit.Set(nil)
+						g.s.detail.Set("")
+						g.s.search.Set("")
+						g.s.closeToolsExcept("")
+						g.syncViewSignals()
+					},
 				})
 			}
-		})
+			return items
+		}, ui.MenuProps{AriaLabel: "切换视图"}).Style(mygostyle.AlignSelf(mygostyle.Center))
 	})
-}
-
-func (g *gridView) styleMenu(m *mygo.Menu) {
-	th := mygo.Untrack(g.theme)
-	m.Style(
-		mygostyle.Padding(th.Geo.MenuPadding),
-		mygostyle.Background(theme.Color(th.Colors.Popover)),
-		mygostyle.Radius(th.Geo.ControlRadius),
-		theme.ShadowAttr(th.Shadows.Popover),
-	)
-	m.ItemStyle(
-		mygostyle.Height(th.Geo.MenuRow),
-		mygostyle.Radius(th.Geo.RowRadius),
-	)
 }
 
 func (g *gridView) popoverFace(p mygo.Element) {
@@ -510,11 +500,7 @@ func (g *gridView) footer() {
 		mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.NoShrink(true),
 	).Children(func() {
 		mygo.Text(func() string {
-			g.t.dataVersion()
-			g.t.viewVersion()
-			v := g.viewTracked()
-			s.foldedRev.Get()
-			_, count := g.t.rows(v, s.folded, s.search.Get())
+			count := g.rowsMemo.Get().count
 			if count != len(g.t.Records) {
 				return fmt.Sprintf("%d / %d 条记录", count, len(g.t.Records))
 			}
@@ -571,6 +557,7 @@ func (g *gridView) addRecord() {
 	}
 	id := g.t.addRecord(values)
 	g.s.edit.Set(nil)
+	mygo.Flush()
 	rows, _ := g.currentRows()
 	fields := g.visibleFields()
 	index := slices.IndexFunc(rows, func(row viewRow) bool { return row.record.ID == id })

@@ -39,7 +39,7 @@ func TestCodeLanguagePicker(t *testing.T) {
 	top := mygo.NewSignal(float32(12))
 	value := custom
 	valueRev := mygo.NewSignal(0)
-	tt := mygo.NewTester(func() {
+	tt := guardTester(t, mygo.NewTester(func() {
 		mygo.Row().Style(
 			s.Width(s.Fill), s.Height(s.Fill), s.Gap(40), s.Align(s.Start),
 			s.Dynamic(func() s.Attr { return s.Padding(top.Get(), 12, 12) }),
@@ -62,7 +62,7 @@ func TestCodeLanguagePicker(t *testing.T) {
 			})
 			mygo.TextInputBase(other).Style(s.Width(150), s.Height(28)).Label("另一面板")
 		})
-	}, 620, 420)
+	}, 620, 420))
 
 	tt.Key(0, mygo.KeyTab)
 	tt.Key(0, mygo.KeyEnter)
@@ -136,5 +136,44 @@ func TestCodeLanguagePicker(t *testing.T) {
 	tt.Key(0, mygo.KeyTab)
 	if open.Peek() || !tt.Focused("另一面板") {
 		t.Fatal("Tab did not leave the language picker for the next pane")
+	}
+}
+
+func TestCodeLanguagePickerArrowBudget(t *testing.T) {
+	open := mygo.NewSignal(false)
+	value := "Plain Text"
+	tt := guardTester(t, mygo.NewTester(func() {
+		block := mygo.Column().Style(s.Width(250), s.Height(32))
+		block.Children(func() {
+			trigger := mygo.ButtonBase().Style(s.Height(22), s.Width(90)).Label("语言按钮")
+			trigger.OnClick(func() { open.Set(!open.Peek()) })
+			codeLanguagePicker(block, trigger, open, &value)
+		})
+	}, 400, 400))
+
+	tt.Key(0, mygo.KeyTab)
+	tt.Key(0, mygo.KeyEnter)
+	tt.Frame()
+
+	before := tt.Stats()
+	tt.Key(0, mygo.KeyDown)
+	tt.Frame()
+	after := tt.Stats()
+	if made := after.Made - before.Made; made != 0 {
+		t.Errorf("KeyDown rebuilt %d nodes, want 0", made)
+	}
+	if bindings := after.Bindings - before.Bindings; bindings > 6 {
+		t.Errorf("KeyDown ran %d bindings, want <= 6", bindings)
+	}
+
+	beforeUp := tt.Stats()
+	tt.Key(0, mygo.KeyUp)
+	tt.Frame()
+	afterUp := tt.Stats()
+	if made := afterUp.Made - beforeUp.Made; made != 0 {
+		t.Errorf("KeyUp rebuilt %d nodes, want 0", made)
+	}
+	if bindings := afterUp.Bindings - beforeUp.Bindings; bindings > 6 {
+		t.Errorf("KeyUp ran %d bindings, want <= 6", bindings)
 	}
 }

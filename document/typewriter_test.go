@@ -25,8 +25,8 @@ func TestTypewriterCentersTheEditableCaretLine(t *testing.T) {
 			para := P(label)
 			page := &Page{Title: Plain(title), Blocks: Blocks{P("来到渡口。"), P("架起录音机。"), para, P("继续沿着堤岸行走。"), P("走到旧灯塔。")}}
 			prefs := ReadingPreferences{Typewriter: true}
-			tt := mygo.NewTesterWith(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 315, 320,
-				mygo.TesterOptions{Now: time.Unix(100, 0), ReduceMotion: reduced, Preferences: mygo.Preferences{ReduceMotion: reduced}})
+			tt := guardTester(t, mygo.NewTesterWith(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 315, 320,
+				mygo.TesterOptions{Now: time.Unix(100, 0), ReduceMotion: reduced, Preferences: mygo.Preferences{ReduceMotion: reduced}}))
 			y := func() float32 {
 				b, ok := tt.TextCaret()
 				if !ok {
@@ -89,7 +89,7 @@ func TestTypewriterCentersTheEditableCaretLine(t *testing.T) {
 func TestTypewriterLargePasteAndComposition(t *testing.T) {
 	page := &Page{Title: Plain("手记"), Blocks: Blocks{P("开头"), P("下一段")}}
 	prefs := ReadingPreferences{Typewriter: true}
-	tt := mygo.NewTester(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 400, 260)
+	tt := guardTester(t, mygo.NewTester(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 400, 260))
 	for range 8 {
 		if tt.Focused("开头") {
 			break
@@ -123,7 +123,7 @@ func TestParagraphFocusFramesAndReversal(t *testing.T) {
 	other.Background = s.RGB(40, 40, 40)
 	prefs := ReadingPreferences{}
 	page := &Page{Title: Plain("观测"), Blocks: Blocks{Line(&Todo{}, "开始录音"), other}}
-	tt := mygo.NewTesterWith(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 420, 300, mygo.TesterOptions{Now: time.Unix(100, 0)})
+	tt := guardTester(t, mygo.NewTesterWith(func() { page.Viewport(&prefs).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 420, 300, mygo.TesterOptions{Now: time.Unix(100, 0)}))
 	click(t, tt, "任务「开始录音」")
 	r := bounds(t, tt, "停泊的船只")
 	x, y := int(r.X+170), int(r.Y+r.H/2)
@@ -170,10 +170,10 @@ func TestPictureViewerFitsTallImageAtItsTop(t *testing.T) {
 	draw.Draw(source, image.Rect(0, 0, 500, 240), image.NewUniform(top), image.Point{}, draw.Src)
 	draw.Draw(source, image.Rect(0, 1560, 500, 1800), image.NewUniform(bottom), image.Point{}, draw.Src)
 	block := New(&Picture{Alt: "长卷", Width: 60, Bitmap: mygo.NewBitmap(source)})
-	tt := mygo.NewTesterWith(func() {
+	tt := guardTester(t, mygo.NewTesterWith(func() {
 		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8)).Children(func() { block.View() })
 	}, 400, 240,
-		mygo.TesterOptions{ReduceMotion: true, Preferences: mygo.Preferences{ReduceMotion: true}})
+		mygo.TesterOptions{ReduceMotion: true, Preferences: mygo.Preferences{ReduceMotion: true}}))
 	click(t, tt, "选择图片「长卷」")
 	click(t, tt, "选择图片「长卷」")
 	if !tt.HasText("76%") || tt.Image().RGBAAt(180, 70) != top {
@@ -200,10 +200,10 @@ func TestPictureViewerFitZoomScrollAndExit(t *testing.T) {
 		draw.Draw(source, image.Rect(362, 232, 398, 268), image.NewUniform(color.RGBA{255, 20, 20, 255}), image.Point{}, draw.Src)
 		pic := &Picture{Bitmap: mygo.NewBitmap(source), Alt: "底片", Width: 160, Crop: [4]float32{.1, .1, .85, .9}}
 		block := New(pic)
-		tt := mygo.NewTesterWith(func() {
+		tt := guardTester(t, mygo.NewTesterWith(func() {
 			mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(28)).Children(func() { block.View() })
 		}, 360, 250,
-			mygo.TesterOptions{Now: time.Unix(100, 0), ReduceMotion: reduced, Preferences: mygo.Preferences{ReduceMotion: reduced}})
+			mygo.TesterOptions{Now: time.Unix(100, 0), ReduceMotion: reduced, Preferences: mygo.Preferences{ReduceMotion: reduced}}))
 		const selectImage, enlarged = "选择图片「底片」", "查看「底片」"
 		click(t, tt, selectImage)
 		if _, ok := tt.Find(enlarged); ok {

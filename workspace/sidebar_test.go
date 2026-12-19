@@ -107,9 +107,10 @@ func (h *sidebarFixture) step(tt *mygo.Tester, dt time.Duration, n int) {
 	}
 }
 
-func (h *sidebarFixture) mount(height float32) *mygo.Tester {
+func (h *sidebarFixture) mount(t *testing.T, height float32) *mygo.Tester {
+	t.Helper()
 	h.rev = mygo.NewSignal(0)
-	return mygo.NewTesterWith(func() {
+	tt := mygo.NewTesterWith(func() {
 		mygo.Column().Style(s.Position(s.Absolute), s.Left(24), s.Top(27), s.Width(260), s.Height(height)).Children(func() {
 			sidebarWithState(
 				func() []Entry { h.rev.Get(); return h.entries },
@@ -123,6 +124,8 @@ func (h *sidebarFixture) mount(height float32) *mygo.Tester {
 			)
 		})
 	}, 370, 370, mygo.TesterOptions{Now: time.Unix(100, 0)})
+	guardTester(t, tt)
+	return tt
 }
 
 func sidebarItem(t *testing.T, tt *mygo.Tester, title string) mygo.AccessInfo {
@@ -140,7 +143,7 @@ func TestSidebarNativeTreeDrawerAndViewport(t *testing.T) {
 	h := &sidebarFixture{entries: sidebarFixtureTree(), props: SidebarProps{Selected: "alpha", Expanded: map[string]bool{"journal": true, "shelf": true}}}
 	var selections []string
 	h.props.OnSelect = func(id string) { selections = append(selections, id); h.props.Selected = id }
-	tt := h.mount(160)
+	tt := h.mount(t, 160)
 	if _, ok := tt.AccessByRole(mygo.RoleTree, "侧栏导航"); !ok {
 		t.Fatal("missing labelled tree")
 	}
@@ -215,7 +218,7 @@ func TestSidebarPointerHoverSwitchAndExit(t *testing.T) {
 		clock:   time.Unix(100, 0),
 		fixed:   true,
 	}
-	tt := h.mount(160)
+	tt := h.mount(t, 160)
 	a, b := sidebarCenter(sidebarItem(t, tt, "Alpha").Bounds), sidebarCenter(sidebarItem(t, tt, "Beta").Bounds)
 	frame := time.Second / 60
 	tt.MoveTo(a)
@@ -249,7 +252,7 @@ func TestSidebarDragDwellDropAndLanding(t *testing.T) {
 		h.entries[0].Children = kids[:2]
 		return true
 	}
-	tt := h.mount(250)
+	tt := h.mount(t, 250)
 	from, to := sidebarCenter(sidebarItem(t, tt, "Zeta").Bounds), sidebarCenter(sidebarItem(t, tt, "Field").Bounds)
 	tt.Press(from, 0)
 	tt.MoveTo(mygo.Point{X: from.X + 3, Y: from.Y})
@@ -323,7 +326,7 @@ func TestSidebarPinnedReorderAndCanceledDrops(t *testing.T) {
 				h.entries = []Entry{h.entries[1], h.entries[2], h.entries[0]}
 				return true
 			}
-			tt := h.mount(180)
+			tt := h.mount(t, 180)
 			if err := tt.Click("Alpha"); err != nil || !slices.Equal(opens, []string{"a"}) {
 				t.Fatalf("pin click %v %v", err, opens)
 			}
@@ -380,7 +383,7 @@ func TestSidebarSelectionPaintTracksTravel(t *testing.T) {
 		fixed:   true,
 	}
 	h.props.OnSelect = func(id string) { h.props.Selected = id }
-	tt := h.mount(150)
+	tt := h.mount(t, 150)
 	if err := tt.Click("Cedar"); err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +414,7 @@ func TestSidebarTreeInsertionAndLiftedSection(t *testing.T) {
 		}
 		return true
 	}
-	tt := h.mount(290)
+	tt := h.mount(t, 290)
 	alpha, zeta := sidebarItem(t, tt, "Alpha").Bounds, sidebarCenter(sidebarItem(t, tt, "Zeta").Bounds)
 	tt.Press(zeta, 0)
 	tt.MoveTo(mygo.Point{X: zeta.X, Y: alpha.Y + 1})
@@ -446,7 +449,7 @@ func TestSidebarDrawerReversal(t *testing.T) {
 		clock:   time.Unix(100, 0),
 		fixed:   true,
 	}
-	tt := h.mount(260)
+	tt := h.mount(t, 260)
 	open := h.props.Expanded
 	open["field"] = true
 	h.notify(tt)
@@ -483,6 +486,7 @@ func TestSidebarNamedViewports(t *testing.T) {
 			Sidebar(sidebarFixtureTree()).Key("tree").Style(s.Grow(1)).Label("文档目录")
 		})
 	}, 280, 320, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	guardTester(t, tt)
 	p, hasPins := tt.AccessByRole(mygo.RoleTree, "置顶文档")
 	d, hasTree := tt.AccessByRole(mygo.RoleTree, "文档目录")
 	if !hasPins || !hasTree || p.Bounds.H != 101 || d.Bounds.Y != 101 || d.Bounds.H != 219 || sidebarItem(t, tt, "置顶三").Offscreen {
@@ -492,7 +496,7 @@ func TestSidebarNamedViewports(t *testing.T) {
 
 func TestSidebarEmptyAndControlledExpansion(t *testing.T) {
 	h := &sidebarFixture{}
-	tt := h.mount(130)
+	tt := h.mount(t, 130)
 	h.entries = []Entry{{ID: "empty", Children: []Entry{}}, {ID: "pages", Title: "Pages", Children: []Entry{{ID: "one", Title: "One"}}}}
 	h.notify(tt)
 	if !sidebarItem(t, tt, "empty").Expanded || !sidebarItem(t, tt, "Pages").Expanded {
@@ -525,7 +529,7 @@ func TestSidebarRowMenus(t *testing.T) {
 	h.props.New = func(e Entry) []quiet.MenuItem {
 		return []quiet.MenuItem{{Label: "文档", OnSelect: func() { ran = append(ran, "new in "+e.ID) }}}
 	}
-	tt := h.mount(220)
+	tt := h.mount(t, 220)
 	alpha := sidebarItem(t, tt, "Alpha").Bounds
 	more, ok := tt.Find("“Alpha”的菜单")
 	if !ok || more.W != 24 || more.X+more.W != alpha.X+alpha.W-4 {
@@ -540,6 +544,21 @@ func TestSidebarRowMenus(t *testing.T) {
 	if _, ok := tt.Find("在“书桌”中新建"); !ok {
 		t.Fatal("a folder row lacks its + button")
 	}
+	hoverRow := func(title string) {
+		tt.MoveTo(sidebarCenter(sidebarItem(t, tt, title).Bounds))
+		tt.Advance(50 * time.Millisecond)
+	}
+	// Clicking the right edge of an unhovered row must select the row instead of
+	// opening an invisible opacity-0 menu button.
+	tt.ClickAt(sidebarCenter(more))
+	if _, open := tt.AccessByRole(mygo.RoleMenu, "“Alpha”的菜单"); open {
+		t.Fatal("clicking unhovered row right edge opened invisible menu")
+	}
+	if len(ran) != 1 || ran[0] != "select alpha" {
+		t.Fatalf("clicking unhovered row right edge ran %q, want [select alpha]", ran)
+	}
+	ran = nil
+	hoverRow("Alpha")
 	if err := tt.Click("“Alpha”的菜单"); err != nil {
 		t.Fatal(err)
 	}
@@ -549,6 +568,7 @@ func TestSidebarRowMenus(t *testing.T) {
 	if err := tt.Click("重命名"); err != nil {
 		t.Fatal(err)
 	}
+	hoverRow("书桌")
 	if err := tt.Click("在“书桌”中新建"); err != nil {
 		t.Fatal(err)
 	}
@@ -565,6 +585,7 @@ func TestSidebarRowMenus(t *testing.T) {
 		t.Fatalf("ran %q, want %q", ran, want)
 	}
 	// Clicking "…" must not block subsequent keyboard activation on rows.
+	hoverRow("Alpha")
 	if err := tt.Click("“Alpha”的菜单"); err != nil {
 		t.Fatal(err)
 	}
@@ -613,9 +634,11 @@ func TestSidebarInlineRename(t *testing.T) {
 			h.rev.Set(h.rev.Peek() + 1)
 		}
 	}
-	tt := h.mount(220)
+	tt := h.mount(t, 220)
 
 	// Start rename from the row's "…" menu: field takes focus with all text selected.
+	tt.MoveTo(sidebarCenter(sidebarItem(t, tt, "Alpha").Bounds))
+	tt.Advance(50 * time.Millisecond)
 	if err := tt.Click("“Alpha”的菜单"); err != nil {
 		t.Fatal(err)
 	}
@@ -681,4 +704,26 @@ func TestSidebarInlineRename(t *testing.T) {
 		t.Fatalf("blur commit = %+v", results)
 	}
 	sidebarItem(t, tt, "失焦提交")
+}
+
+func TestSidebarTreeAccessPositionsAndLevels(t *testing.T) {
+	h := &sidebarFixture{
+		entries: sidebarFixtureTree(),
+		props:   SidebarProps{Expanded: map[string]bool{"journal": true, "shelf": true}},
+	}
+	tt := h.mount(t, 220)
+	check := func(name string, wantLevel, wantPos, wantSize int) {
+		t.Helper()
+		n := sidebarItem(t, tt, name)
+		if n.Level != wantLevel || n.PosInSet != wantPos || n.SetSize != wantSize {
+			t.Fatalf("%s access = level %d pos %d/%d, want level %d pos %d/%d",
+				name, n.Level, n.PosInSet, n.SetSize, wantLevel, wantPos, wantSize)
+		}
+	}
+	check("手记", 1, 1, 2)
+	check("Alpha", 2, 1, 3)
+	check("Field", 2, 2, 3)
+	check("Zeta", 2, 3, 3)
+	check("书桌", 1, 2, 2)
+	check("Notes", 2, 1, 1)
 }

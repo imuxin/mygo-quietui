@@ -208,9 +208,14 @@ func (s *motionPlayback) controls(last int) {
 		mygo.StepSlider(s.sliderSig, 0, float64(last), 1).Style(mygostyle.Width(118)).Label("动效帧").OnChange(func() {
 			seek(int(s.sliderSig.Peek()))
 		})
-		mygo.Dynamic(func() {
-			ui.Label(fmt.Sprintf("%d / %d 帧", s.frameSig.Get(), last), ui.LabelProps{Muted: true})
-		})
+		getTheme := theme.Bound()
+		mygo.Text(func() string {
+			return fmt.Sprintf("%d / %d 帧", s.frameSig.Get(), last)
+		}).Style(
+			mygostyle.SingleLine(true),
+			mygostyle.FontSize(func() float32 { return getTheme().Geo.Body }),
+			mygostyle.TextColor(func() mygostyle.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+		)
 		ui.Button("实操", ui.ButtonProps{
 			Variant:      ui.ButtonOutline,
 			Size:         ui.SizeSM,
@@ -262,7 +267,10 @@ func (s *motionPlayback) drawFrame(minWidth int, title string) {
 	}, func() {
 		canvas = mygo.Box().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).
 			Role(mygo.RoleImage).Label(title + "回放")
-		mygo.OnCleanup(func() { canvas = mygo.Element{} })
+		mygo.OnCleanup(func() {
+			canvas = mygo.Element{}
+			s.recording.close()
+		})
 		canvas.Draw(func(p *mygo.Painter, r mygo.Rect) {
 			width, height := int(math.Round(float64(r.W))), int(math.Round(float64(r.H)))
 			if width < 1 || height < 1 || targetStyle == nil {
@@ -309,8 +317,16 @@ type motionRecording struct {
 	err    error
 }
 
+func (r *motionRecording) close() {
+	if r.window != nil {
+		r.window.Close()
+		r.window = nil
+	}
+}
+
 func (r *motionRecording) seek(frame, rev int, format recordingFormat) (*mygo.Bitmap, error) {
 	if r.window == nil || r.format != format || r.rev != rev || frame < r.frame {
+		r.close()
 		view := r.scene.mount()
 		t := mygo.NewTesterWith(func() {
 			theme.Apply(format.style)

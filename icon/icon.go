@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
@@ -21,19 +22,40 @@ import (
 // Name identifies a glyph. String literals such as "folder-open" can be used directly.
 type Name string
 
+// SVG returns the parsed vector drawing for name, or nil if name is unknown.
+// Each drawing is parsed at most once on first access, and aliases share their
+// target's *mygo.SVG pointer.
+func SVG(name Name) *mygo.SVG {
+	load := catalog()[name]
+	if load == nil {
+		return nil
+	}
+	return load()
+}
+
 // Glyph draws a square icon in logical pixels, filling its currentColor with
-// color. The kind-* marks of the creation menu keep their own colors. Unknown
-// names reserve the same space and draw nothing. Nonpositive or nonfinite sizes reserve zero space.
+// color when color.IsSet() is true. Passing the zero s.Color{} leaves TextColor
+// unset so the glyph inherits its parent element's TextColor with zero extra
+// bindings. The kind-* marks of the creation menu keep their own colors.
+// Unknown names reserve the same space and draw nothing. Nonpositive or
+// nonfinite sizes reserve zero space.
 // A glyph is decorative by default. Use Element.Label when it stands alone,
 // or label its enclosing button when it identifies an action.
 func Glyph(name Name, size float32, color s.Color) mygo.Element {
 	if !(size > 0 && size <= math.MaxFloat32) {
 		size = 0
 	}
+	vec := SVG(name)
+	var el mygo.Element
 	if strings.HasPrefix(string(name), kindPrefix) {
-		return mygo.Image(glyphs[name]).Style(s.Width(size), s.Height(size), s.TextColor(color))
+		el = mygo.Image(vec).Element
+	} else {
+		el = mygo.Icon(vec)
 	}
-	return mygo.Icon(glyphs[name]).Style(s.Width(size), s.Height(size), s.TextColor(color))
+	if color.IsSet() {
+		return el.Style(s.Width(size), s.Height(size), s.TextColor(color))
+	}
+	return el.Style(s.Width(size), s.Height(size))
 }
 
 // kindPrefix names the full-color marks in art/quiet-kinds.
@@ -41,22 +63,30 @@ const kindPrefix = "kind-"
 
 // Names returns every accepted name in lexical order, including explicit aliases.
 // Callers may modify the returned slice.
-func Names() []Name { return slices.Sorted(maps.Keys(glyphs)) }
+func Names() []Name { return slices.Clone(sortedNames()) }
 
 // Keep the upstream notices with the drawings in binaries that import icon.
 //
 //go:embed art/*/*.svg licenses/*.txt
 var assets embed.FS
 
-var glyphs = loadGlyphs()
+var (
+	catalog     = sync.OnceValue(loadCatalog)
+	sortedNames = sync.OnceValue(func() []Name { return slices.Sorted(maps.Keys(catalog())) })
+)
 
-func loadGlyphs() map[Name]*mygo.SVG {
-	icons := originalGlyphs()
-	register := func(name Name, vector *mygo.SVG) {
-		if _, taken := icons[name]; taken || vector == nil {
+func loadCatalog() map[Name]func() *mygo.SVG {
+	icons := make(map[Name]func() *mygo.SVG, 340)
+	register := func(name Name, loader func() *mygo.SVG) {
+		if _, taken := icons[name]; taken || loader == nil {
 			panic(fmt.Sprintf("icon: invalid or duplicate glyph %q", name))
 		}
-		icons[name] = vector
+		icons[name] = loader
+	}
+	for name, raw := range originalGlyphs() {
+		register(name, sync.OnceValue(func() *mygo.SVG {
+			return mygo.MustParseSVG([]byte(raw))
+		}))
 	}
 	for _, source := range []string{"quiet-shell", "quiet-editor", "quiet-kinds", "lucide", "excalidraw"} {
 		paths, err := fs.Glob(assets, "art/"+source+"/*.svg")
@@ -68,15 +98,17 @@ func loadGlyphs() map[Name]*mygo.SVG {
 			if source == "excalidraw" {
 				name = source + "/" + name
 			}
-			data, err := assets.ReadFile(path)
-			if err != nil {
-				panic(err)
-			}
-			vector, err := mygo.ParseSVG(data)
-			if err != nil {
-				panic(fmt.Sprintf("icon: %s: %v", path, err))
-			}
-			register(Name(name), vector)
+			register(Name(name), sync.OnceValue(func() *mygo.SVG {
+				data, err := assets.ReadFile(path)
+				if err != nil {
+					panic(err)
+				}
+				vector, err := mygo.ParseSVG(data)
+				if err != nil {
+					panic(fmt.Sprintf("icon: %s: %v", path, err))
+				}
+				return vector
+			}))
 		}
 	}
 	for alias, target := range aliases() {

@@ -596,9 +596,13 @@ func (s *pictureViewer) mountControls() {
 	barHovered := mygo.NewSignal(false)
 	var closeBtn, bar mygo.Element
 
+	controlsHidden := func() bool {
+		return !s.controlsVisible.Get() && !closeHovered.Get() && !barHovered.Get() &&
+			!(bar.Valid() && bar.FocusWithin()) && !(closeBtn.Valid() && closeBtn.FocusVisible())
+	}
+
 	ctrlAlpha := mygo.AnimateTo(func() float32 {
-		if s.controlsVisible.Get() || closeHovered.Get() || barHovered.Get() ||
-			(bar.Valid() && bar.FocusWithin()) || (closeBtn.Valid() && closeBtn.FocusVisible()) {
+		if !controlsHidden() {
 			return 1
 		}
 		return 0
@@ -607,14 +611,14 @@ func (s *pictureViewer) mountControls() {
 	closeBtn = ui.IconButton("x", "关闭查看器", ui.ButtonProps{Variant: ui.ButtonOutline}).Style(
 		style.Position(style.Absolute), style.Right(20), style.Top(20), style.Radius(20),
 		mygo.LiveOpacity(ctrlAlpha),
-	).OnHover(closeHovered.Set).OnClick(s.closeViewer)
+	).IgnoreInput(controlsHidden).OnHover(closeHovered.Set).OnClick(s.closeViewer)
 
 	bar = mygo.Row().Style(
 		style.Position(style.Absolute), style.Bottom(20), style.AlignSelf(style.Center),
 		style.Align(style.Center), style.Height(44), style.Padding(0, 8, 0, 8), style.Gap(4),
 		mygo.LiveOpacity(ctrlAlpha),
 		style.Dynamic(func() style.Attr { return theme.ShadowAttr(s.getTheme().Shadows.Popover) }),
-	).OnHover(barHovered.Set)
+	).IgnoreInput(controlsHidden).OnHover(barHovered.Set)
 	theme.SurfaceFunc(bar,
 		func() style.Color { return theme.Color(s.getTheme().Colors.Popover) },
 		func() float32 { return 12 },
@@ -757,14 +761,13 @@ func (f *File) draw(v blockView) {
 					f.Open()
 				})
 			}
-			mygo.Dynamic(func() {
-				label := "预览"
+			toolFunc(func() string {
 				if open.Get() {
-					label = "收起预览"
+					return "收起预览"
 				}
-				tool(label).OnClick(func() {
-					open.Set(!open.Peek())
-				})
+				return "预览"
+			}).OnClick(func() {
+				open.Set(!open.Peek())
 			})
 		})
 		mygo.Show(open, func() {
@@ -832,39 +835,52 @@ func (f *File) player(r renderer) {
 			})
 		})
 		mygo.Row().Style(style.Gap(8), style.Padding(4, 8)).Children(func() {
-			mygo.Dynamic(func() {
+			isPlaying := func() bool {
 				p := playerSig.Get()
-				label := "播放"
-				glyph := icon.Name("play")
-				if p != nil && p.Playing() {
-					label, glyph = "暂停", "pause"
+				return p != nil && p.Playing()
+			}
+			playLabel := func() string {
+				if isPlaying() {
+					return "暂停"
 				}
-				ui.Button(label, ui.ButtonProps{Icon: glyph, Variant: ui.ButtonGhost, Size: ui.SizeXS}).OnClick(func() {
-					p := playerSig.Peek()
+				return "播放"
+			}
+			playBtn := ui.Button("", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS}).Label(playLabel)
+			playBtn.Style(style.Width(style.Auto), style.PaddingStart(6), style.PaddingEnd(8))
+			playBtn.Children(func() {
+				mygo.DynamicOn(isPlaying, func(playing bool) {
+					glyph := icon.Name("play")
+					if playing {
+						glyph = "pause"
+					}
+					icon.Glyph(glyph, 12, style.Color{}).AccessHidden(true)
+				})
+				mygo.Text(playLabel).Style(style.SingleLine(true))
+			}).OnClick(func() {
+				p := playerSig.Peek()
+				switch {
+				case p == nil:
+					var err error
 					switch {
-					case p == nil:
-						var err error
-						switch {
-						case f.OpenVideo != nil:
-							p, err = f.OpenVideo()
-						case len(f.Data) > 0:
-							p, err = video.OpenData(f.Data)
-						case remote(f.Source):
-							p, err = video.OpenURL(f.Source)
-						default:
-							p, err = video.Open(f.Source)
-						}
-						errSig.Set(err)
-						if p != nil {
-							playerSig.Set(p)
-							p.Play()
-						}
-					case p.Playing():
-						p.Pause()
+					case f.OpenVideo != nil:
+						p, err = f.OpenVideo()
+					case len(f.Data) > 0:
+						p, err = video.OpenData(f.Data)
+					case remote(f.Source):
+						p, err = video.OpenURL(f.Source)
 					default:
+						p, err = video.Open(f.Source)
+					}
+					errSig.Set(err)
+					if p != nil {
+						playerSig.Set(p)
 						p.Play()
 					}
-				})
+				case p.Playing():
+					p.Pause()
+				default:
+					p.Play()
+				}
 			})
 			mygo.Show(func() bool {
 				p := playerSig.Get()
@@ -877,7 +893,7 @@ func (f *File) player(r renderer) {
 					}
 					total := p.Duration()
 					seconds := p.Position().Seconds()
-					return fmt.Sprintf("%02d:%02d / %02d:%02d", int(seconds)/60, int(seconds)%60, int(total.Seconds())/60, int(total.Seconds())/60)
+					return fmt.Sprintf("%02d:%02d / %02d:%02d", int(seconds)/60, int(seconds)%60, int(total.Seconds())/60, int(total.Seconds())%60)
 				}).Style(style.FontSize(12), style.TextColor(r.inkColor))
 			})
 			mygo.Show(func() bool { return errSig.Get() != nil }, func() {

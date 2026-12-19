@@ -7,6 +7,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/board"
 	"github.com/imuxin/mygo-quietui/board/boardexample"
+	"github.com/imuxin/mygo-quietui/folder"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/ui"
 )
@@ -40,11 +41,9 @@ func newGallery() *gallery {
 		matchSig:           mygo.NewSignal(0),
 		newFolderSig:       mygo.NewSignal(false),
 		folderNameSig:      mygo.NewSignal(""),
-		movingOpenSig:      mygo.NewSignal(false),
-		movingRevSig:       mygo.NewSignal[uint64](0),
+		movingSig:          mygo.NewSignal[*folder.Item](nil),
 		moveToSig:          mygo.NewSignal(""),
-		deletingOpenSig:    mygo.NewSignal(false),
-		deletingRevSig:     mygo.NewSignal[uint64](0),
+		deletingSig:        mygo.NewSignal[*folder.Item](nil),
 		treeRevSig:         mygo.NewSignal[uint64](0),
 		collectionRevSig:   mygo.NewSignal[uint64](0),
 		noticesRevSig:      mygo.NewSignal[uint64](0),

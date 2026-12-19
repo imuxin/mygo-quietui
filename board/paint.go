@@ -1,6 +1,8 @@
 package board
 
 import (
+	"slices"
+
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/token"
@@ -43,7 +45,7 @@ func shapeLabelHeight(e Shape) float32 {
 
 // Preserve native wide colors when the skin displays the author's original ink.
 func sceneColor(c s.Color, filter token.SceneFilter) s.Color {
-	if filter == (token.SceneFilter{}) || c.A == 0 {
+	if filter == (token.SceneFilter{}) || !c.IsSet() || c.A == 0 {
 		return c
 	}
 	r, g, b := filter.RGB(c.R, c.G, c.B)
@@ -54,24 +56,34 @@ func sceneColor(c s.Color, filter token.SceneFilter) s.Color {
 }
 
 func sameColor(a, b s.Color) bool {
+	if a.IsSet() != b.IsSet() {
+		return false
+	}
 	if a.A == 0 && b.A == 0 {
 		return true
 	}
 	return a == b
 }
 
-func inkColor(c s.Color) s.Color {
-	if c.A != 0 {
-		return c
+func canonicalColor(c s.Color) s.Color {
+	if c.IsSet() && c.A == 0 {
+		return s.Transparent
 	}
-	return s.RGB(30, 30, 30)
+	return c
+}
+
+func inkColor(c s.Color) s.Color {
+	if !c.IsSet() {
+		return s.RGB(30, 30, 30)
+	}
+	return c
 }
 
 func fillColor(e Shape) s.Color {
-	if e.Kind == Sticky && e.Fill.A == 0 {
-		return s.RGB(255, 223, 107)
-	}
-	if e.Fill.A == 0 {
+	if !e.Fill.IsSet() {
+		if e.Kind == Sticky {
+			return s.RGB(255, 223, 107)
+		}
 		return s.Transparent
 	}
 	return e.Fill
@@ -85,7 +97,19 @@ type labelCache struct {
 	draw        func(p *mygo.Painter, x, y float32, ink s.Color)
 }
 
-type drawing struct{ labels map[string]labelCache }
+type pathCache struct {
+	kind     Kind
+	box      mygo.Rect
+	lod      float32
+	vertices []mygo.Point
+	primary  *mygo.Path
+	second   *mygo.Path
+}
+
+type drawing struct {
+	labels map[string]labelCache
+	paths  map[string]pathCache
+}
 
 // Thumbnail returns a native drawing of the current committed scene, cropped
 // to bounds and centered with the four-point inset from Quiet's folder cards.
@@ -125,21 +149,109 @@ func pathLOD(scale float32) float32 {
 	return 1
 }
 
+func (d *drawing) outlinePaths(e Shape, lod float32) (*mygo.Path, *mygo.Path) {
+	cached := d.paths[e.ID]
+	if cached.primary != nil && cached.kind == e.Kind && cached.box == e.Box && cached.lod == lod {
+		return cached.primary, cached.second
+	}
+	if d.paths == nil {
+		d.paths = make(map[string]pathCache)
+	}
+	p0 := outline(e, 0, lod)
+	var p1 *mygo.Path
+	if e.Kind != Sticky {
+		p1 = outline(e, 1, lod)
+	}
+	d.paths[e.ID] = pathCache{kind: e.Kind, box: e.Box, lod: lod, primary: p0, second: p1}
+	return p0, p1
+}
+
+func (d *drawing) linearPaths(e Shape, v []mygo.Point, lod float32) (*mygo.Path, *mygo.Path) {
+	cached := d.paths[e.ID]
+	if cached.primary != nil && cached.kind == e.Kind && cached.lod == lod && slices.Equal(cached.vertices, v) {
+		return cached.primary, cached.second
+	}
+	if d.paths == nil {
+		d.paths = make(map[string]pathCache)
+	}
+	line := buildLinearPath(e.Kind, v, lod)
+	var head *mygo.Path
+	if e.Kind == Arrow && len(v) > 1 {
+		head = buildArrowhead(v[len(v)-2], v[len(v)-1], lod)
+	}
+	d.paths[e.ID] = pathCache{kind: e.Kind, lod: lod, vertices: v, primary: line, second: head}
+	return line, head
+}
+
+func (d *drawing) paintBounds(e Shape, vertices []mygo.Point) mygo.Rect {
+	if e.Kind.linear() {
+		b := rect(vertices[0], vertices[0])
+		for _, pt := range vertices[1:] {
+			b = union(b, rect(pt, pt))
+		}
+		b = pad(b, 20)
+		if e.Kind == Arrow && e.Text != "" {
+			mid := mul(add(vertices[0], vertices[len(vertices)-1]), .5)
+			b = union(b, mygo.Rect{X: mid.X - 70, Y: mid.Y - 40, W: 140, H: 44})
+		}
+		return b
+	}
+	b := pad(e.Box, 8)
+	if e.Kind == Frame && e.Text != "" {
+		top := max(float32(32), labelSize(e)*2.5)
+		if cached, ok := d.labels[e.ID]; ok && cached.height+10 > top {
+			top = cached.height + 10
+		}
+		b.Y -= top
+		b.H += top
+	} else if e.Text != "" {
+		if cached, ok := d.labels[e.ID]; ok && cached.height > e.Box.H {
+			extra := (cached.height-e.Box.H)/2 + 8
+			b.Y -= extra
+			b.H += 2 * extra
+		}
+	}
+	return b
+}
+
+func screenRect(wb mygo.Rect, origin mygo.Point, scale float32) mygo.Rect {
+	return mygo.Rect{
+		X: origin.X + wb.X*scale,
+		Y: origin.Y + wb.Y*scale,
+		W: wb.W * scale,
+		H: wb.H * scale,
+	}
+}
+
+func rectsIntersect(a, b mygo.Rect) bool {
+	return a.X < b.X+b.W && a.X+a.W > b.X && a.Y < b.Y+b.H && a.Y+a.H > b.Y
+}
+
 func (d *drawing) paint(p *mygo.Painter, r mygo.Rect, scene Scene, view camera, filter token.SceneFilter, image func(string) *mygo.Bitmap, selected, editing string, selection s.Color) {
 	origin := add(point(r.X, r.Y), view.local(mygo.Point{}))
 	transform := mygo.Scaling(view.scale, view.scale).Then(mygo.Translation(origin.X, origin.Y))
 	lod := pathLOD(view.scale)
+	drawIfVisible := func(e Shape) {
+		var vertices []mygo.Point
+		if e.Kind.linear() {
+			vertices = scene.vertices(e)
+		}
+		if !rectsIntersect(screenRect(d.paintBounds(e, vertices), origin, view.scale), r) {
+			return
+		}
+		d.shape(p, e, vertices, filter, image, editing, lod)
+	}
 	p.Clip(r, 0, func() {
 		p.Transform(transform, func() {
 			// Frames are backplates even when the source file lists them last.
 			for _, e := range scene {
 				if e.Kind == Frame {
-					d.shape(p, scene, e, filter, image, editing, lod)
+					drawIfVisible(e)
 				}
 			}
 			for _, e := range scene {
 				if e.Kind != Frame {
-					d.shape(p, scene, e, filter, image, editing, lod)
+					drawIfVisible(e)
 				}
 			}
 			if i := scene.index(selected); i >= 0 && selected != editing {
@@ -162,9 +274,16 @@ func (d *drawing) paint(p *mygo.Painter, r mygo.Rect, scene Scene, view camera, 
 			}
 		}
 	}
+	if len(d.paths) > len(scene)+8 {
+		for id := range d.paths {
+			if scene.index(id) < 0 {
+				delete(d.paths, id)
+			}
+		}
+	}
 }
 
-func (d *drawing) shape(p *mygo.Painter, scene Scene, e Shape, filter token.SceneFilter, image func(string) *mygo.Bitmap, editing string, lod float32) {
+func (d *drawing) shape(p *mygo.Painter, e Shape, vertices []mygo.Point, filter token.SceneFilter, image func(string) *mygo.Bitmap, editing string, lod float32) {
 	ink := sceneColor(inkColor(e.Stroke), filter)
 	fill := sceneColor(fillColor(e), filter)
 	r := e.Box
@@ -177,23 +296,25 @@ func (d *drawing) shape(p *mygo.Painter, scene Scene, e Shape, filter token.Scen
 	}
 	switch e.Kind {
 	case Rectangle, Diamond, Ellipse, Sticky:
+		path0, path1 := d.outlinePaths(e, lod)
 		withLOD(func() {
-			path := outline(e, 0, lod)
-			if e.Kind == Sticky {
-				p.Transform(mygo.Translation(2*lod, 3*lod), func() { p.FillPath(path, s.RGBA(0, 0, 0, .14)) })
+			if e.Kind == Sticky && fill.A != 0 {
+				p.Transform(mygo.Translation(2*lod, 3*lod), func() { p.FillPath(path0, s.RGBA(0, 0, 0, .14)) })
 			}
 			if fill.A != 0 {
-				p.FillPath(path, fill)
+				p.FillPath(path0, fill)
 			}
 			if e.Kind == Sticky {
-				p.StrokePath(path, .55*lod, s.RGBA(0, 0, 0, .14))
-			} else {
-				p.StrokePath(path, 1.65*lod, ink)
-				p.StrokePath(outline(e, 1, lod), .95*lod, ink.Alpha(.8))
+				p.StrokePath(path0, .55*lod, s.RGBA(0, 0, 0, .14))
+			} else if ink.A != 0 {
+				p.StrokePath(path0, 1.65*lod, ink)
+				p.StrokePath(path1, .95*lod, ink.Alpha(.8))
 			}
 		})
 	case Frame:
-		p.Border(r, ink.Alpha(.48), 1.5, 8)
+		if ink.A != 0 {
+			p.Border(r, ink.Alpha(.48), 1.5, 8)
+		}
 	case Image:
 		var photo *mygo.Bitmap
 		if image != nil {
@@ -209,37 +330,21 @@ func (d *drawing) shape(p *mygo.Painter, scene Scene, e Shape, filter token.Scen
 		}
 		return
 	case Arrow, Line, Freehand:
-		v := scene.vertices(e)
-		withLOD(func() {
-			line := new(mygo.Path).MoveTo(v[0].X*lod, v[0].Y*lod)
-			if len(v) == 1 {
-				line.LineTo((v[0].X+.25)*lod, v[0].Y*lod)
-			}
-			for i := 1; i < len(v); i++ {
-				prev, curr := v[i-1], v[i]
-				if e.Kind == Freehand && i < len(v)-1 {
-					mid := mul(add(curr, v[i+1]), .5)
-					line.QuadTo(curr.X*lod, curr.Y*lod, mid.X*lod, mid.Y*lod)
-				} else if e.Kind != Freehand {
-					mid := mul(add(prev, curr), .5)
-					delta := sub(curr, prev)
-					bend := min(.013, 1.8/max(1, length(delta)))
-					line.QuadTo((mid.X-delta.Y*bend)*lod, (mid.Y+delta.X*bend)*lod, curr.X*lod, curr.Y*lod)
-				} else {
-					line.LineTo(curr.X*lod, curr.Y*lod)
+		if ink.A != 0 {
+			line, head := d.linearPaths(e, vertices, lod)
+			withLOD(func() {
+				p.StrokePath(line, 2.1*lod, ink)
+				if head != nil {
+					p.StrokePath(head, 2.1*lod, ink)
 				}
-			}
-			p.StrokePath(line, 2.1*lod, ink)
-			if e.Kind == Arrow && len(v) > 1 {
-				arrowhead(p, v[len(v)-2], v[len(v)-1], ink, lod)
-			}
-		})
+			})
+		}
 		if e.Kind == Arrow && e.Text != "" {
-			mid := mul(add(v[0], v[len(v)-1]), .5)
+			mid := mul(add(vertices[0], vertices[len(vertices)-1]), .5)
 			r = mygo.Rect{X: mid.X - 65, Y: mid.Y - 34, W: 130, H: 32}
 		}
 	}
-	if e.Text == "" || e.ID == editing {
+	if e.Text == "" || e.ID == editing || ink.A == 0 {
 		return
 	}
 	e.Box = r
@@ -255,17 +360,38 @@ func (d *drawing) shape(p *mygo.Painter, scene Scene, e Shape, filter token.Scen
 	lbl.draw(p, x, y, ink)
 }
 
-func arrowhead(p *mygo.Painter, start, end mygo.Point, ink s.Color, lod float32) {
+func buildLinearPath(kind Kind, v []mygo.Point, lod float32) *mygo.Path {
+	line := new(mygo.Path).MoveTo(v[0].X*lod, v[0].Y*lod)
+	if len(v) == 1 {
+		line.LineTo((v[0].X+.25)*lod, v[0].Y*lod)
+	}
+	for i := 1; i < len(v); i++ {
+		prev, curr := v[i-1], v[i]
+		if kind == Freehand && i < len(v)-1 {
+			mid := mul(add(curr, v[i+1]), .5)
+			line.QuadTo(curr.X*lod, curr.Y*lod, mid.X*lod, mid.Y*lod)
+		} else if kind != Freehand {
+			mid := mul(add(prev, curr), .5)
+			delta := sub(curr, prev)
+			bend := min(.013, 1.8/max(1, length(delta)))
+			line.QuadTo((mid.X-delta.Y*bend)*lod, (mid.Y+delta.X*bend)*lod, curr.X*lod, curr.Y*lod)
+		} else {
+			line.LineTo(curr.X*lod, curr.Y*lod)
+		}
+	}
+	return line
+}
+
+func buildArrowhead(start, end mygo.Point, lod float32) *mygo.Path {
 	d := sub(end, start)
 	span := length(d)
 	if span < .1 {
-		return
+		return nil
 	}
 	d = mul(d, min(float32(17), span*.35)/span)
 	left := point(end.X-d.X+.48*d.Y, end.Y-d.Y-.48*d.X)
 	right := point(end.X-d.X-.48*d.Y, end.Y-d.Y+.48*d.X)
-	path := new(mygo.Path).MoveTo(left.X*lod, left.Y*lod).LineTo(end.X*lod, end.Y*lod).LineTo(right.X*lod, right.Y*lod)
-	p.StrokePath(path, 2.1*lod, ink)
+	return new(mygo.Path).MoveTo(left.X*lod, left.Y*lod).LineTo(end.X*lod, end.Y*lod).LineTo(right.X*lod, right.Y*lod)
 }
 
 // A rough stroke uses the shape's ID for its small deviations. They stay

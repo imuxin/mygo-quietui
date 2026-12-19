@@ -14,6 +14,28 @@ import (
 	"github.com/imuxin/mygo-quietui/ui"
 )
 
+func guardTester(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) != 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) != 0 {
+			t.Errorf("owned writes: %v", w)
+		}
+		if se := tt.StaticEffects(); len(se) != 0 {
+			t.Errorf("static effects: %v", se)
+		}
+		if sw := tt.StoreWrites(); len(sw) != 0 {
+			t.Errorf("store writes: %v", sw)
+		}
+		if dm := tt.DisposedMemos(); len(dm) != 0 {
+			t.Errorf("disposed memos: %v", dm)
+		}
+		tt.Close()
+	})
+}
+
 func clickControl(t *testing.T, view *mygo.Tester, name string) {
 	t.Helper()
 	if err := view.Click(name); err != nil {
@@ -44,6 +66,7 @@ func TestControlSwitchFrameClock(t *testing.T) {
 			ui.Switch(on, "", ui.ControlProps{AriaLabel: "sync"})
 		})
 	}, 70, 40, mygo.TesterOptions{Now: time.Unix(100, 0)})
+	guardTester(t, v)
 	r := controlAccess(t, v, mygo.RoleSwitch, "sync").Bounds
 	if r.W != 32 || math.Abs(float64(r.H)-18.4) > 1 {
 		t.Fatalf("switch track bounds %+v", r)
@@ -72,11 +95,13 @@ func TestControlSwitchFrameClock(t *testing.T) {
 			x = 27
 		}
 		p := img.RGBAAt(int(r.X)+x, y)
-		if math.Abs(float64(p.R)-255*progress) > 3 || math.Abs(float64(p.B)-255*(1-progress)) > 3 {
-			t.Fatalf("progress %.2f, track pixel %+v", progress, p)
+		want := s.RGB(0, 0, 255).MixOklab(s.RGB(255, 0, 0), float32(progress))
+		if math.Abs(float64(p.R)-float64(want.R)) > 3 || math.Abs(float64(p.G)-float64(want.G)) > 3 || math.Abs(float64(p.B)-float64(want.B)) > 3 {
+			t.Fatalf("progress %.2f, track pixel %+v, want ~%+v", progress, p, want)
 		}
 	}
 	checkFrame(0)
+	before := v.Stats()
 	flipAt := ctx.Now()
 	clickControl(t, v, "sync")
 	if !on.Peek() || !controlAccess(t, v, mygo.RoleSwitch, "sync").Checked {
@@ -87,6 +112,10 @@ func TestControlSwitchFrameClock(t *testing.T) {
 	checkFrame(0.75)
 	v.Advance(75*time.Millisecond - 16*time.Millisecond)
 	checkFrame(1)
+	after := v.Stats()
+	if dMeasured, dArranged := after.Measured-before.Measured, after.Arranged-before.Arranged; dMeasured != 0 || dArranged != 0 {
+		t.Fatalf("switch LivePose animation triggered layout: measured=%d arranged=%d, want 0", dMeasured, dArranged)
+	}
 
 	flipAt = ctx.Now()
 	v.Key(0, mygo.KeySpace)
@@ -98,10 +127,6 @@ func TestControlSwitchFrameClock(t *testing.T) {
 	v.SetPreferences(mygo.Preferences{ReduceMotion: true})
 	clickControl(t, v, "sync")
 	checkFrame(1)
-
-	if u := v.Untracked(); len(u) > 0 {
-		t.Fatalf("untracked signal reads: %v", u)
-	}
 }
 
 func TestControlPointerKeyboardAndSelection(t *testing.T) {
@@ -146,6 +171,7 @@ func TestControlPointerKeyboardAndSelection(t *testing.T) {
 			}).Label("Format")
 		})
 	}, 460, 380)
+	guardTester(t, v)
 	ic := controlAccess(t, v, mygo.RoleButton, "Add item")
 	if ic.Bounds.W != 28 || ic.Bounds.H != 28 {
 		t.Fatalf("icon button size %+v", ic.Bounds)
@@ -196,9 +222,6 @@ func TestControlPointerKeyboardAndSelection(t *testing.T) {
 	if err := v.ChooseMenuItem("Heading"); err != nil || !choseType {
 		t.Fatalf("block menu selection %v, error %v", choseType, err)
 	}
-	if u := v.Untracked(); len(u) > 0 {
-		t.Fatalf("untracked signal reads: %v", u)
-	}
 }
 
 func TestControlFieldsSelectAndSlider(t *testing.T) {
@@ -222,6 +245,7 @@ func TestControlFieldsSelectAndSlider(t *testing.T) {
 			ui.Slider(opacity, 0, 100, ui.SliderProps{AriaLabel: "Opacity", Step: 5}).Style(s.Width(216))
 		})
 	}, 340, 340)
+	guardTester(t, v)
 	if f := controlAccess(t, v, mygo.RoleTextField, "Name"); !f.Invalid || f.Placeholder != "Add a title" {
 		t.Fatalf("initial field %+v", f)
 	}
@@ -262,9 +286,6 @@ func TestControlFieldsSelectAndSlider(t *testing.T) {
 	if n := controlAccess(t, v, mygo.RoleSlider, "Opacity"); opacity.Peek() != 95 || n.Now != 95 || n.Step != 5 {
 		t.Fatalf("keyboard opacity %v, accessible range %+v", opacity.Peek(), n)
 	}
-	if u := v.Untracked(); len(u) > 0 {
-		t.Fatalf("untracked signal reads: %v", u)
-	}
 }
 
 func TestControlThemesHoverPressAndFocus(t *testing.T) {
@@ -285,6 +306,7 @@ func TestControlThemesHoverPressAndFocus(t *testing.T) {
 			})
 		})
 	}, 210, 210)
+	guardTester(t, v)
 	pixel := func(x, y float32) color.RGBA { return v.Image().RGBAAt(int(x), int(y)) }
 	wantColor := func(actual color.RGBA, want s.Color) {
 		t.Helper()
@@ -342,6 +364,7 @@ func TestCustomControlStateColors(t *testing.T) {
 			ui.Segmented(selected, []ui.Segment{{AriaLabel: "Selected"}})
 		})
 	}, 180, 285)
+	guardTester(t, v)
 	for _, tc := range []struct {
 		name  string
 		hover bool
@@ -388,6 +411,7 @@ func TestControlNilBindingsAndCallbacks(t *testing.T) {
 			ui.Button("next")
 		})
 	}, 300, 540)
+	guardTester(t, v)
 	for _, n := range []string{"check", "tristate", "switch", "radio", "input", "area", "select", "segments", "swatch", "slider", "toggle"} {
 		if a, ok := v.AccessNamed(n); !ok || !a.Disabled {
 			t.Fatalf("nil %s was not exposed as disabled: %+v", n, a)
@@ -410,6 +434,7 @@ func TestButtonFollowsThemeStyle(t *testing.T) {
 			theme.Scoped(preset.Light()).Children(func() { ui.Button("Clean").Style(s.Width(92)) })
 		})
 	}, 140, 140)
+	guardTester(t, v)
 	// Sample the face's left margin, between the edge and the label.
 	shade := func(r mygo.Rect, y float32) color.RGBA { return v.Image().RGBAAt(int(r.X+8), int(r.Y+y)) }
 	classic, clean := controlAccess(t, v, mygo.RoleButton, "Classic").Bounds, controlAccess(t, v, mygo.RoleButton, "Clean").Bounds
@@ -431,5 +456,56 @@ func TestButtonFollowsThemeStyle(t *testing.T) {
 	v.Press(at(clean), 0)
 	if pressed := controlAccess(t, v, mygo.RoleButton, "Clean").Bounds; pressed.W != clean.W || pressed.Y != clean.Y+1 {
 		t.Fatalf("Clean press did not nudge down: %+v from %+v", pressed, clean)
+	}
+}
+
+func TestControlsZeroBindingHoverAndButtonGroupRadius(t *testing.T) {
+	on := mygo.NewSignal(false)
+	seg := mygo.NewSignal(0)
+	sel := mygo.NewSignal("Alpha")
+	look := mygo.NewSignal(preset.Light().Clone())
+	v := mygo.NewTester(func() {
+		theme.ScopedFunc(look.Get, func() {
+			mygo.Column().Style(s.Padding(12), s.Gap(8)).Children(func() {
+				ui.Button("Action")
+				ui.Toggle(on, "Pin")
+				ui.Segmented(seg, []ui.Segment{{Label: "One"}, {Label: "Two"}})
+				ui.Select(sel, []string{"Alpha", "Beta"}, ui.FieldProps{AriaLabel: "Choice"})
+				ui.ButtonGroup(func() {
+					ui.Button("Left", ui.ButtonProps{Variant: ui.ButtonOutline})
+					ui.Button("Right", ui.ButtonProps{Variant: ui.ButtonOutline})
+				})
+			})
+		})
+	}, 240, 260)
+	guardTester(t, v)
+
+	btn := controlAccess(t, v, mygo.RoleButton, "Action").Bounds
+	tog := controlAccess(t, v, mygo.RoleToggleButton, "Pin").Bounds
+	two := controlAccess(t, v, mygo.RoleRadio, "Two").Bounds
+	chNode, ok := v.AccessNamed("Choice")
+	if !ok {
+		t.Fatal("missing Choice select")
+	}
+	ch := chNode.Bounds
+	center := func(r mygo.Rect) mygo.Point { return mygo.Point{X: r.X + r.W/2, Y: r.Y + r.H/2} }
+
+	before := v.Stats()
+	for _, pt := range []mygo.Point{center(btn), center(tog), center(two), center(ch), {X: 2, Y: 2}} {
+		v.MoveTo(pt)
+	}
+	after := v.Stats()
+	if dBind, dMade, dArr := after.Bindings-before.Bindings, after.Made-before.Made, after.Arranged-before.Arranged; dBind != 0 || dMade != 0 || dArr != 0 {
+		t.Fatalf("hovering zero-binding controls ran bindings=%d made=%d arranged=%d, want 0", dBind, dMade, dArr)
+	}
+
+	before = v.Stats()
+	next := look.Peek().Clone()
+	next.Geo.ControlRadius = 18
+	look.Set(next)
+	v.Frame()
+	after = v.Stats()
+	if dMade := after.Made - before.Made; dMade != 0 {
+		t.Fatalf("updating theme radius rebuilt %d nodes, want 0", dMade)
 	}
 }

@@ -65,18 +65,16 @@ func (code *Code) draw(v blockView) {
 		s.Radius(func() float32 { return h.geo().Radius }),
 		s.Background(func() s.Color { return theme.Color(h.colors().Body) }),
 		s.BorderWidth(1),
-		s.BorderColor(func() s.Color {
-			c := h.colors()
-			if !isFolded() && boxHovered.Get() {
-				return theme.Color(c.HoverBorder)
-			}
-			return theme.Color(c.Border)
-		}),
 		s.Dynamic(func() s.Attr {
-			if h.toolbarOnSecondRow(boxWidth()) {
-				return s.Padding(22, 0, 0, 0)
+			c := h.colors()
+			attrs := []s.Attr{s.BorderColor(theme.Color(c.Border))}
+			if !isFolded() {
+				attrs = append(attrs, s.Hover(s.BorderColor(theme.Color(c.HoverBorder))))
 			}
-			return s.Attr{}
+			if h.toolbarOnSecondRow(boxWidth()) {
+				attrs = append(attrs, s.Padding(22, 0, 0, 0))
+			}
+			return s.Of(attrs...)
 		}),
 	).Role(mygo.RoleGroup).Focusable().TabStop(false).Label(func() string {
 		codeRev.Get()
@@ -304,25 +302,28 @@ func (h codeHeader) fold(block *Block) {
 		block.bump()
 	})
 
+	button.Group()
 	button.Children(func() {
 		tile := mygo.Box().Style(
 			s.Width(16), s.Height(16), s.Radius(4),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Dynamic(func() s.Attr { return s.Hover(s.Background(theme.Color(h.colors().FoldHover))) }),
 			s.Dynamic(func() s.Attr {
-				if button.Valid() && button.FocusVisible() {
-					return s.Background(theme.Color(h.colors().FoldHover))
-				}
-				return s.Attr{}
+				hover := theme.Color(h.colors().FoldHover)
+				return s.Of(
+					s.Hover(s.Background(hover)),
+					s.GroupFocusWithin(s.Background(hover)),
+				)
 			}),
 		)
 		tile.Children(func() {
-			mygo.Dynamic(func() {
+			mygo.DynamicOn(isFolded, func(folded bool) {
 				name := icon.Name("code-fold-down")
-				if isFolded() {
+				if folded {
 					name = "code-fold-right"
 				}
-				icon.Glyph(name, 12, theme.Color(h.colors().Icon)).IgnoreInput(true)
+				icon.Glyph(name, 12, s.Color{}).Style(
+					s.TextColor(func() s.Color { return theme.Color(h.colors().Icon) }),
+				).IgnoreInput(true)
 			})
 		})
 	})

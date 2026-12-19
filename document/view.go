@@ -2,6 +2,8 @@ package document
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -246,7 +248,7 @@ func (r renderer) blocks(listPtr *Blocks) mygo.Element {
 		nums := mygo.NewMemoFunc(func() map[*Block]string {
 			treeRev.Get()
 			return headingNumbers(*rootList)
-		}, func(_, _ map[*Block]string) bool { return false })
+		}, maps.Equal)
 		r.numbers = nums.Get
 	}
 	list := mygo.Column()
@@ -371,7 +373,9 @@ func (r renderer) blocks(listPtr *Blocks) mygo.Element {
 			snap.meta[b] = meta
 		}
 		return snap
-	}, func(_, _ flowSnapshot) bool { return false })
+	}, func(a, b flowSnapshot) bool {
+		return slices.Equal(a.visible, b.visible) && maps.Equal(a.meta, b.meta)
+	})
 	metaOf := func(b *Block) blockFlowMeta {
 		return flow.Get().meta[b]
 	}
@@ -514,10 +518,8 @@ func (v blockView) drawBody() mygo.Element {
 	}
 	body := mygo.Column().Key("block content").Style(attrs...)
 	_, isTask := v.b.Content.(*Todo)
-	var bodyHovered *mygo.Signal[bool]
 	if isTask {
-		bodyHovered = mygo.NewSignal(false)
-		body.OnHover(bodyHovered.Set)
+		body.Group()
 	}
 	return body.Children(func() {
 		if v.b.Content == nil {
@@ -528,22 +530,23 @@ func (v blockView) drawBody() mygo.Element {
 		if isTask {
 			b := v.b
 			bRev := b.revision()
-			mygo.Show(func() bool { return bodyHovered.Get() || body.FocusWithin() }, func() {
-				// editor/render.rs wraps only the task line in a 3% wash, 3pt past the text.
-				mygo.Box().Style(
-					style.Position(style.Absolute), style.Left(-3), style.Right(-3), style.Top(0), style.Bottom(0),
-					style.Radius(6),
-					style.Background(func() style.Color { return v.inkColor().Alpha(.03) }),
-					style.ZIndex(-1),
-					style.Dynamic(func() style.Attr {
-						bRev.Get()
-						if len(b.Children) > 0 && !b.Folded {
-							return style.Height(22)
-						}
-						return style.Attr{}
-					}),
-				).IgnoreInput(true).AccessHidden(true)
-			})
+			// editor/render.rs wraps only the task line in a 3% wash, 3pt past the text.
+			mygo.Box().Style(
+				style.Position(style.Absolute), style.Left(-3), style.Right(-3), style.Top(0), style.Bottom(0),
+				style.Radius(6),
+				style.Background(func() style.Color { return v.inkColor().Alpha(.03) }),
+				style.ZIndex(-1),
+				style.Opacity(0),
+				style.GroupHover(style.Opacity(1)),
+				style.GroupFocusWithin(style.Opacity(1)),
+				style.Dynamic(func() style.Attr {
+					bRev.Get()
+					if len(b.Children) > 0 && !b.Folded {
+						return style.Height(22)
+					}
+					return style.Attr{}
+				}),
+			).IgnoreInput(true).AccessHidden(true)
 		}
 	})
 }

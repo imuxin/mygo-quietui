@@ -32,7 +32,18 @@ type State struct {
 	version     uint64
 	rev         *mygo.Signal[uint64]
 	expandedSig *mygo.Signal[bool]
+	canUndoSig  *mygo.Signal[bool]
+	canRedoSig  *mygo.Signal[bool]
 	views       []*viewState
+}
+
+type inspectedState struct {
+	active     bool
+	hasSel     bool
+	kind       Kind
+	stroke     s.Color
+	fill       s.Color
+	stickyFill s.Color
 }
 
 // Each mounted surface has its own controls, camera, theme binding and
@@ -51,7 +62,6 @@ type viewState struct {
 	space                    bool
 	tool                     Kind
 	locked                   bool
-	popup                    string
 	stroke, fill, stickyFill s.Color
 	asset                    string
 	assetSize                mygo.Point
@@ -59,10 +69,20 @@ type viewState struct {
 	drag                     *gesture
 	edit                     *labelEdit
 
-	version  uint64
-	rev      *mygo.Signal[uint64]
-	editSig  *mygo.Signal[*labelEdit]
-	popupSig *mygo.Signal[string]
+	toolSig      *mygo.Signal[Kind]
+	toolSel      *mygo.Selector[Kind]
+	lockedSig    *mygo.Signal[bool]
+	zoomSig      *mygo.Signal[float32]
+	inspectedSig *mygo.Signal[inspectedState]
+	strokeSel    *mygo.Selector[s.Color]
+	fillSel      *mygo.Selector[s.Color]
+	cursorSig    *mygo.Signal[s.CursorShape]
+	editSig      *mygo.Signal[*labelEdit]
+	cameraVer    uint64
+	cameraRev    *mygo.Signal[uint64]
+	menuOpen     *mygo.Signal[bool]
+	extraOpen    *mygo.Signal[bool]
+	helpOpen     *mygo.Signal[bool]
 }
 
 // NewState takes an independent copy of scene.
@@ -74,6 +94,12 @@ func (st *State) ensureSignals() {
 	}
 	if st.expandedSig == nil {
 		st.expandedSig = mygo.NewSignal(st.Expanded)
+	}
+	if st.canUndoSig == nil {
+		st.canUndoSig = mygo.NewSignal(len(st.past) > 0)
+	}
+	if st.canRedoSig == nil {
+		st.canRedoSig = mygo.NewSignal(len(st.future) > 0)
 	}
 }
 
@@ -92,10 +118,29 @@ func (st *State) touch() {
 	}
 }
 
+func (st *State) syncHistorySignals() {
+	if st.canUndoSig != nil {
+		st.canUndoSig.Set(len(st.past) > 0)
+	}
+	if st.canRedoSig != nil {
+		st.canRedoSig.Set(len(st.future) > 0)
+	}
+}
+
+func (st *State) syncViewsInspected() {
+	for _, v := range st.views {
+		v.syncInspected()
+	}
+}
+
 func (st *State) flushSignals() {
+	if st.Expanded && st.active == nil && len(st.views) > 0 {
+		st.active = st.views[0]
+	}
 	if st.expandedSig != nil {
 		st.expandedSig.Set(st.Expanded)
 	}
+	st.syncHistorySignals()
 	for _, v := range st.views {
 		v.syncSignals()
 	}
@@ -144,7 +189,7 @@ func (st *State) SetScene(scene Scene) {
 	if st.active != nil {
 		st.active.releaseState()
 	}
-	rev, expandedSig, views, version := st.rev, st.expandedSig, st.views, st.version
+	rev, expandedSig, canUndoSig, canRedoSig, views, version := st.rev, st.expandedSig, st.canUndoSig, st.canRedoSig, st.views, st.version
 	*st = State{
 		Expanded:    st.Expanded,
 		scene:       scene.clone(),
@@ -152,6 +197,8 @@ func (st *State) SetScene(scene Scene) {
 		version:     version,
 		rev:         rev,
 		expandedSig: expandedSig,
+		canUndoSig:  canUndoSig,
+		canRedoSig:  canRedoSig,
 		views:       views,
 	}
 	seen := make(map[string]bool, len(scene))
@@ -189,6 +236,8 @@ func (st *State) Snapshot() Scene {
 func (st *State) commit(next Scene) {
 	st.past = append(st.past, st.scene)
 	st.scene, st.future = next, nil
+	st.syncHistorySignals()
+	st.syncViewsInspected()
 	st.touch()
 }
 
@@ -269,6 +318,7 @@ func (st *State) activateView(v *viewState) {
 		previous.release()
 	}
 	st.active = v
+	st.syncViewsInspected()
 	st.touch()
 }
 
@@ -285,13 +335,11 @@ func (st *State) deactivateView(v *viewState, lastZoom float32) bool {
 }
 
 func (st *State) canUndo() bool {
-	st.track()
-	return len(st.past) > 0
+	return st.canUndoSig.Get()
 }
 
 func (st *State) canRedo() bool {
-	st.track()
-	return len(st.future) > 0
+	return st.canRedoSig.Get()
 }
 
 func (st *State) isEmpty() bool {
@@ -315,6 +363,7 @@ func (st *State) selectID(id string) bool {
 		return false
 	}
 	st.selected = id
+	st.syncViewsInspected()
 	st.touch()
 	return true
 }
@@ -360,6 +409,7 @@ func (st *State) cycleSelection(step int) bool {
 		selected = 0
 	}
 	st.selected = st.scene[(selected+len(st.scene)+step)%len(st.scene)].ID
+	st.syncViewsInspected()
 	st.touch()
 	return true
 }
@@ -381,11 +431,17 @@ func (st *State) recolorSelected(fill bool, value s.Color) bool {
 		return false
 	}
 	next := slices.Clone(st.scene)
+	var current, target s.Color
 	color := &next[i].Stroke
 	if fill {
 		color = &next[i].Fill
+		current = fillColor(next[i])
+		target = fillColor(Shape{Kind: next[i].Kind, Fill: value})
+	} else {
+		current = inkColor(next[i].Stroke)
+		target = inkColor(value)
 	}
-	if sameColor(*color, value) {
+	if sameColor(current, target) {
 		return false
 	}
 	*color = value
@@ -401,10 +457,25 @@ func newViewState(st *State, c *mygo.Context, p Props, themeFn func() *token.The
 		theme:      themeFn,
 		standalone: standalone,
 		generation: st.generation,
-		rev:        mygo.NewSignal(uint64(0)),
+		toolSig:    mygo.NewSignal(selectTool),
+		lockedSig:  mygo.NewSignal(false),
+		zoomSig:    mygo.NewSignal(float32(1)),
+		cursorSig:  mygo.NewSignal(s.CursorDefault),
 		editSig:    mygo.NewSignal[*labelEdit](nil),
-		popupSig:   mygo.NewSignal(""),
+		cameraRev:  mygo.NewSignal(uint64(0)),
+		menuOpen:   mygo.NewSignal(false),
+		extraOpen:  mygo.NewSignal(false),
+		helpOpen:   mygo.NewSignal(false),
 	}
+	if standalone || st.Expanded {
+		st.claimIfIdle(v)
+	}
+	v.inspectedSig = mygo.NewSignal(v.computeInspected())
+	v.toolSel = mygo.NewSelector(v.toolSig)
+	strokeMemo := mygo.NewMemo(func() s.Color { return v.inspectedSig.Get().stroke })
+	fillMemo := mygo.NewMemo(func() s.Color { return v.inspectedSig.Get().fill })
+	v.strokeSel = mygo.NewSelector(strokeMemo)
+	v.fillSel = mygo.NewSelector(fillMemo)
 	st.registerView(v)
 	return v
 }
@@ -444,29 +515,97 @@ func (v *viewState) redo() bool {
 	return true
 }
 
-func (v *viewState) bump() {
-	v.version++
-	if v.rev != nil {
-		v.rev.Set(v.version)
+func (v *viewState) repaintCanvas() {
+	if v.canvas.Valid() {
+		v.canvas.Repaint()
 	}
+}
+
+func (v *viewState) syncZoom() {
+	if v.zoomSig != nil {
+		v.zoomSig.Set(v.view.zoom())
+	}
+}
+
+func (v *viewState) syncCursor() {
+	if v.cursorSig != nil {
+		v.cursorSig.Set(v.cursor())
+	}
+}
+
+func (v *viewState) syncCameraForEdit() {
+	if v.edit != nil && v.cameraRev != nil {
+		v.cameraVer++
+		v.cameraRev.Set(v.cameraVer)
+	}
+}
+
+func (v *viewState) setLocked(locked bool) {
+	if v.locked == locked {
+		return
+	}
+	v.locked = locked
+	if v.lockedSig != nil {
+		v.lockedSig.Set(locked)
+	}
+}
+
+func (v *viewState) computeInspected() inspectedState {
+	st := inspectedState{
+		active:     v.state.isActive(v),
+		kind:       v.tool,
+		stroke:     canonicalColor(inkColor(v.stroke)),
+		fill:       canonicalColor(fillColor(Shape{Kind: v.tool, Fill: v.fill})),
+		stickyFill: canonicalColor(fillColor(Shape{Kind: Sticky, Fill: v.stickyFill})),
+	}
+	if v.tool == Sticky {
+		st.fill = st.stickyFill
+	}
+	if sel, _, ok := v.state.selectedShape(); ok {
+		st.hasSel = true
+		st.kind = sel.Kind
+		st.stroke = canonicalColor(inkColor(sel.Stroke))
+		st.fill = canonicalColor(fillColor(sel))
+		if sel.Kind == Sticky {
+			st.stickyFill = st.fill
+		}
+	}
+	return st
+}
+
+func (v *viewState) syncInspected() {
+	if v.inspectedSig != nil {
+		v.inspectedSig.Set(v.computeInspected())
+	}
+}
+
+func (v *viewState) closePopups() bool {
+	closed := false
+	for _, sig := range []*mygo.Signal[bool]{v.menuOpen, v.extraOpen, v.helpOpen} {
+		if sig != nil && sig.Peek() {
+			sig.Set(false)
+			closed = true
+		}
+	}
+	return closed
 }
 
 func (v *viewState) syncSignals() {
+	v.closePopups()
+	if v.toolSig != nil {
+		v.toolSig.Set(v.tool)
+	}
+	if v.lockedSig != nil {
+		v.lockedSig.Set(v.locked)
+	}
+	v.syncZoom()
+	v.syncCursor()
 	if v.editSig != nil {
 		v.editSig.Set(v.edit)
 	}
-	if v.popupSig != nil {
-		v.popupSig.Set(v.popup)
-	}
-	v.bump()
-}
-
-func (v *viewState) setPopup(popup string) {
-	v.popup = popup
-	if v.popupSig != nil {
-		v.popupSig.Set(popup)
-	}
-	v.bump()
+	v.syncInspected()
+	v.syncCameraForEdit()
+	v.repaintCanvas()
 }
 
 func (v *viewState) take() {
@@ -474,7 +613,6 @@ func (v *viewState) take() {
 		return
 	}
 	v.state.activateView(v)
-	v.bump()
 }
 
 // Removing the canvas cancels unfinished work. A replacement canvas may
@@ -485,7 +623,7 @@ func (v *viewState) releaseState() {
 		return
 	}
 	v.cancelGesture()
-	v.edit, v.popup, v.space = nil, "", false
+	v.edit, v.space = nil, false
 	v.pendingCanvasFocus = false
 	v.state.deactivateView(v, v.view.zoom())
 }
@@ -498,6 +636,7 @@ func (v *viewState) release() {
 	v.releaseState()
 	v.syncSignals()
 	if wasActive {
+		v.state.syncViewsInspected()
 		v.state.touch()
 	}
 }
@@ -522,19 +661,6 @@ func (v *viewState) display() Scene {
 		return v.drag.work
 	}
 	return v.state.currentScene()
-}
-
-func (v *viewState) inspectedShape() Shape {
-	v.state.track()
-	v.rev.Get()
-	shape := Shape{Kind: v.tool, Stroke: v.stroke, Fill: v.fill}
-	if v.tool == Sticky {
-		shape.Fill = v.stickyFill
-	}
-	if sel, _, ok := v.state.selectedShape(); ok {
-		shape = sel
-	}
-	return shape
 }
 
 type camera struct {
@@ -595,9 +721,15 @@ func (v *viewState) sizeCamera(w, h float32) {
 }
 
 func (v *viewState) choose(tool Kind) {
-	v.tool, v.popup, v.drag = tool, "", nil
+	v.tool, v.drag = tool, nil
+	v.closePopups()
 	v.state.selectID("")
-	v.syncSignals()
+	if v.toolSig != nil {
+		v.toolSig.Set(tool)
+	}
+	v.syncCursor()
+	v.syncInspected()
+	v.repaintCanvas()
 }
 
 type gesture struct {
@@ -618,8 +750,13 @@ type labelEdit struct {
 func (v *viewState) beginLabel(work Scene, index int, created bool) {
 	v.edit = &labelEdit{work: work, index: index, text: mygo.NewTextBuffer(work[index].Text), created: created}
 	v.state.setSelectedRaw(work[index].ID)
-	v.syncSignals()
+	v.closePopups()
+	if v.editSig != nil {
+		v.editSig.Set(v.edit)
+	}
+	v.state.syncViewsInspected()
 	v.state.touch()
+	mygo.Flush()
 }
 
 func (v *viewState) finishLabel() bool {
@@ -631,17 +768,18 @@ func (v *viewState) finishLabel() bool {
 	if v.editSig != nil {
 		v.editSig.Set(nil)
 	}
-	v.bump()
 	shape := &e.work[e.index]
 	// Native input updates the buffer before a click can finish this edit,
 	// even when both events arrive before the next frame.
 	text := e.text.String()
 	if !e.created && shape.Text == text {
+		v.repaintCanvas()
 		return false
 	}
 	if shape.Kind == Text && text == "" {
 		if e.created {
 			v.state.selectID("")
+			v.repaintCanvas()
 			return false
 		}
 		v.state.setSelectedRaw("")
@@ -690,9 +828,7 @@ func (v *viewState) newShape(tool Kind, at mygo.Point) Shape {
 }
 
 func (v *viewState) begin(at mygo.Point, clicks int, pan bool) {
-	if v.popup != "" {
-		v.setPopup("")
-	}
+	v.closePopups()
 	tool := v.tool
 	if pan {
 		tool = handTool
@@ -824,6 +960,9 @@ func (v *viewState) end(at mygo.Point, cancel bool) bool {
 		}
 		if !v.locked {
 			v.tool = selectTool
+			if v.toolSig != nil {
+				v.toolSig.Set(selectTool)
+			}
 		}
 		v.state.setSelectedRaw(e.ID)
 	}
@@ -849,6 +988,7 @@ func (v *viewState) applyColor(fill bool, value s.Color) bool {
 	default:
 		v.fill = value
 	}
-	v.bump()
-	return v.state.recolorSelected(fill, value)
+	changed := v.state.recolorSelected(fill, value)
+	v.syncInspected()
+	return changed
 }

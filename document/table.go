@@ -13,6 +13,7 @@ type Cell struct {
 	Background           s.Color
 	Vertical             s.Alignment
 	row, col, rows, cols int
+	selSig               *mygo.Signal[bool]
 }
 
 // Bounds returns the inclusive rectangle occupied by this cell.
@@ -28,6 +29,15 @@ func (r CellRange) contains(row, col int) bool {
 
 type cellPoint struct{ row, col int }
 
+type tableSelMeta struct {
+	hasSel, editing    bool
+	canMerge, canSplit bool
+	fullRows           bool
+	rowTop, rowBottom  int
+	fullCols           bool
+	colLeft, colRight  int
+}
+
 // Table owns a rectangular grid. Headers and column widths are independent of cell contents.
 type Table struct {
 	HeaderRows                     int
@@ -37,6 +47,10 @@ type Table struct {
 	anchor, cursor                 cellPoint
 	selected, editing, focusEditor bool
 	rev                            *mygo.Signal[uint64]
+	selMetaSig                     *mygo.Signal[tableSelMeta]
+	editCellSig                    *mygo.Signal[*Cell]
+	cursorCellSig                  *mygo.Signal[*Cell]
+	prevSelected                   []*Cell
 	focus                          *editFocus
 }
 
@@ -45,6 +59,65 @@ func (t *Table) revision() *mygo.Signal[uint64] {
 		t.rev = mygo.NewSignal[uint64](0)
 	}
 	return t.rev
+}
+
+func (t *Table) computeSelMeta() tableSelMeta {
+	m := tableSelMeta{editing: t.editing}
+	sel, ok := t.Selection()
+	if !ok {
+		return m
+	}
+	m.hasSel = true
+	if first := t.At(sel.Top, sel.Left); first != nil {
+		m.canMerge = first.Bounds() != sel
+		m.canSplit = first.rows*first.cols > 1
+	}
+	if sel.Left == 0 && sel.Right == t.Columns()-1 {
+		m.fullRows = true
+		m.rowTop, m.rowBottom = sel.Top, sel.Bottom
+	}
+	if sel.Top == 0 && sel.Bottom == t.Rows()-1 {
+		m.fullCols = true
+		m.colLeft, m.colRight = sel.Left, sel.Right
+	}
+	return m
+}
+
+func (t *Table) selMeta() *mygo.Signal[tableSelMeta] {
+	if t.selMetaSig == nil {
+		t.selMetaSig = mygo.NewSignal(t.computeSelMeta())
+	}
+	return t.selMetaSig
+}
+
+func (t *Table) editCellSignal() *mygo.Signal[*Cell] {
+	if t.editCellSig == nil {
+		var cur *Cell
+		if t.editing {
+			cur = t.At(t.cursor.row, t.cursor.col)
+		}
+		t.editCellSig = mygo.NewSignal(cur)
+	}
+	return t.editCellSig
+}
+
+func (t *Table) cursorCellSignal() *mygo.Signal[*Cell] {
+	if t.cursorCellSig == nil {
+		var cur *Cell
+		if t.selected && !t.editing {
+			cur = t.At(t.cursor.row, t.cursor.col)
+		}
+		t.cursorCellSig = mygo.NewSignal(cur)
+	}
+	return t.cursorCellSig
+}
+
+func (t *Table) cellSelectedSignal(c *Cell) *mygo.Signal[bool] {
+	if c.selSig == nil {
+		sel, ok := t.Selection()
+		c.selSig = mygo.NewSignal(ok && sel.contains(c.row, c.col))
+	}
+	return c.selSig
 }
 
 func (t *Table) focusState() *editFocus {
@@ -60,9 +133,46 @@ func (t *Table) bump() {
 	}
 }
 
-func (t *Table) isEditingCell(cell *Cell) bool {
-	t.revision().Get()
-	return t.editing && t.At(t.cursor.row, t.cursor.col) == cell
+func (t *Table) syncSelection() {
+	var next []*Cell
+	if sel, ok := t.Selection(); ok {
+		for r := sel.Top; r <= sel.Bottom; r++ {
+			for col := sel.Left; col <= sel.Right; col++ {
+				if c := t.At(r, col); c != nil && c.row == r && c.col == col {
+					next = append(next, c)
+				}
+			}
+		}
+	}
+	for _, old := range t.prevSelected {
+		if !slices.Contains(next, old) && old.selSig != nil {
+			old.selSig.Set(false)
+		}
+	}
+	for _, c := range next {
+		if c.selSig != nil {
+			c.selSig.Set(true)
+		}
+	}
+	t.prevSelected = next
+
+	if t.editCellSig != nil {
+		var cur *Cell
+		if t.editing {
+			cur = t.At(t.cursor.row, t.cursor.col)
+		}
+		t.editCellSig.Set(cur)
+	}
+	if t.cursorCellSig != nil {
+		var cur *Cell
+		if t.selected && !t.editing {
+			cur = t.At(t.cursor.row, t.cursor.col)
+		}
+		t.cursorCellSig.Set(cur)
+	}
+	if t.selMetaSig != nil {
+		t.selMetaSig.Set(t.computeSelMeta())
+	}
 }
 
 // NewTable creates a rectangular table, with at least one row and column. At returns its writable cells.
@@ -155,7 +265,7 @@ func (t *Table) Select(top, left, bottom, right int) bool {
 	t.anchor, t.cursor = cellPoint{top, left}, cellPoint{bottom, right}
 	t.selected, t.editing, t.focusEditor = true, false, false
 	t.focus.clear()
-	t.bump()
+	t.syncSelection()
 	return true
 }
 
@@ -163,7 +273,7 @@ func (t *Table) Select(top, left, bottom, right int) bool {
 func (t *Table) ClearSelection() {
 	t.selected, t.editing, t.focusEditor = false, false, false
 	t.focus.clear()
-	t.bump()
+	t.syncSelection()
 }
 
 func (t *Table) editAt(row, col int) {
@@ -174,14 +284,14 @@ func (t *Table) editAt(row, col int) {
 	t.anchor, t.cursor = cellPoint{cell.row, cell.col}, cellPoint{cell.row, cell.col}
 	t.selected, t.editing, t.focusEditor = false, true, true
 	t.focusState().request()
-	t.bump()
+	t.syncSelection()
 }
 
 func (t *Table) exitEdit() {
 	t.editing, t.focusEditor = false, false
 	t.selected = true
 	t.focus.clear()
-	t.bump()
+	t.syncSelection()
 }
 
 // stepCell moves the text caret to the next or previous cell in reading order.
@@ -255,6 +365,7 @@ func (t *Table) Merge(top, left, bottom, right int) bool {
 	}
 	first.Blocks = blocks
 	first.rows, first.cols = bounds.Bottom-bounds.Top+1, bounds.Right-bounds.Left+1
+	t.bump()
 	t.Select(first.row, first.col, first.row, first.col)
 	return true
 }
@@ -286,6 +397,7 @@ func (t *Table) Split(row, col int) bool {
 			}
 		}
 	}
+	t.bump()
 	t.Select(first.row, first.col, first.row, first.col)
 	return true
 }
@@ -359,5 +471,6 @@ func (t *Table) resize(row bool, at, delta int) bool {
 		t.editing = false
 	}
 	t.bump()
+	t.syncSelection()
 	return true
 }

@@ -19,17 +19,25 @@ func Current() *token.Theme {
 }
 
 // Bound captures the theme lookup at element construction time. Inside a
-// theme.ScopedFunc or theme.WithScope subtree it returns the dynamic scope
-// lookup; inside a static theme.Scoped subtree it pins that scoped theme so
-// later reactive style and material re-evaluations (hover, press, focus) keep
-// the scoped theme rather than falling back to the window theme. Outside a
-// scoped subtree it returns Current so window theme switches propagate
-// reactively.
+// theme.ScopedFunc or theme.WithScope subtree (including descendants mounted
+// later inside Show, For, DynamicOn, DialogBase, PopoverBase, or MenuBase) it
+// returns the dynamic scope lookup; inside a static theme.Scoped subtree it
+// pins that scoped theme so later reactive style and material re-evaluations
+// (hover, press, focus) keep the scoped theme rather than falling back to the
+// window theme. Outside a scoped subtree it returns Current so window theme
+// switches propagate reactively.
 func Bound() func() *token.Theme {
 	c := mygo.Current()
 	native := mygo.Untrack(c.Theme)
-	if sc, ok := activeScope(c); ok && native == sc.native {
+	if sc, ok := activeScope(c); ok && (sc.native == nil || native == sc.native) {
 		return sc.fn
+	}
+	if entry, ok := lookupScoped(native); ok {
+		if entry.fn != nil {
+			return entry.fn
+		}
+		tok := entry.source
+		return func() *token.Theme { return tok }
 	}
 	tok := fromNative(native)
 	hasApplied, matches := isWindowTheme(c, native)
@@ -41,6 +49,9 @@ func Bound() func() *token.Theme {
 
 func fromNative(native *mygo.Theme) *token.Theme {
 	if native != nil {
+		if entry, ok := lookupScoped(native); ok && entry.source != nil {
+			return entry.source
+		}
 		if t := source(native); t != nil {
 			return t
 		}
@@ -49,6 +60,52 @@ func fromNative(native *mygo.Theme) *token.Theme {
 		}
 	}
 	return preset.Light()
+}
+
+type scopedProjection struct {
+	native mygo.Theme
+	source *token.Theme
+}
+
+type scopedEntry struct {
+	source *token.Theme
+	fn     func() *token.Theme
+}
+
+var scopedProjections = struct {
+	sync.RWMutex
+	entries map[weak.Pointer[mygo.Theme]]scopedEntry
+}{entries: make(map[weak.Pointer[mygo.Theme]]scopedEntry)}
+
+func newScopedProjection(t *token.Theme, fn func() *token.Theme) *mygo.Theme {
+	if t == nil {
+		t = preset.Light()
+	}
+	sp := &scopedProjection{native: *Project(t), source: t}
+	ref := weak.Make(&sp.native)
+	scopedProjections.Lock()
+	scopedProjections.entries[ref] = scopedEntry{source: t, fn: fn}
+	scopedProjections.Unlock()
+	runtime.AddCleanup(sp, forgetScoped, ref)
+	return &sp.native
+}
+
+func lookupScoped(native *mygo.Theme) (scopedEntry, bool) {
+	if native == nil {
+		return scopedEntry{}, false
+	}
+	key := weak.Make(native)
+	scopedProjections.RLock()
+	entry, ok := scopedProjections.entries[key]
+	scopedProjections.RUnlock()
+	runtime.KeepAlive(native)
+	return entry, ok
+}
+
+func forgetScoped(ref weak.Pointer[mygo.Theme]) {
+	scopedProjections.Lock()
+	delete(scopedProjections.entries, ref)
+	scopedProjections.Unlock()
 }
 
 type scopeEntry struct {
@@ -118,15 +175,26 @@ func isWindowTheme(c *mygo.Context, native *mygo.Theme) (hasApplied, matches boo
 }
 
 // Apply sets the window's theme. A nil theme selects Quiet light.
+// System HighContrast and TextScale preferences are reflected reactively.
 func Apply(t *token.Theme) {
 	c := mygo.Current()
-	native := Project(t)
-	recordWindowThemes(c, native)
-	c.SetTheme(native)
+	applyOne := func(prefs mygo.Preferences) {
+		adapted := WithPreferences(t, prefs)
+		native := Project(adapted)
+		recordWindowThemes(c, native)
+		c.SetTheme(native)
+	}
+	mygo.Watch(func() mygo.Preferences {
+		p := c.Preferences()
+		return mygo.Preferences{HighContrast: p.HighContrast, TextScale: p.TextScale}
+	}, func(prefs, _ mygo.Preferences) {
+		applyOne(prefs)
+	})
 }
 
 // ApplyThemes has the window follow the system's appearance using light and
 // dark. Passing nil for either reverts to MyGo's default light and dark themes.
+// System HighContrast and TextScale preferences are reflected reactively.
 func ApplyThemes(light, dark *token.Theme) {
 	c := mygo.Current()
 	if light == nil || dark == nil {
@@ -134,9 +202,14 @@ func ApplyThemes(light, dark *token.Theme) {
 		c.SetThemes(nil, nil)
 		return
 	}
-	ln, dn := Project(light), Project(dark)
-	recordWindowThemes(c, ln, dn)
-	c.SetThemes(ln, dn)
+	mygo.Watch(func() mygo.Preferences {
+		p := c.Preferences()
+		return mygo.Preferences{HighContrast: p.HighContrast, TextScale: p.TextScale}
+	}, func(prefs, _ mygo.Preferences) {
+		ln, dn := Project(WithPreferences(light, prefs)), Project(WithPreferences(dark, prefs))
+		recordWindowThemes(c, ln, dn)
+		c.SetThemes(ln, dn)
+	})
 }
 
 // Scoped returns a themed column. Its Children callback, descendant native
@@ -145,22 +218,32 @@ func Scoped(t *token.Theme) mygo.Element {
 	if t == nil {
 		return mygo.Themed((*mygo.Theme)(nil))
 	}
-	return mygo.Themed(Project(t))
+	return mygo.Themed(newScopedProjection(t, nil))
 }
 
 // ScopedFunc returns a themed column whose theme reactively follows fn without
 // remounting its children. Descendants that capture theme.Bound() during
-// children (or inside a nested WithScope) follow fn reactively as well.
+// children or in deferred subtrees/overlays follow fn reactively as well.
 func ScopedFunc(fn func() *token.Theme, children func()) mygo.Element {
+	var (
+		lastTok    *token.Theme
+		lastNative *mygo.Theme
+	)
 	el := mygo.Themed(func() *mygo.Theme {
 		if fn == nil {
 			return nil
 		}
 		t := fn()
 		if t == nil {
+			lastTok, lastNative = nil, nil
 			return nil
 		}
-		return Project(t)
+		if t == lastTok && lastNative != nil {
+			return lastNative
+		}
+		lastTok = t
+		lastNative = newScopedProjection(t, fn)
+		return lastNative
 	})
 	if children != nil {
 		el.Children(func() {
@@ -171,9 +254,9 @@ func ScopedFunc(fn func() *token.Theme, children func()) mygo.Element {
 }
 
 // WithScope binds fn as the active reactive theme lookup for theme.Bound()
-// during children. Use it inside dynamic subtrees (such as ui.DynamicOn or
-// ui.Show) mounted under a ScopedFunc when children are built after initial
-// mount.
+// during children. Descendants inside a ScopedFunc inherit fn automatically
+// through the retained tree; WithScope remains useful when fn temporarily
+// returns nil or outside a ScopedFunc element.
 func WithScope(fn func() *token.Theme, children func()) {
 	if children == nil {
 		return
@@ -183,12 +266,12 @@ func WithScope(fn func() *token.Theme, children func()) {
 		children()
 		return
 	}
-	tok := mygo.Untrack(fn)
-	if tok == nil {
-		children()
-		return
+	native := mygo.Untrack(c.Theme)
+	if _, ok := lookupScoped(native); !ok {
+		if tok := mygo.Untrack(fn); tok != nil {
+			native = Project(tok)
+		}
 	}
-	native := Project(tok)
 	scopesMu.Lock()
 	scopes[c] = append(scopes[c], scopeEntry{fn: fn, native: native})
 	scopesMu.Unlock()
@@ -203,6 +286,46 @@ func WithScope(fn func() *token.Theme, children func()) {
 		scopesMu.Unlock()
 	}()
 	children()
+}
+
+// WithPreferences adapts t to desktop accessibility preferences (HighContrast
+// and TextScale). When prefs leaves both at their default values, t is returned
+// unchanged without cloning.
+func WithPreferences(t *token.Theme, prefs mygo.Preferences) *token.Theme {
+	if t == nil {
+		t = preset.Light()
+	}
+	scale := prefs.TextScale
+	hasScale := scale > 0 && scale != 1
+	if !prefs.HighContrast && !hasScale {
+		return t
+	}
+	out := t.Clone()
+	if hasScale {
+		out.Geo.Body *= scale
+		out.Geo.Caption *= scale
+		if out.Geo.Menu.FontSize > 0 {
+			out.Geo.Menu.FontSize *= scale
+		}
+		if out.Geo.Menu.ShortcutSize > 0 {
+			out.Geo.Menu.ShortcutSize *= scale
+		}
+		if out.Geo.CodeBlock.FontSize > 0 {
+			out.Geo.CodeBlock.FontSize *= scale
+			out.Geo.CodeBlock.LineHeight *= scale
+			out.Geo.CodeBlock.NumberSize *= scale
+		}
+	}
+	if prefs.HighContrast {
+		fg := out.Colors.Foreground
+		out.Colors.Border = out.Colors.Border.MixOklab(fg, 0.45)
+		out.Colors.Input = out.Colors.Input.MixOklab(fg, 0.45)
+		out.Colors.OutlineBorder = out.Colors.OutlineBorder.MixOklab(fg, 0.45)
+		out.Colors.MutedForeground = out.Colors.MutedForeground.MixOklab(fg, 0.4)
+		out.Colors.Ring = out.Colors.Ring.WithAlpha(1)
+		out.Colors.ScrollThumb = out.Colors.ScrollThumb.MixOklab(fg, 0.35)
+	}
+	return out
 }
 
 // Color projects a straight-alpha token. OKLCH retains MyGo's native wide
@@ -269,14 +392,20 @@ func source(native *mygo.Theme) *token.Theme {
 	return t
 }
 
+var forgetHook func()
+
 func forget(key projectionKey) {
 	projections.Lock()
-	defer projections.Unlock()
 	// A collected projection may have been replaced before its cleanup ran.
 	if projections.forward[key.tokens] == key.native {
 		delete(projections.forward, key.tokens)
 	}
 	delete(projections.reverse, key.native)
+	hook := forgetHook
+	projections.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 func nativeTheme(t *token.Theme) mygo.Theme {
@@ -288,6 +417,7 @@ func nativeTheme(t *token.Theme) mygo.Theme {
 	native.Background = Color(c.Background)
 	native.Surface, native.SurfaceHover, native.SurfacePressed = Color(c.Control), Color(c.ControlHover), Color(c.ControlPressed)
 	native.Text, native.TextMuted, native.Border = Color(c.Foreground), Color(c.MutedForeground), Color(c.Border)
+	native.BorderStrong, native.Scrollbar = Color(c.Input), Color(c.ScrollThumb)
 	native.Accent, native.AccentText = Color(c.Primary), Color(c.PrimaryForeground)
 	native.AccentHover, native.AccentPressed = Color(c.PrimaryHover), Color(c.PrimaryHover)
 	native.Danger, native.Success, native.Warning = Color(c.Destructive), Color(c.Success), Color(c.Warning)

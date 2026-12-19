@@ -84,22 +84,20 @@ type folderWorkspace struct {
 	markdown map[string]bool
 	list     bool
 	order    folder.Order
-	draft    folderDraft
 	nextID   int
 
 	listSig       *mygo.Signal[bool]
 	orderRevSig   *mygo.Signal[uint64]
-	draftOpenSig  *mygo.Signal[bool]
+	draftSig      *mygo.Signal[*folderDraft]
 	draftTitleSig *mygo.Signal[string]
 	draftBodySig  *mygo.Signal[string]
-	draftRevSig   *mygo.Signal[uint64]
 }
 
 type folderDraft struct {
-	open, markdown bool
-	item           folder.Item
-	parent         string
-	title, body    string
+	markdown    bool
+	item        folder.Item
+	parent      string
+	title, body string
 }
 
 func (s *folderWorkspace) setList(v bool) {
@@ -112,12 +110,10 @@ func (s *folderWorkspace) bumpOrder() {
 }
 
 func (s *folderWorkspace) openDraft(d folderDraft) {
-	d.open = true
-	s.draft = d
 	s.draftTitleSig.Set(d.title)
 	s.draftBodySig.Set(d.body)
-	s.draftRevSig.Set(s.draftRevSig.Peek() + 1)
-	s.draftOpenSig.Set(true)
+	cp := d
+	s.draftSig.Set(&cp)
 }
 
 func (s *folderWorkspace) viewMenu(menu *mygo.Menu) {
@@ -179,14 +175,7 @@ func (g *gallery) itemMenu(folderID string, item folder.Item, open func(folder.I
 
 func (s *folderWorkspace) editDialog(openFolder func(string), onMutate func()) {
 	c := mygo.Current()
-	mygo.Watch(s.draftOpenSig.Get, func(open, _ bool) {
-		s.draft.open = open
-	})
-	mygo.DynamicOn(s.draftRevSig.Get, func(_ uint64) {
-		d := s.draft
-		if !d.open {
-			return
-		}
+	quiet.DialogFor(s.draftSig, func(d *folderDraft) (string, quiet.DialogProps) {
 		heading := "新建文档"
 		if d.markdown {
 			heading = "新建 Markdown"
@@ -194,7 +183,7 @@ func (s *folderWorkspace) editDialog(openFolder func(string), onMutate func()) {
 		if d.item.ID != "" {
 			heading = "编辑文档"
 		}
-		quiet.Dialog(s.draftOpenSig, heading, quiet.DialogProps{
+		return heading, quiet.DialogProps{
 			Body: func() {
 				quiet.Field(s.draftTitleSig, quiet.FieldProps{AriaLabel: "标题", Placeholder: "标题"})
 				if note := s.library.LookupDocument(d.item.ID); note != nil && note.Image != nil {
@@ -209,22 +198,20 @@ func (s *folderWorkspace) editDialog(openFolder func(string), onMutate func()) {
 			},
 			Footer: func() {
 				quiet.Button("取消", quiet.ButtonProps{Variant: quiet.ButtonGhost}).OnClick(func() {
-					s.draftOpenSig.Set(false)
+					s.draftSig.Set(nil)
 				})
 				quiet.Button("保存", quiet.ButtonProps{
 					DisabledWhen: func() bool { return strings.TrimSpace(s.draftTitleSig.Get()) == "" },
 				}).OnClick(func() {
-					s.saveDraft(c.Now(), openFolder, onMutate)
+					s.saveDraft(*d, c.Now(), openFolder, onMutate)
 				})
 			},
-		})
+		}
 	})
 }
 
-func (s *folderWorkspace) saveDraft(now time.Time, openFolder func(string), onMutate func()) {
-	d := s.draft
-	s.draft.open = false
-	s.draftOpenSig.Set(false)
+func (s *folderWorkspace) saveDraft(d folderDraft, now time.Time, openFolder func(string), onMutate func()) {
+	s.draftSig.Set(nil)
 	title := strings.TrimSpace(s.draftTitleSig.Peek())
 	lines := strings.Split(s.draftBodySig.Peek(), "\n")
 	if doc := s.library.LookupDocument(d.item.ID); doc != nil {
@@ -251,10 +238,9 @@ func newFolderHome(guide, trip *board.State) folderWorkspace {
 		markdown:      map[string]bool{},
 		listSig:       mygo.NewSignal(false),
 		orderRevSig:   mygo.NewSignal[uint64](0),
-		draftOpenSig:  mygo.NewSignal(false),
+		draftSig:      mygo.NewSignal[*folderDraft](nil),
 		draftTitleSig: mygo.NewSignal(""),
 		draftBodySig:  mygo.NewSignal(""),
-		draftRevSig:   mygo.NewSignal[uint64](0),
 	}
 	stamp := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	addFolder := func(id, title, parent string, daysAgo int) {
@@ -352,10 +338,10 @@ func folderMotionStory(study *folder.Library) {
 	})
 
 	root.Children(func() {
-		narrow := func() bool {
+		narrow := mygo.NewMemo(func() bool {
 			w := rootSize.Get().Width
 			return w > 0 && w < 320
-		}
+		})
 		mygo.Show(narrow, func() {
 			quiet.Select(selectedLabel, labels, quiet.FieldProps{AriaLabel: "动效片段"}).OnChange(func() {
 				v := selectedLabel.Peek()

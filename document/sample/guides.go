@@ -82,7 +82,7 @@ func Pages(now time.Time, embeds *doc.EmbedViews, open func(string)) map[string]
 		id := fmt.Sprintf("memo-%d", n)
 		title := fmt.Sprintf("会议记录 · %d", n)
 		pages[id] = &doc.Page{Title: doc.Plain(title), OpenDocument: open, Blocks: doc.Blocks{doc.H(2, "讨论事项"), doc.P("双击这一段，记下讨论的结论。"), doc.H(2, "行动项"), doc.Line(&doc.Todo{}, "整理会议纪要")}}
-		children.Pages = append(children.Pages, doc.ChildPage{ID: id, Title: title, Icon: "📝"})
+		children.Append(doc.ChildPage{ID: id, Title: title, Icon: "📝"})
 		if open != nil {
 			open(id)
 		}

@@ -33,6 +33,7 @@ func TestLoadingWaitCoverProgressAndHandoff(t *testing.T) {
 			})
 		})
 	}, 270, 170, mygo.TesterOptions{Now: start})
+	guardTester(t, v)
 	covered := func() bool { _, ok := v.AccessByRole(mygo.RoleGroup, "文档库载入层"); return ok }
 	clickDoc := func() {
 		t.Helper()
@@ -145,6 +146,7 @@ func TestLoadingSpinnerAndRowsUseTheFrameClock(t *testing.T) {
 			})
 		})
 	}, 165, 150, mygo.TesterOptions{Now: start})
+	guardTester(t, v)
 	setSample := func(o MotionOptions) {
 		sample.Set(o)
 		v.Frame()
@@ -200,6 +202,7 @@ func TestUpdatePillDownloadWaveAndActivation(t *testing.T) {
 			})
 		})
 	}, 120, 40, mygo.TesterOptions{Now: start})
+	guardTester(t, v)
 	if err := v.Click("更新"); err != nil {
 		t.Fatal(err)
 	}

@@ -272,8 +272,12 @@ func FocusHeader(s *FocusState, props ...FocusHeaderProps) mygo.Element {
 		h.DragWindow()
 	}
 
+	reduceMotion := opt.Motion.ReducedMotion
+	if !reduceMotion {
+		reduceMotion = mygo.Untrack(func() bool { return c.Preferences().ReduceMotion })
+	}
 	fadeDuration := func() time.Duration {
-		if opt.Motion.reduced() {
+		if reduceMotion {
 			return 0
 		}
 		return mygo.Untrack(getTheme).Motion.Hover
@@ -284,6 +288,9 @@ func FocusHeader(s *FocusState, props ...FocusHeaderProps) mygo.Element {
 			return *opt.Hovered
 		}
 		return hovered
+	}
+	isRevealed := func() bool {
+		return isHovered() || mygo.Untrack(h.FocusWithin)
 	}
 
 	var cancelWait func()
@@ -306,9 +313,8 @@ func FocusHeader(s *FocusState, props ...FocusHeaderProps) mygo.Element {
 		return duration
 	}
 	initNow := opt.Motion.now()
-	initDur := advance(initNow, isHovered())
+	initDur := advance(initNow, isRevealed())
 	opacitySig := mygo.NewSignal(s.opacity)
-	visible := mygo.NewSignal(s.opacity > 0)
 
 	var loop *mygo.FrameLoop
 	var step func(now time.Time, over bool) bool
@@ -321,7 +327,7 @@ func FocusHeader(s *FocusState, props ...FocusHeaderProps) mygo.Element {
 			wait := s.since.Sub(now)
 			cancelWait = c.After(wait, func() {
 				cancelWait = nil
-				if step(opt.Motion.now(), isHovered()) && loop != nil {
+				if step(opt.Motion.now(), isRevealed()) && loop != nil {
 					loop.Start()
 				}
 			})
@@ -333,20 +339,46 @@ func FocusHeader(s *FocusState, props ...FocusHeaderProps) mygo.Element {
 	step = func(now time.Time, over bool) bool {
 		duration := advance(now, over)
 		opacitySig.Set(s.opacity)
-		visible.Set(s.opacity > 0)
 		return schedule(now, duration)
 	}
 
 	loop = mygo.OnFrame(func(f mygo.Frame) bool {
-		return step(f.Now, isHovered())
+		return step(f.Now, isRevealed())
 	})
 	if !schedule(initNow, initDur) {
 		loop.Stop()
 	}
+	if !opt.Motion.ReducedMotion {
+		firstPref := true
+		mygo.Watch(func() bool { return c.Preferences().ReduceMotion }, func(reduced, _ bool) {
+			reduceMotion = reduced
+			if firstPref {
+				firstPref = false
+				return
+			}
+			if step(opt.Motion.now(), isRevealed()) {
+				loop.Start()
+			} else {
+				loop.Stop()
+			}
+		})
+	}
 	if opt.Hovered == nil {
 		h.OnHover(func(in bool) {
 			hovered = in
-			if step(opt.Motion.now(), hovered) {
+			if step(opt.Motion.now(), isRevealed()) {
+				loop.Start()
+			} else {
+				loop.Stop()
+			}
+		})
+		firstFocus := true
+		mygo.Watch(h.FocusWithin, func(_, _ bool) {
+			if firstFocus {
+				firstFocus = false
+				return
+			}
+			if step(opt.Motion.now(), isRevealed()) {
 				loop.Start()
 			} else {
 				loop.Stop()
@@ -359,17 +391,15 @@ func FocusHeader(s *FocusState, props ...FocusHeaderProps) mygo.Element {
 	})
 
 	h.Children(func() {
-		mygo.Show(visible, func() {
-			b := ui.Button("退出", ui.ButtonProps{
-				Variant:   ui.ButtonGhost,
-				Size:      ui.SizeSM,
-				Icon:      "x",
-				AriaLabel: "退出专注模式",
-			}).Style(style.AlignSelf(style.Center), mygo.LiveOpacity(opacitySig)).OnClick(func() {
-				s.Leave()
-			})
-			b.Tooltip("退出专注模式（Esc）")
+		b := ui.Button("退出", ui.ButtonProps{
+			Variant:   ui.ButtonGhost,
+			Size:      ui.SizeSM,
+			Icon:      "x",
+			AriaLabel: "退出专注模式",
+		}).Style(style.AlignSelf(style.Center), mygo.LiveOpacity(opacitySig)).OnClick(func() {
+			s.Leave()
 		})
+		b.Tooltip("退出专注模式（Esc）")
 	})
 	return h
 }

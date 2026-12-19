@@ -7,7 +7,7 @@ import (
 )
 
 func TestGalleryComparedBoardEditsInOriginatingPane(t *testing.T) {
-	w := openGalleryWindow(1160, 780)
+	w := openGalleryWindow(t, 1160, 780)
 	w.click(t, "展开 画板", "展开画板", "显示", "浅深对照")
 	var canvases []mygo.Rect
 	for _, n := range w.AccessAll() {

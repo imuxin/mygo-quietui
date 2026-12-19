@@ -54,6 +54,7 @@ func TestQuietRenderedFolderMaterials(t *testing.T) {
 					})
 				})
 			}, 490, 320, mygo.TesterOptions{Now: time.Unix(1, 0)})
+			guardTester(t, tt)
 			tt.SetScale(2)
 			tt.Frame()
 			box := boxFor(t, tt, "Box")

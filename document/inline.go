@@ -31,6 +31,7 @@ type inlineState struct {
 type inlineView struct {
 	renderer
 	state  *inlineState
+	curObj InlineObject
 	at     int
 	size   float32
 	height float32
@@ -104,7 +105,9 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 			for i := 0; i < len(runs); i++ {
 				run := &runs[i]
 				if run.Object != nil {
+					v.curObj = run.Object
 					run.Object.inline(&v)
+					v.curObj = nil
 					continue
 				}
 				if url := run.Marks.Link; url != "" {
@@ -203,26 +206,13 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 		}
 
 		mygo.Show(isEditing, func() {
-			type editKey struct {
-				run int
-				ink mygostyle.Color
-				sel mygostyle.Color
-			}
-			mygo.DynamicOn(func() editKey {
+			mygo.DynamicOn(func() int {
 				active := state.run.Get()
 				if isEditCell() {
-					active = -1
+					return -1
 				}
-				if reader == nil {
-					return editKey{run: active}
-				}
-				return editKey{
-					run: active,
-					ink: r.inkColor(),
-					sel: theme.Color(r.theme().Colors.Selection),
-				}
-			}, func(k editKey) {
-				activeRun := k.run
+				return active
+			}, func(activeRun int) {
 				for i := range runs {
 					if runs[i].Object != nil || (activeRun >= 0 && i != activeRun) {
 						continue
@@ -244,7 +234,7 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 					// drag-out multi-cell selection (upstream richtext.Editor attaches
 					// pointer capture on inner paragraph rows).
 					if reader != nil && r.editCell == nil {
-						input = r.editRun(reader, idx, &runs[idx], runStyle, wantFocus, state.rev, k.ink, k.sel)
+						input = r.editRun(reader, idx, &runs[idx], runStyle, wantFocus, state.rev)
 						if wantFocus {
 							state.focus = false
 							r.editFocus.claim()
@@ -354,7 +344,7 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 func hasInlineRunInteractive(runs RichText) bool {
 	for _, run := range runs {
 		switch run.Object.(type) {
-		case Button, DocLink, *Reminder, OtherInline:
+		case Button, *Button, DocLink, *Reminder, OtherInline:
 			return true
 		}
 	}
@@ -444,6 +434,15 @@ func tool(label string) mygo.Element {
 	return ui.Button(label, ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS})
 }
 
+func toolFunc(label func() string) mygo.Element {
+	b := ui.Button("", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS}).Label(label)
+	b.Style(mygostyle.Width(mygostyle.Auto), mygostyle.PaddingX(8))
+	b.Children(func() {
+		mygo.Text(label).Style(mygostyle.SingleLine(true))
+	})
+	return b
+}
+
 func (v *inlineView) chip(label func() string, ink, fill func() mygostyle.Color) mygo.Element {
 	el := mygo.Text(label).Style(
 		mygostyle.TextColor(ink),
@@ -471,28 +470,48 @@ func (b Button) String() string {
 }
 
 func (b Button) inline(v *inlineView) {
+	live, isPtr := v.curObj.(*Button)
+	rev := v.state.rev
+	current := func() Button {
+		if isPtr {
+			rev.Get()
+			return *live
+		}
+		return b
+	}
 	inkFn := func() mygostyle.Color {
-		if b.Ink.A > 0 {
-			return b.Ink
+		cur := current()
+		if cur.Ink.A > 0 {
+			return cur.Ink
 		}
 		return theme.Color(v.theme().Colors.Link)
 	}
 	fillFn := func() mygostyle.Color {
-		if b.Fill.A > 0 {
-			return b.Fill
+		cur := current()
+		if cur.Fill.A > 0 {
+			return cur.Fill
 		}
 		return inkFn().Alpha(.12)
 	}
-	el := v.chip(func() string { return b.String() }, inkFn, fillFn)
-	if b.Activate == nil && (b.Action != OpenLink || b.Source == "") {
+	el := v.chip(func() string { return current().String() }, inkFn, fillFn)
+	cur := b
+	if isPtr {
+		cur = *live
+	}
+	if cur.Activate == nil && (cur.Action != OpenLink || cur.Source == "") {
 		return
 	}
-	activateElement(el, mygo.RoleButton, b.Source, func() {
-		if b.Activate != nil {
-			b.Activate()
-		} else {
-			mygo.Current().OpenURL(b.Source)
+	activateElement(el, mygo.RoleButton, cur.Source, func() {
+		btn := b
+		if isPtr {
+			btn = *live
 		}
+		if btn.Activate != nil {
+			btn.Activate()
+		} else {
+			mygo.Current().OpenURL(btn.Source)
+		}
+		rev.Set(rev.Peek() + 1)
 	})
 }
 
@@ -571,16 +590,16 @@ func (e Equation) inline(v *inlineView) {
 		v.at += utf8.RuneCountInString(string(e))
 		return
 	}
+	var ink mygostyle.Color
 	el := mygo.Box().Style(
 		mygostyle.Width(box.width),
 		mygostyle.Height(box.up+box.down),
 		mygostyle.BaselineShift(-box.down),
+		mygostyle.TextColor(func() mygostyle.Color {
+			ink = v.inkColor()
+			return ink
+		}),
 	).Tooltip(string(e)).Label(string(e))
-	var ink mygostyle.Color
-	mygo.Effect(func() {
-		ink = v.inkColor()
-		el.Repaint()
-	})
 	el.Draw(func(p *mygo.Painter, r mygo.Rect) {
 		box.paint(p, r, ink)
 	})

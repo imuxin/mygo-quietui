@@ -19,9 +19,9 @@ func TestColumnPinAndInsertionFrames(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			left, right := New(Column{Ratio: 1}, P("左栏")), New(Column{Ratio: 1}, P("右栏"))
 			grid := New(Grid{}, left, right)
-			tt := mygo.NewTesterWith(func() {
+			tt := guardTester(t, mygo.NewTesterWith(func() {
 				mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(48, 24)).Children(func() { grid.View() })
-			}, 760, 200, mygo.TesterOptions{Now: time.Unix(100, 0), ReduceMotion: reduced, Preferences: mygo.Preferences{ReduceMotion: reduced}})
+			}, 760, 200, mygo.TesterOptions{Now: time.Unix(100, 0), ReduceMotion: reduced, Preferences: mygo.Preferences{ReduceMotion: reduced}}))
 			const add = "在第 1 栏后新增分栏"
 			edge, pin := bounds(t, tt, "调整第 1 栏宽度"), bounds(t, tt, add)
 			if pin.W != 16 || pin.H != 16 || !closeCoord(pin.Y, edge.Y-15) {
@@ -76,7 +76,6 @@ func TestColumnPinAndInsertionFrames(t *testing.T) {
 			if bounds(t, tt, "右栏").X < previousWidth+22 {
 				t.Fatal("the inserted column's gap did not resize its neighbors")
 			}
-			assertDocHygiene(t, tt)
 		})
 	}
 }
@@ -86,9 +85,9 @@ func TestTrailingColumnPinStopsAtTen(t *testing.T) {
 	for range maxColumns - 1 {
 		grid.Children = append(grid.Children, New(Column{Ratio: 1}, P("记录")))
 	}
-	tt := mygo.NewTester(func() {
+	tt := guardTester(t, mygo.NewTester(func() {
 		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(40, 32)).Children(func() { grid.View() })
-	}, 830, 210)
+	}, 830, 210))
 	click(t, tt, "在第 9 栏后新增分栏")
 	if len(grid.Children) != 10 || !tt.Focused("编辑文字") {
 		t.Fatalf("trailing pin produced %d columns, editor focus %v, controls %v", len(grid.Children), tt.Focused("编辑文字"), tt.Texts())
@@ -103,9 +102,9 @@ func TestTrailingColumnPinStopsAtTen(t *testing.T) {
 
 func TestColumnsStackByContentWidthAndReadOnly(t *testing.T) {
 	grid := New(Grid{}, New(Column{}, P("左")), New(Column{}, P("右")))
-	tt := mygo.NewTester(func() {
+	tt := guardTester(t, mygo.NewTester(func() {
 		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(40, 55)).Children(func() { grid.View() })
-	}, 687, 240)
+	}, 687, 240))
 	if a, b := bounds(t, tt, "左"), bounds(t, tt, "右"); !closeCoord(a.X, b.X) || b.Y <= a.Y {
 		t.Fatalf("577pt content did not stack: %v / %v", a, b)
 	}

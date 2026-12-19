@@ -50,6 +50,7 @@ func TestHeaderGeometryAndInk(t *testing.T) {
 					})
 				})
 			}, width, 96)
+			guardTester(t, tt)
 			if r := headerNode(t, tt, mygo.RoleGroup, "工作区顶栏").Bounds; r != (mygo.Rect{W: width, H: 48}) {
 				t.Fatalf("header bounds %+v", r)
 			}
@@ -154,6 +155,7 @@ func TestHeaderInsetsTruncationAndDrag(t *testing.T) {
 			})
 		})
 	}, 780, 200)
+	guardTester(t, tt)
 	check := func(paneX, paneWidth, crumbX, right float32) {
 		t.Helper()
 		bar := headerNode(t, tt, mygo.RoleGroup, "工作区顶栏").Bounds
@@ -231,6 +233,7 @@ func TestHeaderMenuAndButtonInput(t *testing.T) {
 			},
 		})
 	}, 640, 256)
+	guardTester(t, tt)
 	key := func(k mygo.Key) { tt.Key(0, k) }
 	click := func(name string) {
 		t.Helper()
@@ -341,6 +344,7 @@ func TestHeaderDisabledInputs(t *testing.T) {
 			ui.Button("正文按钮")
 		})
 	}, 320, 160)
+	guardTester(t, tt)
 	for _, name := range []string{"目录", "新建", "显示", "搜索", "更多"} {
 		n, ok := tt.AccessNamed(name)
 		if !ok || !n.Disabled {
@@ -351,5 +355,22 @@ func TestHeaderDisabledInputs(t *testing.T) {
 	tt.Key(0, mygo.KeyTab)
 	if _, ok := tt.AccessByRole(mygo.RoleMenu, ""); ok || !tt.Focused("正文按钮") {
 		t.Fatal("a disabled header control opened a menu or took the Tab stop")
+	}
+}
+
+func TestHeaderBreadcrumbHoverZeroBindings(t *testing.T) {
+	tt := mygo.NewTester(func() {
+		mygo.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Header("正文", HeaderProps{Parent: "文档库", OnParent: func() {}})
+		})
+	}, 360, 80)
+	guardTester(t, tt)
+	crumb := headerNode(t, tt, mygo.RoleLink, "文档库").Bounds
+	before := tt.Stats()
+	tt.MoveTo(mygo.Point{X: crumb.X + crumb.W/2, Y: crumb.Y + crumb.H/2})
+	tt.MoveTo(mygo.Point{X: 2, Y: 70})
+	after := tt.Stats()
+	if dBind, dMade, dArr := after.Bindings-before.Bindings, after.Made-before.Made, after.Arranged-before.Arranged; dBind != 0 || dMade != 0 || dArr != 0 {
+		t.Fatalf("hovering header breadcrumb ran bindings=%d made=%d arranged=%d, want 0", dBind, dMade, dArr)
 	}
 }

@@ -10,7 +10,7 @@ import (
 )
 
 func TestGalleryCodeStyleMenu(t *testing.T) {
-	w := openGalleryWindow(1160, 780)
+	w := openGalleryWindow(t, 1160, 780)
 	type mountedPane struct {
 		getTheme func() *token.Theme
 	}

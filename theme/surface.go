@@ -25,15 +25,47 @@ func SurfaceFunc(e mygo.Element, fill func() s.Color, radius func() float32) myg
 	})
 }
 
+// SurfaceHoverFunc sets a reactive continuous-corner fill material that paints
+// hover while the pointer is over e (and e is not disabled) and rest otherwise,
+// switching directly in PaintMaterial with zero reactive bindings on hover.
+func SurfaceHoverFunc(e mygo.Element, rest, hover func() s.Color, radius func() float32) mygo.Element {
+	e.Style(s.Radius(func() float32 { return max(0, radius()) }))
+	return e.MaterialFunc(func() mygo.Material {
+		return ContinuousHoverFill(rest(), hover())
+	})
+}
+
 // ContinuousFill returns a continuous-corner fill material for use with Element.MaterialFunc.
 func ContinuousFill(fill s.Color) mygo.Material {
 	return continuousFill(fill)
+}
+
+// ContinuousHoverFill returns a continuous-corner fill material that switches
+// between rest and hover directly in PaintMaterial via Painter.Hovered without
+// any hover signal or reactive binding.
+func ContinuousHoverFill(rest, hover s.Color) mygo.Material {
+	if rest == hover {
+		return continuousFill(rest)
+	}
+	return continuousHoverFill{rest: rest, hover: hover}
 }
 
 type continuousFill s.Color
 
 func (f continuousFill) PaintMaterial(p *mygo.Painter, r mygo.Rect, radii [4]float32) {
 	paintContinuousFill(p, r, radii, s.Color(f))
+}
+
+type continuousHoverFill struct {
+	rest, hover s.Color
+}
+
+func (f continuousHoverFill) PaintMaterial(p *mygo.Painter, r mygo.Rect, radii [4]float32) {
+	c := f.rest
+	if !p.Disabled() && p.Hovered() {
+		c = f.hover
+	}
+	paintContinuousFill(p, r, radii, c)
 }
 
 func paintContinuousFill(p *mygo.Painter, r mygo.Rect, radii [4]float32, color s.Color) {

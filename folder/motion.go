@@ -89,6 +89,9 @@ type folderMotion struct {
 	rise             [3]fade
 	arrival          *spring
 	front            string
+	rearBuf          mygo.Path
+	edgeBuf          mygo.Path
+	frontBuf         mygo.Path
 }
 
 func newMotion() folderMotion {

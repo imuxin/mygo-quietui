@@ -38,6 +38,10 @@ func TestGlyphCatalog(t *testing.T) {
 			}
 		})
 	}, float32(columns*size), float32(rows*size))
+	t.Cleanup(func() {
+		assertIconTesterClean(t, view)
+		view.Close()
+	})
 	view.Frame()
 	frame := view.Image()
 	hashes := make(map[[32]byte]Name)
@@ -73,11 +77,11 @@ func TestGlyphCatalog(t *testing.T) {
 			t.Errorf("%q rendered empty", name)
 			continue
 		}
-		if omitted := glyphs[name].Unsupported(); len(omitted) > 0 {
+		if omitted := SVG(name).Unsupported(); len(omitted) > 0 {
 			t.Errorf("%q uses unsupported features %v", name, omitted)
 		}
 		hash := sha256.Sum256(mask[:])
-		if other, exists := hashes[hash]; exists && glyphs[name] != glyphs[other] {
+		if other, exists := hashes[hash]; exists && SVG(name) != SVG(other) {
 			t.Errorf("%q and %q have identical pixels without a declared alias", name, other)
 		}
 		hashes[hash] = name
@@ -98,5 +102,57 @@ func TestGlyphCatalog(t *testing.T) {
 			t.Errorf("distinct controls %q and %q share a glyph", name, other)
 		}
 		hashes[hash] = name
+	}
+}
+
+func TestGlyphInheritsParentTextColorWhenUnset(t *testing.T) {
+	ink := mygo.NewSignal(s.RGB(0, 200, 0))
+	tt := mygo.NewTester(func() {
+		mygo.Box().Style(
+			s.Width(32), s.Height(32), s.Background(s.RGB(0, 0, 0)),
+			s.TextColor(ink),
+		).Children(func() {
+			Glyph("plus", 32, s.Color{}).Label("plus")
+		})
+	}, 32, 32)
+	t.Cleanup(func() {
+		assertIconTesterClean(t, tt)
+		tt.Close()
+	})
+	tt.Frame()
+	if p := tt.Image().RGBAAt(16, 16); p.G < 150 || p.R != 0 {
+		t.Fatalf("unset glyph color did not inherit parent green TextColor: %+v", p)
+	}
+	before := tt.Stats()
+	ink.Set(s.RGB(0, 0, 220))
+	tt.Frame()
+	after := tt.Stats()
+	if after.Made != before.Made {
+		t.Fatalf("made %d unexpected nodes on color change", after.Made-before.Made)
+	}
+	if p := tt.Image().RGBAAt(16, 16); p.B < 150 || p.G != 0 {
+		t.Fatalf("unset glyph color did not update with parent blue TextColor: %+v", p)
+	}
+	if SVG("close") == nil || SVG("close") != SVG("x") || SVG("nonexistent") != nil {
+		t.Fatal("SVG alias or unknown lookup failed")
+	}
+}
+
+func assertIconTesterClean(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) != 0 {
+		t.Errorf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) != 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) != 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+	if dm := tt.DisposedMemos(); len(dm) != 0 {
+		t.Errorf("disposed memos: %v", dm)
 	}
 }

@@ -128,11 +128,16 @@ func (p *workspacePlayback) controls(last int, restart func()) {
 			p.playingSig.Set(false)
 			p.frameSig.Set(min(last, p.frameSig.Peek()+1))
 		})
+		getTheme := theme.Bound()
 		mygo.Show(func() bool { return !p.originSig.Get().IsZero() }, func() {
-			mygo.Dynamic(func() {
+			mygo.Text(func() string {
 				f := p.frameSig.Get()
-				ui.Label(fmt.Sprintf("第 %d 帧 · %d 毫秒", f, p.elapsed().Milliseconds()), ui.LabelProps{Muted: true})
-			})
+				return fmt.Sprintf("第 %d 帧 · %d 毫秒", f, p.elapsed().Milliseconds())
+			}).Style(
+				style.SingleLine(true),
+				style.FontSize(func() float32 { return getTheme().Geo.Body }),
+				style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+			)
 		})
 	})
 }

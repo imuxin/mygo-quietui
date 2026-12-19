@@ -20,6 +20,7 @@ func exportGallery(dir string) error {
 		}
 		g := newGallery()
 		tt := galleryTester(g, windowWidth, windowHeight)
+		defer tt.Close()
 		if name == "dark" {
 			if err := tt.Click("设置"); err != nil {
 				return err

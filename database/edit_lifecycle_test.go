@@ -10,7 +10,8 @@ import (
 
 // Replacing the table exercises a host that reuses one slot. A nil table
 // removes the entire block without first moving focus to another control.
-func tableSlot(table *Table) (*mygo.Tester, func(*Table)) {
+func tableSlot(t *testing.T, table *Table) (*mygo.Tester, func(*Table)) {
+	t.Helper()
 	sig := mygo.NewSignal(table)
 	var ctx *mygo.Context
 	tt := mygo.NewTester(func() {
@@ -23,6 +24,7 @@ func tableSlot(table *Table) (*mygo.Tester, func(*Table)) {
 			})
 		})
 	}, 900, 500)
+	guardTester(t, tt)
 	return tt, func(next *Table) {
 		ctx.Post(func() { sig.Set(next) })
 		tt.Frame()
@@ -45,7 +47,7 @@ func TestCellEditEndsOnce(t *testing.T) {
 			table := week()
 			changes := 0
 			table.OnChange = func() { changes++ }
-			tt, mount := tableSlot(table)
+			tt, mount := tableSlot(t, table)
 			clickCell(t, tt, "人月神话")
 			tt.Key(0, mygo.KeyF2)
 			tt.Key(mygo.Cmd, mygo.KeyA)
@@ -69,7 +71,7 @@ func TestCellValidationWhenReplacingTable(t *testing.T) {
 	firstChanges, secondChanges := 0, 0
 	first.OnChange = func() { firstChanges++ }
 	second.OnChange = func() { secondChanges++ }
-	tt, mount := tableSlot(first)
+	tt, mount := tableSlot(t, first)
 	clickCell(t, tt, "40")
 	tt.Key(0, mygo.KeyF2)
 	tt.Key(mygo.Cmd, mygo.KeyA)
@@ -120,6 +122,7 @@ func TestSharedTableSeesLastInputOnUnmount(t *testing.T) {
 					Block(table, Props{Height: 200})
 				})
 			}, 900, 480)
+			guardTester(t, tt)
 			clickCell(t, tt, "人月神话")
 			if start == "F2" {
 				tt.Key(0, mygo.KeyF2)
@@ -147,7 +150,7 @@ func TestCellEditWhileVirtualRowScrollsAway(t *testing.T) {
 	}
 	changes := 0
 	table.OnChange = func() { changes++ }
-	tt, mount := tableSlot(table)
+	tt, mount := tableSlot(t, table)
 	clickCell(t, tt, "人月神话")
 	tt.Key(0, mygo.KeyF2)
 	tt.Key(mygo.Cmd, mygo.KeyA)

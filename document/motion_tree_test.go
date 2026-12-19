@@ -38,7 +38,7 @@ func TestPageDragListQuoteAndColumn(t *testing.T) {
 	grid := New(Grid{}, left, right)
 	tail := P("Tail")
 	page := &Page{Title: Plain("Flows"), Blocks: Blocks{source, list, quote, grid, tail}}
-	w := pageDragTester(page)
+	w := pageDragTester(t, page)
 	// The grip preserves the content's full accessible name, including its button.
 	handle := source.Text.String()
 	src := bounds(t, w, "Cargo")
@@ -82,7 +82,7 @@ func TestPageRangeDragAndFoldedSection(t *testing.T) {
 	reference, tail := P("Reference"), P("Last")
 	q := New(Quote{}, reference)
 	page := &Page{Title: Plain("Sections"), Blocks: Blocks{a, b, c, header, hidden, sub, end, q, tail}}
-	w := pageDragTester(page)
+	w := pageDragTester(t, page)
 	x, y := center(bounds(t, w, "移动「A」"))
 	w.Press(pt(x, y), mygo.Shift)
 	w.Release(pt(x, y))
@@ -118,7 +118,7 @@ func TestPageKeyboardRangeAcrossParents(t *testing.T) {
 	parent := Line(Bullet{}, "Parent", other, child)
 	callout := New(Callout{}, target)
 	p := &Page{Blocks: Blocks{parent, outer, callout, P("Tail")}}
-	w := pageDragTester(p)
+	w := pageDragTester(t, p)
 	x, y := center(bounds(t, w, "移动「Inner」"))
 	w.Press(pt(x, y), mygo.Shift)
 	w.Release(pt(x, y))
@@ -139,7 +139,7 @@ func TestPageDragExcludesDescendantsAndIneligibleContainers(t *testing.T) {
 	q.Text, q2.Text = Plain("Q"), Plain("Q2")
 	tail := P("Tail")
 	page := &Page{Blocks: Blocks{q, q2, tail}}
-	w := pageDragTester(page)
+	w := pageDragTester(t, page)
 	from := bounds(t, w, "Inside")
 	from.X -= 16
 	dragCardTo(t, w, "Q", from, inRow(bounds(t, w, "Inside"), 90, .8))
@@ -156,7 +156,7 @@ func TestPageTenPointReleaseGate(t *testing.T) {
 	left, right := New(Column{Ratio: .5}, b), New(Column{Ratio: .5}, a, note)
 	grid := New(Grid{}, left, right)
 	page := &Page{Blocks: Blocks{grid}}
-	w := mygo.NewTester(func() { page.View() }, 860, 480)
+	w := guardTester(t, mygo.NewTester(func() { page.View() }, 860, 480))
 	x, y := center(bounds(t, w, "移动「Near」"))
 	for _, distance := range []float32{10, 10.25} {
 		w.Press(pt(x, y), 0)
@@ -183,7 +183,7 @@ func TestPageDropPicturesBesideEachOther(t *testing.T) {
 	b.Content.(*Picture).Crop = [4]float32{.1, .1, .9, .9}
 	tail := P("Tail")
 	page := &Page{Title: Plain("Images"), Blocks: Blocks{a, b, c, tail}}
-	w := mygo.NewTester(func() { page.View() }, 860, 680)
+	w := guardTester(t, mygo.NewTester(func() { page.View() }, 860, 680))
 	photo := func(name string) mygo.Rect { return bounds(t, w, "选择图片「"+name+"」") }
 	card := func(name string) mygo.Rect {
 		r := photo(name)

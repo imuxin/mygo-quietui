@@ -56,20 +56,22 @@ func openWindow(row string) {
 	if _, ok := g.rowEntry(row); ok {
 		g.openRow(row, time.Now())
 	}
+	files := &nativeFiles{}
+	g.files = files
 	win := desktop.NewWindow(desktop.WindowOptions{
 		Title: "Quiet UI · 组件库", Width: windowWidth, Height: windowHeight, MinWidth: 480, MinHeight: 400,
 		TitleBarStyle: desktop.TitleBarHiddenInset, TitleBarHeight: workspace.HeaderHeight,
 		TrafficLightPosition: &desktop.Point{X: 20, Y: workspace.HeaderHeight/2 - 7},
 		Vibrancy:             desktop.VibrancyGlass, Content: mygo.View(g.view),
 	})
-	g.files = nativeFiles{win}
+	files.win = win
 }
 
 // nativeFiles runs the system's panels off the UI thread and returns to it
 // through the window.
 type nativeFiles struct{ win *desktop.Window }
 
-func (f nativeFiles) open(directory bool, extensions []string, then func([]string)) {
+func (f *nativeFiles) open(directory bool, extensions []string, then func([]string)) {
 	opts := desktop.OpenDialogOptions{Parent: f.win, Directory: directory, Multiple: !directory}
 	if len(extensions) > 0 {
 		opts.Filters = []desktop.FileFilter{{Name: strings.ToUpper(extensions[0]), Extensions: extensions}}
@@ -86,7 +88,7 @@ func (f nativeFiles) open(directory bool, extensions []string, then func([]strin
 	}()
 }
 
-func (f nativeFiles) save(name string, data []byte, then func(error)) {
+func (f *nativeFiles) save(name string, data []byte, then func(error)) {
 	go func() {
 		path, err := desktop.Dialog.Save(desktop.SaveDialogOptions{Parent: f.win, DefaultPath: name})
 		if err == nil && path == "" {
@@ -130,8 +132,6 @@ type gallery struct {
 	renamingRow     string
 	renamingItem    folder.Item
 	folderParent    string
-	moving          *folder.Item
-	deleting        *folder.Item
 
 	routeSig           *mygo.Signal[galleryRoute]
 	lookSig            *mygo.Signal[appearance]
@@ -144,11 +144,9 @@ type gallery struct {
 	matchSig           *mygo.Signal[int]
 	newFolderSig       *mygo.Signal[bool]
 	folderNameSig      *mygo.Signal[string]
-	movingOpenSig      *mygo.Signal[bool]
-	movingRevSig       *mygo.Signal[uint64]
+	movingSig          *mygo.Signal[*folder.Item]
 	moveToSig          *mygo.Signal[string]
-	deletingOpenSig    *mygo.Signal[bool]
-	deletingRevSig     *mygo.Signal[uint64]
+	deletingSig        *mygo.Signal[*folder.Item]
 	treeRevSig         *mygo.Signal[uint64]
 	collectionRevSig   *mygo.Signal[uint64]
 	noticesRevSig      *mygo.Signal[uint64]
@@ -222,12 +220,12 @@ func (g *gallery) view() {
 
 	winSize := c.Size()
 	vibrancy := c.Vibrancy()
-	isCompact := func() bool { return winSize.Get().Width < sideMin+480 }
-	showSide := func() bool { return !g.sideHiddenSig.Get() && !isCompact() }
+	isCompact := mygo.NewMemo(func() bool { return winSize.Get().Width < sideMin+480 })
+	showSide := mygo.NewMemo(func() bool { return !g.sideHiddenSig.Get() && !isCompact.Get() })
 	palette := func() *token.Theme { return g.paletteFor(c) }
 
 	mygo.Effect(func() {
-		g.compact = isCompact()
+		g.compact = isCompact.Get()
 	})
 	mygo.Effect(func() {
 		g.noticesRevSig.Get()
@@ -289,7 +287,7 @@ func (g *gallery) view() {
 			pane.Children(func() {
 				mygo.Dynamic(func() {
 					theme.WithScope(palette, func() {
-						g.header(library, showSide(), isCompact())
+						g.header(library, showSide.Get(), isCompact.Get())
 					})
 				})
 				g.contents(palette)
@@ -320,17 +318,19 @@ func (g *gallery) view() {
 func (g *gallery) contents(palette func() *token.Theme) {
 	c := mygo.Current()
 	winSize := c.Size()
+	isPair := mygo.NewMemo(func() bool { return g.lookSig.Get() == lookPair })
+	pairVertical := mygo.NewMemo(func() bool { return isPair.Get() && winSize.Get().Width < 820 })
 	row := mygo.Row().Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch),
 		s.Direction(func() s.Axis {
-			if g.lookSig.Get() == lookPair && winSize.Get().Width < 820 {
+			if pairVertical.Get() {
 				return s.Vertical
 			}
 			return s.Horizontal
 		}),
 	)
 	row.Children(func() {
-		mygo.Show(func() bool { return g.lookSig.Get() == lookPair }, func() {
+		mygo.Show(isPair, func() {
 			g.scene(func() *token.Theme { return preset.Light() }, "浅色")
 			g.scene(func() *token.Theme { return preset.Dark() }, "深色")
 		}, func() {

@@ -97,8 +97,6 @@ func Button(label string, props ...ButtonProps) mygo.Element {
 	setControlAvailabilityFunc(b, isDisabled)
 
 	square := label == "" && p.IconEnd == ""
-	hovered := mygo.NewSignal(false)
-	b.OnHover(func(on bool) { hovered.Set(on) })
 
 	radiusOf := func(t *token.Theme) float32 {
 		r := t.Geo.ControlRadius
@@ -107,7 +105,6 @@ func Button(label string, props ...ButtonProps) mygo.Element {
 		}
 		return r
 	}
-	hoverNow := func() bool { return !isDisabled() && hovered.Get() }
 
 	glyphSize := float32(16)
 	gap, padding, iconPadding := float32(6), float32(10), float32(8)
@@ -121,11 +118,12 @@ func Button(label string, props ...ButtonProps) mygo.Element {
 		gap, iconPadding = 4, 6
 	}
 
-	b.Style(
+	b.BaseStyle(
 		s.Direction(s.Horizontal),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.AlignSelf(s.Start),
+	).Style(
 		s.Gap(gap),
 		s.Dynamic(func() s.Attr {
 			t := curTheme()
@@ -136,9 +134,8 @@ func Button(label string, props ...ButtonProps) mygo.Element {
 			}
 			sel := isSelected()
 			dis := isDisabled()
-			hov := !dis && hovered.Get()
 			m := t.ResolvedMaterial()
-			fill, ink, hasBorder, shadowAttr := buttonAppearance(t, p.Variant, sel, hov, raised)
+			fill, ink, hasBorder, shadowAttr := buttonAppearance(t, p.Variant, sel, false, raised)
 			attrs := []s.Attr{
 				s.Height(height),
 				s.FontSize(textSize),
@@ -162,9 +159,15 @@ func Button(label string, props ...ButtonProps) mygo.Element {
 				attrs = append(attrs, shadowAttr)
 			}
 			if p.Variant == ButtonPrimary && hasGradedFace(m) {
-				attrs = append(attrs, gradedFaceAttrs(t, m, hov, radiusOf(t), group != nil)...)
+				attrs = append(attrs, gradedFaceAttrs(t, m, radiusOf(t), group != nil, !dis)...)
 			} else if group != nil {
 				attrs = append(attrs, s.Background(fill))
+				if !dis {
+					hoverFill, _, _, _ := buttonAppearance(t, p.Variant, sel, true, raised)
+					if hoverFill != fill {
+						attrs = append(attrs, s.Hover(s.Background(hoverFill)))
+					}
+				}
 			}
 			if !dis && !sel {
 				if scale := float32(m.PressScale); scale > 0 {
@@ -173,11 +176,11 @@ func Button(label string, props ...ButtonProps) mygo.Element {
 					attrs = append(attrs, s.Pressed(s.Y(1)))
 				}
 			}
-			if p.Variant == ButtonLink {
+			if p.Variant == ButtonLink && !dis {
 				attrs = append(attrs, s.Hover(s.Underline(true)))
 			}
-			if b.FocusVisible() && !dis {
-				attrs = append(attrs, theme.FocusRingAttr(t, false))
+			if !dis {
+				attrs = append(attrs, s.FocusVisible(theme.FocusRingAttr(t, false)))
 			}
 			return s.Of(attrs...)
 		}),
@@ -186,9 +189,13 @@ func Button(label string, props ...ButtonProps) mygo.Element {
 	b.FocusRing(false)
 
 	if group != nil {
-		t0 := mygo.Untrack(curTheme)
-		hasBorder := p.Variant == ButtonOutline || (p.Variant == ButtonPrimary && hasGradedEdge(t0.ResolvedMaterial()))
-		*group = append(*group, groupButton{element: b, radius: radiusOf(t0), hasBorder: hasBorder})
+		*group = append(*group, groupButton{
+			element: b,
+			radius:  radiusOf,
+			hasBorder: func(t *token.Theme) bool {
+				return p.Variant == ButtonOutline || (p.Variant == ButtonPrimary && hasGradedEdge(t.ResolvedMaterial()))
+			},
+		})
 	} else {
 		// Use continuous-corner shader when the button is not using a primary gradient face.
 		b.Style(s.Radius(func() float32 { return max(0, radiusOf(curTheme())) }))
@@ -197,17 +204,17 @@ func Button(label string, props ...ButtonProps) mygo.Element {
 			if p.Variant == ButtonPrimary && hasGradedFace(t.ResolvedMaterial()) {
 				return nil
 			}
-			fill, _, _, _ := buttonAppearance(t, p.Variant, isSelected(), hoverNow(), raised)
-			return theme.ContinuousFill(fill)
+			sel := isSelected()
+			rest, _, _, _ := buttonAppearance(t, p.Variant, sel, false, raised)
+			if isDisabled() {
+				return theme.ContinuousFill(rest)
+			}
+			hover, _, _, _ := buttonAppearance(t, p.Variant, sel, true, raised)
+			return theme.ContinuousHoverFill(rest, hover)
 		})
 	}
 
-	inkFn := func() s.Color {
-		t := curTheme()
-		_, ink, _, _ := buttonAppearance(t, p.Variant, isSelected(), hoverNow(), raised)
-		return ink
-	}
-	return buttonContent(b, label, p.Icon, p.IconEnd, glyphSize, inkFn)
+	return buttonContent(b, label, p.Icon, p.IconEnd, glyphSize)
 }
 
 func buttonAppearance(t *token.Theme, variant ButtonVariant, selected, hover, raised bool) (fill, ink s.Color, hasBorder bool, shadow s.Attr) {
@@ -255,14 +262,19 @@ func hasGradedEdge(m token.Material) bool {
 	return m.PrimaryEdgeTop != (token.Color{}) && m.PrimaryEdgeBottom != (token.Color{})
 }
 
-func gradedFaceAttrs(t *token.Theme, m token.Material, hover bool, radius float32, inGroup bool) []s.Attr {
+func gradedFaceAttrs(t *token.Theme, m token.Material, radius float32, inGroup, interactive bool) []s.Attr {
 	top, bottom := m.PrimaryTop, m.PrimaryBottom
-	if hover {
-		top, bottom = cmp.Or(m.PrimaryHoverTop, top), cmp.Or(m.PrimaryHoverBottom, bottom)
-	}
 	attrs := []s.Attr{
 		mygo.GradientFill(mygo.LinearGradient{Angle: 180, From: theme.Color(top), To: theme.Color(bottom)}),
 		theme.ShadowAttr(t.Shadows.Raised),
+	}
+	if interactive {
+		hoverTop, hoverBottom := cmp.Or(m.PrimaryHoverTop, top), cmp.Or(m.PrimaryHoverBottom, bottom)
+		if hoverTop != top || hoverBottom != bottom {
+			attrs = append(attrs, s.Hover(mygo.GradientFill(mygo.LinearGradient{
+				Angle: 180, From: theme.Color(hoverTop), To: theme.Color(hoverBottom),
+			})))
+		}
 	}
 	if !inGroup {
 		attrs = append(attrs, s.Radius(radius))
@@ -290,16 +302,16 @@ func IconButton(name icon.Name, label string, props ...ButtonProps) mygo.Element
 	return Button("", p)
 }
 
-func buttonContent(el mygo.Element, label string, leading, trailing icon.Name, size float32, ink func() s.Color) mygo.Element {
+func buttonContent(el mygo.Element, label string, leading, trailing icon.Name, size float32) mygo.Element {
 	return el.Children(func() {
 		if leading != "" {
-			icon.Glyph(leading, size, s.Transparent).Style(s.TextColor(ink)).AccessHidden(true)
+			icon.Glyph(leading, size, s.Color{}).AccessHidden(true)
 		}
 		if label != "" {
 			mygo.Text(label).Style(s.SingleLine(true))
 		}
 		if trailing != "" {
-			icon.Glyph(trailing, size, s.Transparent).Style(s.TextColor(ink)).AccessHidden(true)
+			icon.Glyph(trailing, size, s.Color{}).AccessHidden(true)
 		}
 	})
 }
@@ -330,28 +342,26 @@ func controlSignal[T comparable](value *mygo.Signal[T]) *mygo.Signal[T] {
 
 func setControlAvailability(el mygo.Element, disabled bool) {
 	if disabled {
-		el.Disabled(true).DimDisabled(false).Style(s.Opacity(0.5))
+		el.Disabled(true)
 	} else {
 		el.Style(s.Cursor(s.CursorPointer))
 	}
 }
 
 func setControlAvailabilityFunc(el mygo.Element, disabled func() bool) {
-	el.Disabled(disabled).DimDisabled(false).Style(s.Dynamic(func() s.Attr {
-		if disabled() {
-			return s.Of(s.Opacity(0.5), s.Cursor(s.CursorDefault))
-		}
-		return s.Cursor(s.CursorPointer)
-	}))
+	el.Disabled(disabled).Style(
+		s.Cursor(s.CursorPointer),
+		s.Disabled(s.Cursor(s.CursorDefault)),
+	)
 }
 
 func controlFocus(el mygo.Element, disabled bool) {
-	curTheme := theme.Bound()
 	el.FocusRing(false)
+	if disabled {
+		return
+	}
+	curTheme := theme.Bound()
 	el.Style(s.Dynamic(func() s.Attr {
-		if el.FocusVisible() && !disabled {
-			return theme.FocusRingAttr(curTheme(), false)
-		}
-		return s.Attr{}
+		return s.FocusVisible(theme.FocusRingAttr(curTheme(), false))
 	}))
 }

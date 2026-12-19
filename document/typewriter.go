@@ -172,7 +172,7 @@ func toRichAlign(a mygostyle.Alignment) richtext.Alignment {
 	}
 }
 
-func (r renderer) editRun(s *readingViewport, i int, run *Run, st textStyle, focus bool, rev *mygo.Signal[uint64], ink, sel mygostyle.Color) mygo.Element {
+func (r renderer) editRun(s *readingViewport, i int, run *Run, st textStyle, focus bool, rev *mygo.Signal[uint64]) mygo.Element {
 	doc := richtext.NewDocument(richtext.NewText(run.Text))
 	if st.align != 0 {
 		doc.SetAlign(toRichAlign(st.align))
@@ -210,7 +210,6 @@ func (r renderer) editRun(s *readingViewport, i int, run *Run, st textStyle, foc
 		NoScrollbar: true,
 		FontSize:    st.size,
 		LineHeight:  st.height / st.size,
-		Theme:       &richtext.Theme{Text: ink, Caret: ink, Selection: sel},
 		OnChange: func() {
 			run.Text = doc.Text().String()
 			rev.Set(rev.Peek() + 1)
@@ -239,12 +238,26 @@ func (r renderer) editRun(s *readingViewport, i int, run *Run, st textStyle, foc
 		attrs = append(attrs, mygostyle.FontWeight(st.weight))
 	}
 	edScroll := mygo.NewScrollState()
-	input = richtext.EditorBase(doc, opts).Key(struct{ run int }{i}).Style(attrs...).FocusRing(false).TrackScroll(edScroll).ObserveInput(func(e mygo.InputEvent) {
-		if e.Kind == mygo.InputCompose || e.Kind == mygo.InputText || e.Kind == mygo.InputCommand {
-			scheduleFit()
-		}
-		s.input(e)
-	})
+	mountEditor := func() {
+		input = richtext.EditorBase(doc, opts).Key(struct{ run int }{i}).Style(attrs...).FocusRing(false).TrackScroll(edScroll).ObserveInput(func(e mygo.InputEvent) {
+			if e.Kind == mygo.InputCompose || e.Kind == mygo.InputText || e.Kind == mygo.InputCommand {
+				scheduleFit()
+			}
+			s.input(e)
+		})
+	}
+	if r.ink != nil {
+		// Override only the native Palette Text color when inside a custom-ink
+		// block (such as Callout or Quote) so theme switches repaint in place
+		// without unmounting the editor.
+		mygo.Themed(func() *mygo.Theme {
+			base := *theme.Project(r.theme())
+			base.Text = r.inkColor()
+			return &base
+		}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinWidth(0)).Children(mountEditor)
+	} else {
+		mountEditor()
+	}
 	fitLoop = mygo.OnFrame(func(_ mygo.Frame) bool {
 		if !input.Valid() {
 			return false

@@ -14,13 +14,15 @@ import (
 	"github.com/imuxin/mygo-quietui/token/preset"
 )
 
-func studyTester(p *Playback, lib *Library, colors *token.Theme) *mygo.Tester {
+func studyTester(t *testing.T, p *Playback, lib *Library, colors *token.Theme) *mygo.Tester {
+	t.Helper()
 	tt := mygo.NewTesterWith(func() {
 		theme.Apply(colors)
 		mygo.Column().Style(s.Position(s.Absolute), s.Left(24), s.Top(32), s.Width(424)).Children(func() {
 			MotionStudy(CollectionProps{Library: lib}, p)
 		})
 	}, 472, 306, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	guardTester(t, tt)
 	tt.Frame()
 	return tt
 }
@@ -33,7 +35,10 @@ func TestGlassOpticsAndTexture(t *testing.T) {
 	const x, y, w, h = 21, 17, 200, 240
 	r := mygo.Rect{X: x, Y: y, W: w, H: h}
 	img := mygo.Render(func() {
-		mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).Draw(func(p *mygo.Painter, _ mygo.Rect) { drawGlass(p, r, pose{yl: .49 * h, yr: .54 * h}, m) })
+		var edgeBuf, frontBuf mygo.Path
+		mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).Draw(func(p *mygo.Painter, _ mygo.Rect) {
+			drawGlass(p, r, pose{yl: .49 * h, yr: .54 * h}, m, &edgeBuf, &frontBuf)
+		})
 	}, 250, 290, 1)
 	for _, py := range []int{139, 148, 159, 171, 185, 207, 232, 248} {
 		top := float64(y) + .49*h
@@ -49,7 +54,7 @@ func TestGlassOpticsAndTexture(t *testing.T) {
 	// The rear plate's tab and shadow are visible outside the material.
 	folder := newMotion()
 	imageOfFolder := mygo.Render(func() {
-		mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Draw(func(p *mygo.Painter, _ mygo.Rect) { drawFolder(p, r, &folder, nil, m) })
+		mygo.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Draw(func(p *mygo.Painter, _ mygo.Rect) { folder.draw(p, r, nil, m) })
 	}, 250, 290, 1)
 	if plate, air := imageOfFolder.RGBAAt(x+28, y+4), imageOfFolder.RGBAAt(x+144, y+4); plate.R < 223 || plate.R > 233 || air.R != 255 {
 		t.Fatalf("back tab: plate=%v air=%v", plate, air)
@@ -82,7 +87,7 @@ func TestSteppedEdgePixelsAcrossMotion(t *testing.T) {
 	colors.Colors.GlassHighlight = token.RGB(0, 255, 0)
 	lib := testLibrary()
 	var player Playback
-	tt := studyTester(&player, &lib, colors)
+	tt := studyTester(t, &player, &lib, colors)
 	origin := boxFor(t, tt, "春日手记")
 	if origin.X != 24 || origin.Y != 32 || origin.W != 200 {
 		t.Fatalf("reference coordinate system misplaced: %+v", origin)
@@ -90,6 +95,7 @@ func TestSteppedEdgePixelsAcrossMotion(t *testing.T) {
 	for _, frame := range readSource(t) {
 		player.Seek(frame.seq, frame.n)
 		tt.Frame()
+		var img *image.RGBA
 		for side, x := range []int{40, 160} {
 			at := frame.motion[9] + frame.motion[10+side]
 			if frame.flight == 1 || frame.flight == 2 {
@@ -98,7 +104,10 @@ func TestSteppedEdgePixelsAcrossMotion(t *testing.T) {
 					continue
 				}
 			}
-			row := litRow(tt.Image(), x+24, float64(at)+32)
+			if img == nil {
+				img = tt.Image()
+			}
+			row := litRow(img, x+24, float64(at)+32)
 			if math.Abs(row-(float64(at)+32)) > 1.15 {
 				t.Fatalf("%s frame %d x=%d: lit edge y=%.2f, Rust y=%.2f", frame.seq, frame.n, x, row, at+32)
 			}
@@ -124,7 +133,7 @@ func TestDarkAndScopedMaterial(t *testing.T) {
 	for _, theme := range []*token.Theme{preset.Light(), preset.Dark()} {
 		lib := testLibrary()
 		var player Playback
-		tt := studyTester(&player, &lib, theme)
+		tt := studyTester(t, &player, &lib, theme)
 		img := tt.Image()
 		// A point on the rear tab and a point on the exposed paper have
 		// independent source colors in each appearance.

@@ -48,6 +48,15 @@ func (g *gallery) results(query string, s *folderWorkspace) []result {
 	})
 }
 
+type resultRow struct {
+	hit   result
+	index int
+}
+
+func (r resultRow) key() string {
+	return r.hit.id + "/" + r.hit.item.ID + "/" + r.hit.title
+}
+
 func (g *gallery) search() {
 	c := mygo.Current()
 	s := &g.library
@@ -60,6 +69,33 @@ func (g *gallery) search() {
 		g.openItem(s, r.item, c.Now())
 	}
 	ui.Dialog(g.searchOpenSig, "搜索组件和文档", ui.DialogProps{Width: 520, Body: func() {
+		hitsMemo := mygo.NewMemoFunc(func() []result {
+			g.treeRevSig.Get()
+			return g.results(g.querySig.Get(), s)
+		}, slices.Equal)
+		selectedIdx := mygo.NewMemo(func() int {
+			hits := hitsMemo.Get()
+			if len(hits) == 0 {
+				return -1
+			}
+			return min(max(0, g.matchSig.Get()), len(hits)-1)
+		})
+		visibleRows := mygo.NewMemoFunc(func() []resultRow {
+			hits := hitsMemo.Get()
+			if len(hits) == 0 {
+				return nil
+			}
+			m := selectedIdx.Get()
+			start := max(0, m-7)
+			end := min(len(hits), start+8)
+			rows := make([]resultRow, end-start)
+			for i := range rows {
+				rows[i] = resultRow{hit: hits[start+i], index: start + i}
+			}
+			return rows
+		}, slices.Equal)
+		hasHits := mygo.NewMemo(func() bool { return len(hitsMemo.Get()) > 0 })
+
 		field := ui.Field(g.querySig, ui.FieldProps{Placeholder: "搜索名称、内容或组件 ID", AriaLabel: "搜索关键词"})
 		field.Style(style.Width(style.Fill)).AutoFocus()
 		field.OnChange(func() {
@@ -81,37 +117,34 @@ func (g *gallery) search() {
 			}
 			return true
 		})
-		mygo.Dynamic(func() {
-			g.treeRevSig.Get()
-			hits := g.results(g.querySig.Get(), s)
-			if len(hits) == 0 {
-				ui.Label("没有找到匹配的组件或文档", ui.LabelProps{Muted: true}).Role(mygo.RoleStatus).Style(style.PaddingY(12))
-				return
-			}
-			m := min(max(0, g.matchSig.Get()), len(hits)-1)
-			start := max(0, m-7)
+
+		mygo.Show(hasHits, func() {
 			mygo.Column().Style(style.Width(style.Fill), style.Gap(1), style.Padding(6, 0, 6, 0)).Children(func() {
-				for i, hit := range hits[start:min(len(hits), start+8)] {
-					hit := hit
-					selected := i+start == m
-					hovered := mygo.NewSignal(false)
-					b := mygo.ButtonBase().Key(hit.id+"/"+hit.item.ID).Style(
+				mygo.For(visibleRows, func(r resultRow) string { return r.key() }, func(row resultRow) {
+					hit := row.hit
+					idx := row.index
+					isSelected := mygo.NewMemo(func() bool { return selectedIdx.Get() == idx })
+					b := mygo.ButtonBase().Style(
 						style.Width(style.Fill), style.Height(32), style.Padding(0, 8, 0, 8),
 						style.Gap(8), style.Justify(style.Start), style.Cursor(style.CursorPointer),
-					).Label(hit.title)
-					b.OnHover(hovered.Set)
-					theme.SurfaceFunc(b, func() style.Color {
-						if hovered.Get() || b.FocusVisible() || selected {
-							return theme.Color(getTheme().Colors.Accent)
+						style.Radius(func() float32 { return max(0, getTheme().Geo.RowRadius) }),
+						style.Dynamic(func() style.Attr {
+							return style.FocusVisible(theme.FocusRingAttr(getTheme(), false))
+						}),
+					).Label(hit.title).FocusRing(false)
+					b.MaterialFunc(func() mygo.Material {
+						accent := theme.Color(getTheme().Colors.Accent)
+						if isSelected.Get() {
+							return theme.ContinuousFill(accent)
 						}
-						return style.Transparent
-					}, func() float32 { return getTheme().Geo.RowRadius })
+						return theme.ContinuousHoverFill(style.Transparent, accent)
+					})
 					b.Children(func() {
 						glyph := storyGlyph(hit.id)
 						if hit.item.IsFolder || hit.id == homeID {
 							glyph = "folder"
 						}
-						icon.Glyph(glyph, 16, style.Transparent).Style(
+						icon.Glyph(glyph, 16, style.Color{}).Style(
 							style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
 						)
 						mygo.Text(hit.title).Style(style.SingleLine(true), style.MinWidth(0))
@@ -124,8 +157,10 @@ func (g *gallery) search() {
 					b.OnClick(func() {
 						choose(hit)
 					})
-				}
+				})
 			})
+		}, func() {
+			ui.Label("没有找到匹配的组件或文档", ui.LabelProps{Muted: true}).Role(mygo.RoleStatus).Style(style.PaddingY(12))
 		})
 	}})
 }

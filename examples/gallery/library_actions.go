@@ -185,11 +185,11 @@ func (g *gallery) createItems(parent string) []ui.MenuItem {
 		{Label: "画板", Icon: "kind-board", OnSelect: func() { g.createCanvas(s, parent, c.Now()) }},
 		{Label: "文件夹", Icon: "kind-folder", OnSelect: func() { g.askFolder(parent) }},
 		{Kind: ui.MenuSeparator},
-		{Label: "导入 Markdown 文件…", Icon: "doc-md", Disabled: pick, OnSelect: func() { g.importMarkdown(parent) }},
-		{Label: "导入文件夹…", Icon: "folder", Description: "复制一份进来，原文件夹保持原样", Disabled: pick, OnSelect: func() { g.importFolder(parent) }},
+		{Label: "导入 Markdown 文件…", Icon: "doc-md", Disabled: pick, OnSelect: func() { g.importMarkdown(c, parent) }},
+		{Label: "导入文件夹…", Icon: "folder", Description: "复制一份进来，原文件夹保持原样", Disabled: pick, OnSelect: func() { g.importFolder(c, parent) }},
 		{Label: "从其他应用导入…", Icon: "import", Disabled: true},
 		{Label: "导入 DocxXML…", Icon: "doc", Disabled: true},
-		{Label: "从 CSV 新建数据库…", Icon: "table-import", Disabled: pick, OnSelect: func() { g.importCSV(parent) }},
+		{Label: "从 CSV 新建数据库…", Icon: "table-import", Disabled: pick, OnSelect: func() { g.importCSV(c, parent) }},
 	}
 }
 
@@ -205,17 +205,15 @@ func (g *gallery) askFolder(parent string) {
 }
 
 func (g *gallery) askMove(item folder.Item) {
-	g.moving = &item
 	parent, _ := g.library.parentOf(item)
 	g.moveToSig.Set(g.folderPath(parent))
-	g.movingRevSig.Set(g.movingRevSig.Peek() + 1)
-	g.movingOpenSig.Set(true)
+	cp := item
+	g.movingSig.Set(&cp)
 }
 
 func (g *gallery) askDelete(item folder.Item) {
-	g.deleting = &item
-	g.deletingRevSig.Set(g.deletingRevSig.Peek() + 1)
-	g.deletingOpenSig.Set(true)
+	cp := item
+	g.deletingSig.Set(&cp)
 }
 
 // folderPath names a folder by its path from 我的文档, as the move dialog lists it.
@@ -234,16 +232,8 @@ func (g *gallery) folderPath(id string) string {
 
 // moveDialog asks where to move one item, listing every folder that can take it.
 func (g *gallery) moveDialog() {
-	mygo.Watch(g.movingOpenSig.Get, func(open, _ bool) {
-		if !open {
-			g.moving = nil
-		}
-	})
-	mygo.DynamicOn(g.movingRevSig.Get, func(_ uint64) {
-		if g.moving == nil {
-			return
-		}
-		item, lib := *g.moving, &g.library.library
+	ui.DialogFor(g.movingSig, func(moving *folder.Item) (string, ui.DialogProps) {
+		item, lib := *moving, &g.library.library
 		targets := map[string]string{g.folderPath(""): ""}
 		paths := []string{g.folderPath("")}
 		for _, f := range lib.Folders {
@@ -255,11 +245,11 @@ func (g *gallery) moveDialog() {
 		}
 		slices.Sort(paths[1:])
 		parent, _ := g.library.parentOf(item)
-		ui.Dialog(g.movingOpenSig, "移动“"+g.library.itemTitle(item)+"”", ui.DialogProps{Body: func() {
+		return "移动“" + g.library.itemTitle(item) + "”", ui.DialogProps{Body: func() {
 			ui.Select(g.moveToSig, paths, ui.FieldProps{AriaLabel: "目标文件夹"}).Style(style.Width(style.Fill))
 		}, Footer: func() {
 			ui.Button("取消", ui.ButtonProps{Variant: ui.ButtonGhost}).OnClick(func() {
-				g.movingOpenSig.Set(false)
+				g.movingSig.Set(nil)
 			})
 			ui.Button("移动", ui.ButtonProps{
 				DisabledWhen: func() bool {
@@ -269,40 +259,32 @@ func (g *gallery) moveDialog() {
 			}).OnClick(func() {
 				dest, ok := targets[g.moveToSig.Peek()]
 				if ok && dest != parent && lib.Place(item, dest, folder.Item{}) {
-					g.movingOpenSig.Set(false)
+					g.movingSig.Set(nil)
 					g.bumpLibrary()
 				}
 			})
-		}})
+		}}
 	})
 }
 
 // deleteDialog confirms a deletion. The library lives in memory, so the
 // items do not go to a trash.
 func (g *gallery) deleteDialog() {
-	mygo.Watch(g.deletingOpenSig.Get, func(open, _ bool) {
-		if !open {
-			g.deleting = nil
-		}
-	})
-	mygo.DynamicOn(g.deletingRevSig.Get, func(_ uint64) {
-		if g.deleting == nil {
-			return
-		}
-		item := *g.deleting
+	ui.DialogFor(g.deletingSig, func(deleting *folder.Item) (string, ui.DialogProps) {
+		item := *deleting
 		what := "这篇文档"
 		if item.IsFolder {
 			what = "这个文件夹和其中的全部内容"
 		}
-		ui.Dialog(g.deletingOpenSig, "删除“"+g.library.itemTitle(item)+"”？", ui.DialogProps{Description: what + "会从本窗口的示例资料中移除，无法撤销。", Footer: func() {
+		return "删除“" + g.library.itemTitle(item) + "”？", ui.DialogProps{Description: what + "会从本窗口的示例资料中移除，无法撤销。", Footer: func() {
 			ui.Button("取消", ui.ButtonProps{Variant: ui.ButtonGhost}).OnClick(func() {
-				g.deletingOpenSig.Set(false)
+				g.deletingSig.Set(nil)
 			})
 			ui.Button("删除", ui.ButtonProps{Variant: ui.ButtonDestructive}).OnClick(func() {
 				g.remove(item)
-				g.deletingOpenSig.Set(false)
+				g.deletingSig.Set(nil)
 			})
-		}})
+		}}
 	})
 }
 
@@ -413,111 +395,203 @@ func (g *gallery) removeStory(id string) {
 	}
 }
 
-func (g *gallery) importMarkdown(parent string) {
-	g.files.open(false, []string{"md", "markdown"}, func(paths []string) {
-		if !g.folderExists(parent) {
-			g.addNotice("目标文件夹已不存在，导入已取消")
-			return
-		}
-		for _, path := range paths {
-			if err := g.addMarkdown(path, parent); err != nil {
-				g.addNotice(err.Error())
-			}
-		}
-		g.bumpLibrary()
-		g.openFolder(parent)
-	})
+type importedMarkdown struct {
+	name  string
+	title string
+	lines []string
+	err   error
 }
 
-func (g *gallery) addMarkdown(path, parent string) error {
+type importedTreeEntry struct {
+	path       string
+	parentPath string
+	name       string
+	title      string
+	isDir      bool
+	lines      []string
+}
+
+func loadMarkdownFile(path string) importedMarkdown {
 	data, err := readImport(path)
 	if err != nil {
-		return err
+		return importedMarkdown{name: filepath.Base(path), err: err}
+	}
+	base := filepath.Base(path)
+	return importedMarkdown{
+		name:  base,
+		title: strings.TrimSuffix(base, filepath.Ext(path)),
+		lines: strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"),
+	}
+}
+
+func (g *gallery) appendImportedMarkdown(doc importedMarkdown, parent string, now time.Time) error {
+	if doc.err != nil {
+		return doc.err
 	}
 	s := &g.library
 	s.nextID++
-	now := time.Now()
-	d := folder.Document{ID: fmt.Sprintf("import-%d", s.nextID), FolderID: parent, Created: now, Modified: now,
-		Title: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Lines: strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")}
+	d := folder.Document{
+		ID: fmt.Sprintf("import-%d", s.nextID), FolderID: parent,
+		Created: now, Modified: now, Title: doc.title, Lines: doc.lines,
+	}
 	if !s.library.AddDocument(d) {
-		return fmt.Errorf("无法导入 %s", filepath.Base(path))
+		return fmt.Errorf("无法导入 %s", doc.name)
 	}
 	s.markdown[d.ID] = true
 	return nil
 }
 
+func (g *gallery) importMarkdown(c *mygo.Context, parent string) {
+	g.files.open(false, []string{"md", "markdown"}, func(paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		picked := slices.Clone(paths)
+		go func() {
+			loaded := make([]importedMarkdown, len(picked))
+			for i, path := range picked {
+				loaded[i] = loadMarkdownFile(path)
+			}
+			c.Post(func() {
+				if !g.folderExists(parent) {
+					g.addNotice("目标文件夹已不存在，导入已取消")
+					return
+				}
+				now := c.Now()
+				for _, doc := range loaded {
+					if err := g.appendImportedMarkdown(doc, parent, now); err != nil {
+						g.addNotice(err.Error())
+					}
+				}
+				g.bumpLibrary()
+				g.openFolder(parent)
+			})
+		}()
+	})
+}
+
 // importFolder copies a folder's subfolders and Markdown files into parent.
-func (g *gallery) importFolder(parent string) {
+func (g *gallery) importFolder(c *mygo.Context, parent string) {
 	g.files.open(true, nil, func(paths []string) {
 		if len(paths) == 0 {
 			return
 		}
-		if !g.folderExists(parent) {
-			g.addNotice("目标文件夹已不存在，导入已取消")
-			return
-		}
-		root, s := paths[0], &g.library
-		made := map[string]string{}
-		docs := 0
-		err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if path != root && strings.HasPrefix(e.Name(), ".") {
+		root := paths[0]
+		go func() {
+			var entries []importedTreeEntry
+			docs := 0
+			walkErr := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if path != root && strings.HasPrefix(e.Name(), ".") {
+					if e.IsDir() {
+						return fs.SkipDir
+					}
+					return nil
+				}
+				parentPath := ""
+				if path != root {
+					parentPath = filepath.Dir(path)
+				}
 				if e.IsDir() {
-					return fs.SkipDir
+					entries = append(entries, importedTreeEntry{
+						path: path, parentPath: parentPath, name: e.Name(), isDir: true,
+					})
+					return nil
 				}
-				return nil
-			}
-			// WalkDir visits a directory before its contents.
-			dir := parent
-			if path != root {
-				dir = made[filepath.Dir(path)]
-			}
-			if e.IsDir() {
-				s.nextID++
-				id := fmt.Sprintf("folder-%d", s.nextID)
-				if !s.library.AddFolder(folder.Folder{ID: id, Title: e.Name()}, dir, time.Now()) {
-					return fmt.Errorf("无法创建文件夹 %s", e.Name())
+				if ext := strings.ToLower(filepath.Ext(path)); ext != ".md" && ext != ".markdown" {
+					return nil
 				}
-				made[path] = id
+				if docs++; docs > importFolderLimit {
+					return fmt.Errorf("文件夹里的文档超过 %d 篇", importFolderLimit)
+				}
+				doc := loadMarkdownFile(path)
+				if doc.err != nil {
+					return doc.err
+				}
+				entries = append(entries, importedTreeEntry{
+					path: path, parentPath: parentPath, name: doc.name, title: doc.title, lines: doc.lines,
+				})
 				return nil
-			}
-			if ext := strings.ToLower(filepath.Ext(path)); ext != ".md" && ext != ".markdown" {
-				return nil
-			}
-			if docs++; docs > importFolderLimit {
-				return fmt.Errorf("文件夹里的文档超过 %d 篇", importFolderLimit)
-			}
-			return g.addMarkdown(path, dir)
-		})
-		if err != nil {
-			g.addNotice("导入文件夹未完成：" + err.Error())
-		}
-		g.bumpLibrary()
-		if id := made[root]; id != "" {
-			g.openFolder(id)
-		}
+			})
+			c.Post(func() {
+				if !g.folderExists(parent) {
+					g.addNotice("目标文件夹已不存在，导入已取消")
+					return
+				}
+				s := &g.library
+				now := c.Now()
+				made := map[string]string{}
+				applyErr := walkErr
+				for _, entry := range entries {
+					dir := parent
+					if entry.parentPath != "" {
+						dir = made[entry.parentPath]
+					}
+					if entry.isDir {
+						s.nextID++
+						id := fmt.Sprintf("folder-%d", s.nextID)
+						if !s.library.AddFolder(folder.Folder{ID: id, Title: entry.name}, dir, now) {
+							applyErr = fmt.Errorf("无法创建文件夹 %s", entry.name)
+							break
+						}
+						made[entry.path] = id
+						continue
+					}
+					if err := g.appendImportedMarkdown(importedMarkdown{
+						name: entry.name, title: entry.title, lines: entry.lines,
+					}, dir, now); err != nil {
+						applyErr = err
+						break
+					}
+				}
+				if applyErr != nil {
+					g.addNotice("导入文件夹未完成：" + applyErr.Error())
+				}
+				g.bumpLibrary()
+				if id := made[root]; id != "" {
+					g.openFolder(id)
+				}
+			})
+		}()
 	})
+}
+
+type importedCSV struct {
+	table *database.Table
+	err   error
 }
 
 // importCSV makes a database from a CSV file: its first row names the text
 // fields and each later row becomes a record.
-func (g *gallery) importCSV(parent string) {
+func (g *gallery) importCSV(c *mygo.Context, parent string) {
 	g.files.open(false, []string{"csv"}, func(paths []string) {
-		if !g.folderExists(parent) {
-			g.addNotice("目标文件夹已不存在，导入已取消")
+		if len(paths) == 0 {
 			return
 		}
-		now := time.Now()
-		for _, path := range paths {
-			table, err := readCSV(path)
-			if err != nil {
-				g.addNotice(err.Error())
-				continue
+		picked := slices.Clone(paths)
+		go func() {
+			loaded := make([]importedCSV, len(picked))
+			for i, path := range picked {
+				table, err := readCSV(path)
+				loaded[i] = importedCSV{table: table, err: err}
 			}
-			g.createTable(&g.library, parent, table, now)
-		}
+			c.Post(func() {
+				if !g.folderExists(parent) {
+					g.addNotice("目标文件夹已不存在，导入已取消")
+					return
+				}
+				now := c.Now()
+				for _, item := range loaded {
+					if item.err != nil {
+						g.addNotice(item.err.Error())
+						continue
+					}
+					g.createTable(&g.library, parent, item.table, now)
+				}
+			})
+		}()
 	})
 }
 

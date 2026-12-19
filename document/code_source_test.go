@@ -17,15 +17,15 @@ func TestCodeSourceWrappedGutterAndNativeInput(t *testing.T) {
 	code := &Code{Language: "python", Source: source}
 	g := (&token.Geometry{}).ResolvedCodeBlock()
 	var body mygo.Element
-	tt := mygo.NewTester(func() {
+	tt := guardTester(t, mygo.NewTester(func() {
 		mygo.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			v := blockView{renderer: newRenderer()}
-			colors := v.theme().Colors.ResolvedCodeBlock()
+			colors := mygo.Untrack(v.theme).Colors.ResolvedCodeBlock()
 			colors.LineNumber = token.RGB(240, 0, 0)
 			body, _ = code.sourceView(v, func() token.CodeBlockGeometry { return g }, func() token.CodeBlockColors { return colors }, nil)
 			body.Label("source body")
 		})
-	}, 230, 640)
+	}, 230, 640))
 	bodyRect, field := bounds(t, tt, "source body"), bounds(t, tt, "代码内容")
 	if field.H != 5*g.LineHeight || field.X != bodyRect.X+g.NumberWidth+g.ColumnGap || field.Y != bodyRect.Y+g.BodyTop ||
 		bodyRect.H != field.H+g.BodyTop+g.BodyBottom || field.X+field.W != bodyRect.X+bodyRect.W-g.BodyEnd {
@@ -94,17 +94,18 @@ func TestCodeSourceItalicPreviewAndScrollOrigin(t *testing.T) {
 	code := &Code{Language: "python", Source: comment + "\n" + strings.Repeat("tail", 40)}
 	var prefixWidth float32
 	g := (&token.Geometry{}).ResolvedCodeBlock()
-	tt := mygo.NewTester(func() {
+	tt := guardTester(t, mygo.NewTester(func() {
 		mygo.Column().Style(s.Width(s.Fill)).Children(func() {
 			v := blockView{renderer: newRenderer()}
-			colors := v.theme().Colors.ResolvedCodeBlock()
+			th := mygo.Untrack(v.theme)
+			colors := th.Colors.ResolvedCodeBlock()
 			code.sourceView(v, func() token.CodeBlockGeometry { return g }, func() token.CodeBlockColors { return colors }, nil)
 			ink := theme.Color(colors.Text)
-			runs := highlightCode(v.theme(), "python", []string{comment}, ink)[0]
+			runs := highlightCode(th, "python", []string{comment}, ink)[0]
 			prefixWidth = mygo.ShapeText("# source", s.Of(s.Font("monospace"), s.FontSize(g.FontSize), s.Italic(true)), 0).Width
 			mygo.Spans(runs).Label("reference comment").Style(s.Font("monospace"), s.FontSize(g.FontSize), s.FontWeight(400), s.FixedLineHeight(g.LineHeight), s.TextColor(ink))
 		})
-	}, 230, 320)
+	}, 230, 320))
 	field := bounds(t, tt, "代码内容")
 	reference := bounds(t, tt, "reference comment")
 	line := mygo.Rect{X: field.X, Y: field.Y, W: 136, H: g.LineHeight}
@@ -136,7 +137,7 @@ func TestCodeSourceFocusAcrossMounts(t *testing.T) {
 	g.FontSize, g.LineHeight = 14, 22
 	focusStart := [2]*mygo.Signal[bool]{mygo.NewSignal(false), mygo.NewSignal(false)}
 	var bodies [2]mygo.Element
-	tt := mygo.NewTester(func() {
+	tt := guardTester(t, mygo.NewTester(func() {
 		mygo.Row().Style(s.Width(s.Fill)).Children(func() {
 			for i := range bodies {
 				mygo.Column().Key(i).Style(s.Width(180)).Children(func() {
@@ -145,7 +146,7 @@ func TestCodeSourceFocusAcrossMounts(t *testing.T) {
 				})
 			}
 		})
-	}, 360, 680)
+	}, 360, 680))
 	field := bounds(t, tt, "代码内容")
 	if field.X != 16 || field.H != 26*g.LineHeight {
 		t.Fatalf("26-line source with hidden numbers = %+v", field)

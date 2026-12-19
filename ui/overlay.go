@@ -4,6 +4,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/token"
 )
 
 // PopoverProps places a form panel under its trigger, aligned to the start or end.
@@ -38,7 +39,6 @@ func Popover(open *mygo.Signal[bool], anchor mygo.Element, body func(), props ..
 	curTheme := theme.Bound()
 	winSize := c.Size()
 	mygo.PopoverBase(anchor, open, func(panel mygo.Element) {
-		t := mygo.Untrack(curTheme)
 		preferred := p.Width
 		if preferred <= 0 {
 			preferred = 288
@@ -46,14 +46,19 @@ func Popover(open *mygo.Signal[bool], anchor mygo.Element, body func(), props ..
 		panel.Style(
 			s.Direction(s.Vertical),
 			s.Width(func() s.Length { return s.Px(min(preferred, max(0, winSize.Get().Width-16))) }),
-			s.TextColor(theme.Color(t.Colors.Foreground)),
-			s.FontSize(t.Geo.Body),
-			theme.ShadowAttr(t.Shadows.Popover),
+			s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.Foreground) }),
+			s.FontSize(func() float32 { return curTheme().Geo.Body }),
+			s.Dynamic(func() s.Attr { return theme.ShadowAttr(curTheme().Shadows.Popover) }),
 		).Role(mygo.RoleDialog).Label(p.AriaLabel)
-		theme.Surface(panel, theme.Color(t.Colors.Popover), t.Geo.ControlRadius)
+		theme.SurfaceFunc(panel,
+			func() s.Color { return theme.Color(curTheme().Colors.Popover) },
+			func() float32 { return curTheme().Geo.ControlRadius },
+		)
 		anchor.Controls(panel)
-		ScrollArea(nil, body, ScrollAreaProps{Padding: 16, Radius: t.Geo.ControlRadius}).
-			Style(s.Gap(16), s.MinHeight(0))
+		ScrollArea(nil, body, ScrollAreaProps{
+			Padding:    16,
+			RadiusWhen: func() float32 { return curTheme().Geo.ControlRadius },
+		}).Style(s.Gap(16), s.MinHeight(0))
 	}, place)
 }
 
@@ -80,6 +85,22 @@ func AlertDialog(open *mygo.Signal[bool], title string, props ...DialogProps) {
 	quietDialog(open, title, controlOption(props), true)
 }
 
+// DialogFor shows a modal card while item holds a non-zero value, closing and
+// rebuilding cleanly when item changes or clears to its zero value.
+func DialogFor[T comparable](item *mygo.Signal[T], build func(v T) (title string, props DialogProps)) {
+	if item == nil || build == nil {
+		return
+	}
+	c := mygo.Current()
+	curTheme := theme.Bound()
+	winSize := c.Size()
+	var zero T
+	mygo.DialogFor(item, func(v T, panel mygo.Element) {
+		title, p := build(v)
+		populateDialogPanel(panel, curTheme, winSize, title, p, false, func() { item.Set(zero) })
+	})
+}
+
 func quietDialog(open *mygo.Signal[bool], title string, p DialogProps, alert bool) {
 	if open == nil {
 		return
@@ -88,56 +109,70 @@ func quietDialog(open *mygo.Signal[bool], title string, p DialogProps, alert boo
 	curTheme := theme.Bound()
 	winSize := c.Size()
 	mygo.DialogBase(open, func(back, panel mygo.Element) {
-		t := mygo.Untrack(curTheme)
-		back.Style(s.Background(theme.Color(t.Colors.Overlay)))
-		role, width, titleSize, titleLine, headerGap := mygo.RoleDialog, float32(448), t.Geo.Body, t.Geo.Body, float32(8)
-		if alert {
-			role, width, titleSize, titleLine, headerGap = mygo.RoleAlertDialog, 512, 18, 28, 6
-		}
-		if p.Width > 0 {
-			width = p.Width
-		}
-		panel.Style(
-			s.Direction(s.Vertical),
-			s.Width(func() s.Length { return s.Px(min(width, max(0, winSize.Get().Width-16))) }),
-			s.MaxHeight(func() s.Length { return s.Px(max(0, winSize.Get().Height-16)) }),
-			s.Padding(24), s.Gap(24),
-			s.FontSize(t.Geo.Body), s.TextColor(theme.Color(t.Colors.Foreground)),
-			theme.ShadowAttr(t.Shadows.Dialog),
-		).Role(role).Label(title).Description(p.Description)
-		theme.Surface(panel, theme.Color(t.Colors.Popover), t.Geo.CardRadius)
-		closable := !alert && !p.HideClose
-		if title != "" || p.Description != "" {
-			header := mygo.Column().Style(s.Gap(headerGap))
-			if closable {
-				header.Style(s.PaddingEnd(32))
-			}
-			header.Children(func() {
-				if title != "" {
-					mygo.Text(title).Role(mygo.RoleHeading).Level(2).Style(
-						s.FontSize(titleSize), s.FixedLineHeight(titleLine),
-					)
-				}
-				if p.Description != "" {
-					mygo.Text(p.Description).Style(
-						s.FixedLineHeight(20), s.TextColor(theme.Color(t.Colors.MutedForeground)),
-					)
-				}
-			})
-		}
-		if p.Body != nil {
-			ScrollArea(nil, p.Body, ScrollAreaProps{Padding: 4}).Style(s.Margin(-4), s.MinHeight(0))
-		}
-		if p.Footer != nil {
-			mygo.Row().Style(s.Wrap(true), s.Gap(8), s.Justify(s.End), s.NoShrink(true)).Children(p.Footer)
-		}
-		if closable {
-			label := controlName(p.CloseLabel, "关闭")
-			IconButton("x", label, ButtonProps{Variant: ButtonGhost, Size: SizeSM}).
-				Style(s.Position(s.Absolute), s.Top(16), s.Right(16)).
-				OnClick(func() { open.Set(false) })
-		}
+		back.Style(s.Background(func() s.Color { return theme.Color(curTheme().Colors.Overlay) }))
+		populateDialogPanel(panel, curTheme, winSize, title, p, alert, func() { open.Set(false) })
 	})
+}
+
+func populateDialogPanel(panel mygo.Element, curTheme func() *token.Theme, winSize mygo.Reader[mygo.Size], title string, p DialogProps, alert bool, onClose func()) {
+	role, width, headerGap := mygo.RoleDialog, float32(448), float32(8)
+	if alert {
+		role, width, headerGap = mygo.RoleAlertDialog, 512, 6
+	}
+	if p.Width > 0 {
+		width = p.Width
+	}
+	panel.Style(
+		s.Direction(s.Vertical),
+		s.Width(func() s.Length { return s.Px(min(width, max(0, winSize.Get().Width-16))) }),
+		s.MaxHeight(func() s.Length { return s.Px(max(0, winSize.Get().Height-16)) }),
+		s.Padding(24), s.Gap(24),
+		s.FontSize(func() float32 { return curTheme().Geo.Body }),
+		s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.Foreground) }),
+		s.Dynamic(func() s.Attr { return theme.ShadowAttr(curTheme().Shadows.Dialog) }),
+	).Role(role).Label(title).Description(p.Description)
+	theme.SurfaceFunc(panel,
+		func() s.Color { return theme.Color(curTheme().Colors.Popover) },
+		func() float32 { return curTheme().Geo.CardRadius },
+	)
+	closable := !alert && !p.HideClose
+	if title != "" || p.Description != "" {
+		header := mygo.Column().Style(s.Gap(headerGap))
+		if closable {
+			header.Style(s.PaddingEnd(32))
+		}
+		header.Children(func() {
+			if title != "" {
+				heading := mygo.Text(title).Role(mygo.RoleHeading).Level(2)
+				if alert {
+					heading.Style(s.FontSize(18), s.FixedLineHeight(28))
+				} else {
+					heading.Style(
+						s.FontSize(func() float32 { return curTheme().Geo.Body }),
+						s.FixedLineHeight(func() float32 { return curTheme().Geo.Body }),
+					)
+				}
+			}
+			if p.Description != "" {
+				mygo.Text(p.Description).Style(
+					s.FixedLineHeight(20),
+					s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.MutedForeground) }),
+				)
+			}
+		})
+	}
+	if p.Body != nil {
+		ScrollArea(nil, p.Body, ScrollAreaProps{Padding: 4}).Style(s.Margin(-4), s.MinHeight(0))
+	}
+	if p.Footer != nil {
+		mygo.Row().Style(s.Wrap(true), s.Gap(8), s.Justify(s.End), s.NoShrink(true)).Children(p.Footer)
+	}
+	if closable {
+		label := controlName(p.CloseLabel, "关闭")
+		IconButton("x", label, ButtonProps{Variant: ButtonGhost, Size: SizeSM}).
+			Style(s.Position(s.Absolute), s.Top(16), s.Right(16)).
+			OnClick(onClose)
+	}
 }
 
 // TooltipSide is the preferred side. MyGo flips the bubble when space is short.
@@ -167,27 +202,28 @@ func TooltipFunc(anchor mygo.Element, textFn func() string, props ...TooltipProp
 	if !anchor.Valid() || textFn == nil {
 		return
 	}
+	p := controlOption(props)
 	c := mygo.Current()
 	curTheme := theme.Bound()
 	winSize := c.Size()
-	mygo.TooltipBase(anchor, textFn, func(tip mygo.Element) {
-		if mygo.Untrack(textFn) == "" {
-			return
-		}
-		t := mygo.Untrack(curTheme)
-		fill := theme.Color(t.Colors.Foreground)
-		tip.Style(
+
+	mountBubble := func(bubble mygo.Element) {
+		var fill s.Color
+		bubble.Style(
 			s.MaxWidth(func() s.Length { return s.Px(max(0, winSize.Get().Width-8)) }),
 			s.Padding(6, 12),
-			s.FontSize(t.Geo.Caption),
+			s.FontSize(func() float32 { return curTheme().Geo.Caption }),
 			s.FixedLineHeight(16),
-			s.TextColor(theme.Color(t.Colors.Background)),
-		).Label(textFn)
-		theme.Surface(tip, fill, t.Geo.ControlRadius)
-		tip.Children(func() { mygo.Text(textFn) })
-		tip.DrawOver(func(p *mygo.Painter, r mygo.Rect) {
+			s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.Background) }),
+		).Role(mygo.RoleTooltip).Label(textFn).IgnoreInput(true)
+		theme.SurfaceFunc(bubble, func() s.Color {
+			fill = theme.Color(curTheme().Colors.Foreground)
+			return fill
+		}, func() float32 { return curTheme().Geo.ControlRadius })
+		bubble.Children(func() { mygo.Text(textFn) })
+		bubble.DrawOver(func(pt *mygo.Painter, r mygo.Rect) {
 			a := anchor.Bounds()
-			side := tip.AttachedPlacement().Side
+			side := bubble.AttachedPlacement().Side
 			var path mygo.Path
 			if side == mygo.SideLeft || side == mygo.SideRight {
 				y := max(r.Y+10, min(r.Y+r.H-10, a.Y+a.H/2))
@@ -204,7 +240,35 @@ func TooltipFunc(anchor mygo.Element, textFn func() string, props ...TooltipProp
 				}
 				path.MoveTo(x-5, y).LineTo(x-.8, y+dy).LineTo(x+.8, y+dy).LineTo(x+5, y)
 			}
-			p.FillPath(path.Close(), fill)
+			pt.FillPath(path.Close(), fill)
+		})
+	}
+
+	mygo.TooltipBase(anchor, textFn, func(tip mygo.Element) {
+		if mygo.Untrack(textFn) == "" {
+			return
+		}
+		if p.Side == TooltipAbove {
+			mountBubble(tip)
+			return
+		}
+		side := mygo.SideBottom
+		if p.Side == TooltipRight {
+			side = mygo.SideRight
+		}
+		// Keep a zero-size sentinel child inside TooltipBase's layer so MyGo
+		// does not substitute its default dark bubble, and attach our bubble
+		// to a non-anchor proxy box at anchor.Bounds() on the requested side.
+		tip.Style(s.Width(0), s.Height(0)).Role(mygo.RoleNone).IgnoreInput(true).Children(func() {
+			mygo.Box().Style(s.Width(0), s.Height(0))
+		})
+		mygo.Overlay(func() {
+			a := anchor.Bounds()
+			proxy := mygo.Box().Style(
+				s.Position(s.Absolute),
+				s.Left(a.X), s.Top(a.Y), s.Width(a.W), s.Height(a.H),
+			).Role(mygo.RoleNone).AccessHidden(true).IgnoreInput(true)
+			mygo.AttachTo(proxy, mygo.Placement{Side: side, Align: s.Center, Offset: 6, EdgeMargin: 4}, mountBubble)
 		})
 	})
 }

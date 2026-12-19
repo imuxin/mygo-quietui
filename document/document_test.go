@@ -15,12 +15,36 @@ import (
 	"github.com/imuxin/mygo-quietui/token/preset"
 )
 
-func viewTester(draw func()) *mygo.Tester {
-	return mygo.NewTester(func() {
+func guardTester(t *testing.T, tt *mygo.Tester) *mygo.Tester {
+	t.Helper()
+	t.Cleanup(func() {
+		defer tt.Close()
+		if u := tt.Untracked(); len(u) != 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) != 0 {
+			t.Errorf("owned writes: %v", w)
+		}
+		if se := tt.StaticEffects(); len(se) != 0 {
+			t.Errorf("static effects: %v", se)
+		}
+		if sw := tt.StoreWrites(); len(sw) != 0 {
+			t.Errorf("store writes: %v", sw)
+		}
+		if dm := tt.DisposedMemos(); len(dm) != 0 {
+			t.Errorf("disposed memos: %v", dm)
+		}
+	})
+	return tt
+}
+
+func viewTester(t *testing.T, draw func()) *mygo.Tester {
+	t.Helper()
+	return guardTester(t, mygo.NewTester(func() {
 		mygo.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			mygo.Column().Style(style.Width(style.Fill), style.Padding(12)).Children(func() { draw() })
 		})
-	}, 760, 660)
+	}, 760, 660))
 }
 func bounds(t *testing.T, tt *mygo.Tester, label string) mygo.Rect {
 	t.Helper()
@@ -66,7 +90,7 @@ func TestBlockHandlesFoldAndReorder(t *testing.T) {
 	parent := Line(Bullet{}, "父项", Line(Bullet{}, "子项"))
 	heading := H(2, "评审")
 	blocks := Blocks{heading, parent, Line(todo, "完成校对"), H(2, "后记"), P("最后一段")}
-	tt := viewTester(func() { blocks.View() })
+	tt := viewTester(t, func() { blocks.View() })
 	grip := bounds(t, tt, "移动「父项」")
 	before := region(tt.Image(), grip)
 	tt.MoveTo(centerPt(grip))
@@ -141,7 +165,7 @@ func TestTableNativeSelectionEditingAndGeometry(t *testing.T) {
 	table.At(2, 1).Blocks = Blocks{P("报告")}
 	block := New(table)
 	backdrop := style.RGB(221, 234, 241)
-	tt := viewTester(func() {
+	tt := viewTester(t, func() {
 		mygo.Column().Style(style.Width(style.Fill), style.Background(backdrop)).Children(func() { block.View() })
 	})
 	a, b := "第 2 行，第 1 列", "第 3 行，第 2 列"
@@ -195,7 +219,7 @@ func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
 	table.At(1, 1).Blocks = Blocks{P("进行中")}
 	block := New(table)
 	backdrop := style.RGB(248, 249, 250)
-	tt := viewTester(func() {
+	tt := viewTester(t, func() {
 		mygo.Column().Style(style.Width(style.Fill), style.Background(backdrop), style.Gap(12)).Children(func() {
 			mygo.Button("外部按钮")
 			block.View()
@@ -289,7 +313,7 @@ func TestQuietTableInlineEditingAndCellSelection(t *testing.T) {
 	vt.At(0, 1).Blocks = Blocks{P("乙")}
 	page := Page{Title: Plain("视口表格"), Blocks: Blocks{New(vt)}}
 	prefs := ReadingPreferences{}
-	vtt := viewTester(func() { page.Viewport(&prefs).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+	vtt := viewTester(t, func() { page.Viewport(&prefs).Style(style.Width(style.Fill), style.Height(style.Fill)) })
 	vc := bounds(t, vtt, "第 1 行，第 1 列")
 	vtt.ClickAt(pt(vc.X+vc.W/2, vc.Y+vc.H/2))
 	vtt.Frame()
@@ -316,7 +340,7 @@ func TestTableMultiCellDragEditEdgeBarsAndDelete(t *testing.T) {
 	table.At(2, 1).Blocks = Blocks{P("报告")}
 	block := New(table)
 	backdrop := style.RGB(248, 249, 250)
-	tt := viewTester(func() {
+	tt := viewTester(t, func() {
 		mygo.Column().Style(style.Width(style.Fill), style.Background(backdrop)).Children(func() { block.View() })
 	})
 
@@ -424,7 +448,7 @@ func TestTableMultiCellDragEditEdgeBarsAndDelete(t *testing.T) {
 	vt.At(0, 1).Blocks = Blocks{P("乙")}
 	page := Page{Title: Plain("视口拖拽"), Blocks: Blocks{New(vt)}}
 	prefs := ReadingPreferences{}
-	vtt := viewTester(func() { page.Viewport(&prefs).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+	vtt := viewTester(t, func() { page.Viewport(&prefs).Style(style.Width(style.Fill), style.Height(style.Fill)) })
 	vc0 := bounds(t, vtt, "第 1 行，第 1 列")
 	vc1 := bounds(t, vtt, "第 1 行，第 2 列")
 	vtt.ClickAt(centerPt(vc0))
@@ -443,7 +467,7 @@ func TestInlineActionsRichEditAndMath(t *testing.T) {
 	var clicks int
 	runs := RichText{{Text: "原文", Marks: Marks{Bold: true, Italic: true, Underline: true, Strike: true}}, {Text: " 查看 "}, {Object: DocLink{ID: "notes", Title: "记录"}}, {Text: " "}, {Object: Button{Label: "收藏", Action: FollowPage, Activate: func() { clicks++ }}}, {Text: " "}, {Text: "站点", Marks: Marks{Link: "https://quiet.md"}}, {Text: " "}, {Object: Equation(`\frac{x_1}{\sqrt{2}}`)}, {Text: " "}, {Object: Equation(`\unknown{x}`)}}
 	page := Page{Title: Plain("记录页"), OpenDocument: func(id string) { mentioned = id }, Blocks: Blocks{Rich(runs...)}}
-	tt := viewTester(func() { page.View() })
+	tt := viewTester(t, func() { page.View() })
 	click(t, tt, "@记录")
 	click(t, tt, "收藏")
 	click(t, tt, "站点")
@@ -472,10 +496,10 @@ func TestCodeCopyAndWrap(t *testing.T) {
 	look := preset.Light().Clone()
 	look.ID, look.Mode = "typesetter", token.Dark
 	look.Colors.Syntax.Keyword, look.Colors.Syntax.Comment = token.OKLCH(.7, .22, 150), token.RGB(115, 83, 64)
-	tt := viewTester(func() {
+	tt := viewTester(t, func() {
 		theme.Scoped(look).Children(func() {
 			block.View()
-			tokens = highlightCodeSpans(theme.Current(), code.Language, strings.Split(source, "\n"), style.RGB(20, 20, 20))
+			tokens = highlightCodeSpans(mygo.Untrack(theme.Current), code.Language, strings.Split(source, "\n"), style.RGB(20, 20, 20))
 		})
 	})
 	tt.MoveTo(centerPt(bounds(t, tt, "代码块名称")))
@@ -506,7 +530,7 @@ func TestCountdownAndReferenceBuilders(t *testing.T) {
 	var board, db Embed
 	var ctx *mygo.Context
 	page := Page{Title: Plain("嵌入"), Embeds: &EmbedViews{Board: func(e Embed) { board = e; mygo.Text(e.Source) }, Database: func(e Embed) { db = e; mygo.Text(e.View) }}, Blocks: Blocks{New(timer), New(Board{Source: "a.excalidraw", Height: 40}), New(DataTable{Source: "reading.sqlite", Name: "书", View: "已读", Height: 40})}}
-	tt := mygo.NewTesterWith(func() { ctx = mygo.Current(); page.View() }, 640, 480, mygo.TesterOptions{Now: now})
+	tt := guardTester(t, mygo.NewTesterWith(func() { ctx = mygo.Current(); page.View() }, 640, 480, mygo.TesterOptions{Now: now}))
 	if !tt.HasText("03") || board.Source != "a.excalidraw" || db.View != "已读" {
 		t.Fatal("timer or embed binding failed")
 	}
@@ -518,5 +542,72 @@ func TestCountdownAndReferenceBuilders(t *testing.T) {
 	click(t, tt, "重新计时")
 	if timer.End != restartedAt.Add(3*time.Second) || !tt.HasText("03") {
 		t.Fatalf("timer restart failed: end=%v want=%v", timer.End, restartedAt.Add(3*time.Second))
+	}
+}
+
+func TestTableCursorMoveBudgetAndGridA11y(t *testing.T) {
+	table := NewTable(5, 5)
+	for r := range 5 {
+		for c := range 5 {
+			table.At(r, c).Blocks = Blocks{P("v")}
+		}
+	}
+	block := New(table)
+	tt := viewTester(t, func() { block.View() })
+
+	// Tab lands on RoleGrid, not individual cells (cells are TabStop(false)).
+	table.Select(1, 1, 1, 1)
+	tt.Frame()
+	cellEdge := bounds(t, tt, "第 2 行，第 2 列")
+	tt.ClickAt(pt(cellEdge.X+3, cellEdge.Y+cellEdge.H/2))
+	tt.Frame()
+	if !tt.Focused("文档表格") {
+		t.Fatal("grid did not receive focus on cell selection")
+	}
+
+	// O(1) bindings when moving cursor across a 25-cell table.
+	before := tt.Stats()
+	tt.Key(0, mygo.KeyRight)
+	tt.Frame()
+	after := tt.Stats()
+	if made := after.Made - before.Made; made != 0 {
+		t.Errorf("table cursor KeyRight made %d nodes, want 0", made)
+	}
+	if bindings := after.Bindings - before.Bindings; bindings > 10 {
+		t.Errorf("table cursor KeyRight ran %d bindings on 5x5 grid, want <= 10 (O(1))", bindings)
+	}
+	if sel, ok := table.Selection(); !ok || sel != (CellRange{1, 2, 1, 2}) {
+		t.Fatalf("cursor selection = %+v, %v, want {1 2 1 2}", sel, ok)
+	}
+
+	// Hovering an axis button runs zero reactive bindings.
+	colBar := bounds(t, tt, "选择第 1 列")
+	beforeHover := tt.Stats()
+	tt.MoveTo(centerPt(colBar))
+	tt.Frame()
+	afterHover := tt.Stats()
+	if bindings := afterHover.Bindings - beforeHover.Bindings; bindings != 0 {
+		t.Errorf("hovering axis button ran %d bindings, want 0", bindings)
+	}
+
+	// Inserting/deleting rows and columns updates RoleGrid RowCount/ColumnCount
+	// and cell RowIndex/ColumnIndex reactively.
+	table.InsertRow(0)
+	table.InsertColumn(0)
+	tt.Frame()
+	gridNode, ok := tt.AccessByRole(mygo.RoleGrid, "文档表格")
+	if !ok || gridNode.RowCount != 6 || gridNode.ColumnCount != 6 {
+		t.Fatalf("grid a11y dims after insert = %+v (ok=%v), want 6x6", gridNode, ok)
+	}
+	shifted, ok := tt.AccessByRole(mygo.RoleCell, "第 3 行，第 4 列")
+	if !ok || shifted.RowIndex != 3 || shifted.ColumnIndex != 4 {
+		t.Fatalf("shifted cell a11y coords = %+v (ok=%v), want row=3 col=4", shifted, ok)
+	}
+	table.DeleteRow(0)
+	table.DeleteColumn(0)
+	tt.Frame()
+	gridNode, ok = tt.AccessByRole(mygo.RoleGrid, "文档表格")
+	if !ok || gridNode.RowCount != 5 || gridNode.ColumnCount != 5 {
+		t.Fatalf("grid a11y dims after delete = %+v (ok=%v), want 5x5", gridNode, ok)
 	}
 }

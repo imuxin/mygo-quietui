@@ -102,7 +102,6 @@ func headerBreadcrumbs(parent, title string, onParent func()) {
 			return mygo.Text(s).Style(style.MinWidth(0), style.SingleLine(true), style.TextColor(ink), style.Top(-0.5))
 		}
 		if parent != "" {
-			hovered := mygo.NewSignal(false)
 			attrs := []style.Attr{
 				style.Height(headerActionSize),
 				style.Shrink(1),
@@ -110,23 +109,26 @@ func headerBreadcrumbs(parent, title string, onParent func()) {
 				style.MaxWidth(style.Percent(50)),
 				style.Padding(0, 4, 0, 4),
 				style.Radius(6),
+				style.Dynamic(func() style.Attr {
+					colors := &getTheme().Colors
+					if onParent != nil {
+						return style.Of(
+							style.TextColor(theme.Color(colors.MutedForeground)),
+							style.Hover(style.TextColor(theme.Color(colors.Foreground))),
+						)
+					}
+					return style.TextColor(theme.Color(colors.MutedForeground))
+				}),
 			}
 			if onParent != nil {
 				attrs = append(attrs, style.Cursor(style.CursorPointer))
 			}
 			link := mygo.ButtonBase().Role(mygo.RoleLink).Label(parent).Style(attrs...).Disabled(onParent == nil)
 			if onParent != nil {
-				link.OnHover(hovered.Set)
 				link.OnClick(onParent)
 			}
 			link.Children(func() {
-				text(parent, func() style.Color {
-					colors := &getTheme().Colors
-					if onParent != nil && hovered.Get() {
-						return theme.Color(colors.Foreground)
-					}
-					return theme.Color(colors.MutedForeground)
-				})
+				mygo.Text(parent).Style(style.MinWidth(0), style.SingleLine(true), style.Top(-0.5))
 			})
 			icon.Glyph("chevron-right", 12, style.Transparent).
 				Style(

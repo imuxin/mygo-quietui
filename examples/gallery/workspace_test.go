@@ -1,14 +1,17 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	mygo "github.com/egoist/mygo/ui"
 )
 
 func TestGalleryDocumentEmbedsShareEdits(t *testing.T) {
-	w := openGalleryWindow(900, 820)
+	w := openGalleryWindow(t, 900, 820)
 	w.click(t, "折叠 置顶", "折叠 我的文档", "展开 画板", "展开 数据库", "展开 文档", "子页面与嵌入")
 	const book = "窗口里的阅读记录"
 	cellText := w.visible(t, mygo.RoleText, "人月神话").Bounds
@@ -50,7 +53,7 @@ func TestGalleryDocumentEmbedsShareEdits(t *testing.T) {
 }
 
 func TestGalleryHomeMovesDocuments(t *testing.T) {
-	w := openGalleryWindow(900, 620)
+	w := openGalleryWindow(t, 900, 620)
 	const draft = "书写与列表"
 	// Enter the card using the same Tab order as a keyboard-only user.
 	for range 32 {
@@ -83,7 +86,7 @@ func TestGalleryHomeMovesDocuments(t *testing.T) {
 }
 
 func TestGalleryCreateInComparedFolder(t *testing.T) {
-	w := openGalleryWindow(900, 560)
+	w := openGalleryWindow(t, 900, 560)
 	const folder, title, body = "本次测试的文件夹", "本次测试的文档", "本次输入的正文。"
 	w.click(t, "新建")
 	w.clickRole(t, mygo.RoleMenuItem, "文件夹")
@@ -146,4 +149,100 @@ func (w galleryWindow) openParent(t *testing.T) {
 	t.Helper()
 	parent := w.visible(t, mygo.RoleLink, "我的文档").Bounds
 	w.ClickAt(mygo.Point{X: parent.X + parent.W/2, Y: parent.Y + parent.H/2})
+}
+
+type stubFiles struct {
+	openPaths []string
+}
+
+func (f *stubFiles) open(_ bool, _ []string, then func([]string)) {
+	then(f.openPaths)
+}
+
+func (f *stubFiles) save(_ string, _ []byte, then func(error)) {
+	then(nil)
+}
+
+func TestGalleryAsyncDiskImportsViaPost(t *testing.T) {
+	dir := t.TempDir()
+	mdPath := filepath.Join(dir, "后台导入笔记.md")
+	if err := os.WriteFile(mdPath, []byte("# 标题\n正文行\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(dir, "外置资料包")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "目录内文稿.md"), []byte("来自目录"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	csvPath := filepath.Join(dir, "导入书单.csv")
+	if err := os.WriteFile(csvPath, []byte("书名,作者\n编程珠玑,Jon\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files := &stubFiles{}
+	g := newGallery()
+	g.files = files
+	fixedNow := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	tt := mygo.NewTesterWith(g.view, 920, 720, mygo.TesterOptions{
+		Now:          fixedNow,
+		ReduceMotion: true,
+		Preferences:  mygo.Preferences{ReduceMotion: true},
+	})
+	registerGalleryTesterCleanup(t, tt)
+	tt.SetScale(0.5)
+	w := galleryWindow{tt, g}
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			w.Frame()
+			if cond() {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	// 1. Async Markdown import
+	files.openPaths = []string{mdPath}
+	w.click(t, "新建")
+	w.clickRole(t, mygo.RoleMenuItem, "导入 Markdown 文件…")
+	waitUntil("imported markdown document", func() bool {
+		_, ok := w.AccessByRole(mygo.RoleButton, "后台导入笔记")
+		return ok
+	})
+	var foundMD bool
+	for _, d := range g.library.library.Documents {
+		if d.Title == "后台导入笔记" {
+			foundMD = true
+			if d.Created.Year() != 2026 || d.Created.Month() != 11 {
+				t.Fatalf("imported doc did not use c.Now() clock: %v", d.Created)
+			}
+		}
+	}
+	if !foundMD {
+		t.Fatal("missing imported markdown document in library")
+	}
+
+	// 2. Async folder tree import
+	files.openPaths = []string{subDir}
+	w.click(t, "新建")
+	w.clickRole(t, mygo.RoleMenuItem, "导入文件夹…")
+	waitUntil("imported folder contents", func() bool {
+		_, ok := w.AccessByRole(mygo.RoleButton, "目录内文稿")
+		return ok
+	})
+
+	// 3. Async CSV database import
+	files.openPaths = []string{csvPath}
+	w.click(t, "新建")
+	w.clickRole(t, mygo.RoleMenuItem, "从 CSV 新建数据库…")
+	waitUntil("imported CSV database", func() bool {
+		_, ok := w.AccessByRole(mygo.RoleGrid, "导入书单表格")
+		return ok
+	})
 }

@@ -26,7 +26,7 @@ func TestFolderSnapshots(t *testing.T) {
 	root := filepath.Join(out, "folder-motion")
 	lib := testLibrary()
 	var player Playback
-	tt := studyTester(&player, &lib, preset.Light())
+	tt := studyTester(t, &player, &lib, preset.Light())
 	keyframes := map[Sequence]map[int]string{Hover: {0: "rest", 20: "hover", 32: "press"}, Drop: {14: "grab", 35: "mouth", 54: "arrival", 60: "dip", 120: "filed"}, Return: {60: "return-home"}, Reentry: {43: "reentry"}}
 	for _, seq := range []Sequence{Hover, Drop, Return, Reentry} {
 		folder := filepath.Join(root, "frames", string(seq))

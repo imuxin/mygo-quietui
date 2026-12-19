@@ -62,19 +62,46 @@ func Sidebar(entries []Entry, props ...SidebarProps) mygo.Element {
 	if len(props) > 0 {
 		p = props[0]
 	}
-	return SidebarFunc(
+	return sidebarMount(
 		func() []Entry { return entries },
 		func() SidebarProps { return p },
+		false,
+		nil,
 	)
 }
 
 // SidebarFunc builds a scrollable tree whose entries and props follow signals
 // read by entriesFn and propsFn without remounting the sidebar.
 func SidebarFunc(entriesFn func() []Entry, propsFn func() SidebarProps) mygo.Element {
-	return sidebarWithState(entriesFn, propsFn, nil)
+	return sidebarMount(entriesFn, propsFn, true, nil)
 }
 
 func sidebarWithState(entriesFn func() []Entry, propsFn func() SidebarProps, onState func(*sidebarState)) mygo.Element {
+	return sidebarMount(entriesFn, propsFn, true, onState)
+}
+
+type sidebarSnapshot struct {
+	entries []Entry
+	props   SidebarProps
+}
+
+func assignSig[T comparable](dst **mygo.Signal[T], v T) {
+	if *dst == nil {
+		*dst = mygo.NewSignal(v)
+		return
+	}
+	(*dst).Set(v)
+}
+
+func assignSigFunc[T any](dst **mygo.Signal[T], v T, eq func(T, T) bool) {
+	if *dst == nil {
+		*dst = mygo.NewSignalFunc(v, eq)
+		return
+	}
+	(*dst).Set(v)
+}
+
+func sidebarMount(entriesFn func() []Entry, propsFn func() SidebarProps, reactive bool, onState func(*sidebarState)) mygo.Element {
 	if entriesFn == nil {
 		entriesFn = func() []Entry { return nil }
 	}
@@ -101,6 +128,22 @@ func sidebarWithState(entriesFn func() []Entry, propsFn func() SidebarProps, onS
 		s.viewport = r
 	})
 	root.OnKey(s.onKey)
+
+	if reactive {
+		first := true
+		mygo.WatchFunc(func() sidebarSnapshot {
+			return sidebarSnapshot{entries: s.entriesFn(), props: s.propsFn()}
+		}, func(snap, _ sidebarSnapshot) {
+			if first {
+				first = false
+				s.reconcileWith(s.now(), false, snap.entries, snap.props)
+				return
+			}
+			s.wakeAndReconcileWith(snap.entries, snap.props)
+		}, nil)
+	} else {
+		s.reconcileWith(s.now(), false, s.entriesFn(), s.propsFn())
+	}
 
 	root.Children(func() {
 		area := quiet.ScrollArea(s.scroll, func() {
@@ -146,33 +189,11 @@ func sidebarWithState(entriesFn func() []Entry, propsFn func() SidebarProps, onS
 	})
 
 	s.loop = mygo.OnFrame(s.onFrame)
+	if !s.moving {
+		s.loop.Stop()
+	}
 	mygo.OnCleanup(func() {
 		s.clearDwellTimer()
-	})
-
-	// Initial reconciliation and reactive watches for external signal changes
-	// and viewport width updates. Running initial reconcile inside Watch's
-	// synchronous first apply keeps signal reads tracked in compute and all
-	// state-signal writes outside the component's owned scope.
-	first := true
-	mygo.Watch(func() uint64 {
-		// Subscribe to any signals read inside entriesFn / propsFn.
-		_ = s.entriesFn()
-		_ = s.propsFn()
-		s.watchTick++
-		return s.watchTick
-	}, func(n, prev uint64) {
-		if first {
-			first = false
-			s.reconcile(s.now(), false)
-			if !s.moving {
-				s.loop.Stop()
-			}
-			return
-		}
-		if n != prev {
-			s.wakeAndReconcile()
-		}
 	})
 
 	mygo.Watch(func() float32 {
@@ -201,26 +222,49 @@ func sidebarWithState(entriesFn func() []Entry, propsFn func() SidebarProps, onS
 }
 
 type sidebarRowSig struct {
-	id         string
-	el         mygo.Element
-	row        *mygo.Signal[sidebarRow]
-	hot        *mygo.Signal[float32]
-	glow       *mygo.Signal[float32]
-	lift       *mygo.Signal[float32]
-	pop        *mygo.Signal[float32]
-	selected   *mygo.Signal[bool]
-	receiving  *mygo.Signal[bool]
-	renaming   *mygo.Signal[bool]
-	hidden     *mygo.Signal[bool]
-	liftedBox  *mygo.Signal[mygo.Rect]
-	hasMenu    *mygo.Signal[bool]
-	hasCreate  *mygo.Signal[bool]
-	moreOpen   *mygo.Signal[bool]
-	addingOpen *mygo.Signal[bool]
-	ctxOpen    *mygo.Signal[bool]
-	posInSet   int
-	setSize    int
-	level      int
+	id             string
+	el             mygo.Element
+	row            *mygo.Signal[sidebarRow]
+	hot            *mygo.Signal[float32]
+	glow           *mygo.Signal[float32]
+	lift           *mygo.Signal[float32]
+	pop            *mygo.Signal[float32]
+	selected       *mygo.Signal[bool]
+	receiving      *mygo.Signal[bool]
+	renaming       *mygo.Signal[bool]
+	hidden         *mygo.Signal[bool]
+	liftedBox      *mygo.Signal[mygo.Rect]
+	hasMenu        *mygo.Signal[bool]
+	hasCreate      *mygo.Signal[bool]
+	moreOpen       *mygo.Signal[bool]
+	addingOpen     *mygo.Signal[bool]
+	ctxOpen        *mygo.Signal[bool]
+	posInSet       int
+	setSize        int
+	level          int
+	appliedPos     int
+	appliedSize    int
+	appliedLevel   int
+	appliedTabInit bool
+	appliedTabStop bool
+}
+
+func (rs *sidebarRowSig) syncAccess(tabStop bool) {
+	if !rs.el.Valid() {
+		return
+	}
+	if rs.appliedLevel != rs.level {
+		rs.el.Level(rs.level)
+		rs.appliedLevel = rs.level
+	}
+	if rs.posInSet > 0 && rs.setSize > 0 && (rs.appliedPos != rs.posInSet || rs.appliedSize != rs.setSize) {
+		rs.el.PositionInSet(rs.posInSet, rs.setSize)
+		rs.appliedPos, rs.appliedSize = rs.posInSet, rs.setSize
+	}
+	if !rs.appliedTabInit || rs.appliedTabStop != tabStop {
+		rs.el.TabStop(tabStop)
+		rs.appliedTabInit, rs.appliedTabStop = true, tabStop
+	}
 }
 
 type sidebarState struct {
@@ -260,7 +304,6 @@ type sidebarState struct {
 	dwellCancel                    func()
 	dwellTarget                    string
 	moving                         bool
-	watchTick                      uint64
 	loop                           *mygo.FrameLoop
 
 	heightSig        *mygo.Signal[float32]
@@ -282,30 +325,17 @@ type sidebarState struct {
 
 func newSidebarState(c *mygo.Context, entriesFn func() []Entry, propsFn func() SidebarProps) *sidebarState {
 	return &sidebarState{
-		c:                c,
-		getTheme:         theme.Bound(),
-		entriesFn:        entriesFn,
-		propsFn:          propsFn,
-		expanded:         make(map[string]bool),
-		scroll:           mygo.NewScrollState(),
-		index:            make(map[string]int),
-		fx:               make(map[string]*sidebarFX),
-		drawers:          make(map[string]*sidebarDrawer),
-		heightSig:        mygo.NewSignal[float32](0),
-		rowIDsSig:        mygo.NewSignalFunc([]string(nil), slices.Equal),
-		closingIDsSig:    mygo.NewSignalFunc([]string(nil), slices.Equal),
-		rowSigs:          make(map[string]*sidebarRowSig),
-		closingSigs:      make(map[string]*mygo.Signal[sidebarRow]),
-		renameActiveSig:  mygo.NewSignal(""),
-		renameDraftSig:   mygo.NewSignal(""),
-		renameRectSig:    mygo.NewSignal(mygo.Rect{}),
-		renameHeadingSig: mygo.NewSignal(false),
-		renameAlphaSig:   mygo.NewSignal[float32](0),
-		renameLabelSig:   mygo.NewSignal(""),
-		ghostActiveSig:   mygo.NewSignal(false),
-		ghostRectSig:     mygo.NewSignal(mygo.Rect{}),
-		ghostLiftSig:     mygo.NewSignal[float32](0),
-		ghostRowSig:      mygo.NewSignalFunc(sidebarRow{}, sameSidebarRow),
+		c:           c,
+		getTheme:    theme.Bound(),
+		entriesFn:   entriesFn,
+		propsFn:     propsFn,
+		expanded:    make(map[string]bool),
+		scroll:      mygo.NewScrollState(),
+		index:       make(map[string]int),
+		fx:          make(map[string]*sidebarFX),
+		drawers:     make(map[string]*sidebarDrawer),
+		rowSigs:     make(map[string]*sidebarRowSig),
+		closingSigs: make(map[string]*mygo.Signal[sidebarRow]),
 	}
 }
 
@@ -338,18 +368,6 @@ func (s *sidebarState) ensureRowSig(r sidebarRow) *sidebarRowSig {
 	}
 	rs := &sidebarRowSig{
 		id:         r.entry.ID,
-		row:        mygo.NewSignalFunc(r, sameSidebarRow),
-		hot:        mygo.NewSignal[float32](0),
-		glow:       mygo.NewSignal[float32](0),
-		lift:       mygo.NewSignal[float32](0),
-		pop:        mygo.NewSignal[float32](1),
-		selected:   mygo.NewSignal(false),
-		receiving:  mygo.NewSignal(false),
-		renaming:   mygo.NewSignal(false),
-		hidden:     mygo.NewSignal(false),
-		liftedBox:  mygo.NewSignal(mygo.Rect{}),
-		hasMenu:    mygo.NewSignal(false),
-		hasCreate:  mygo.NewSignal(false),
 		moreOpen:   mygo.NewSignal(false),
 		addingOpen: mygo.NewSignal(false),
 		ctxOpen:    mygo.NewSignal(false),
@@ -415,11 +433,15 @@ func (s *sidebarState) onFrame(fr mygo.Frame) bool {
 }
 
 func (s *sidebarState) wakeAndReconcile() {
+	s.wakeAndReconcileWith(s.entriesFn(), s.propsFn())
+}
+
+func (s *sidebarState) wakeAndReconcileWith(entries []Entry, props SidebarProps) {
 	now := s.now()
 	if s.loop == nil || !s.loop.Running() {
 		s.last = now
 	}
-	s.reconcile(now, false)
+	s.reconcileWith(now, false, entries, props)
 	if s.moving && s.loop != nil {
 		s.loop.Start()
 	}
@@ -495,10 +517,11 @@ func (s *sidebarState) flattenEntries(entries []Entry, props SidebarProps) (visi
 }
 
 func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
-	entries := s.entriesFn()
-	props := s.propsFn()
+	s.reconcileWith(now, holdClock, s.entriesFn(), s.propsFn())
+}
 
-	f := sidebarFrame{dt: 1.0 / 120, still: s.c.Instant() || s.c.Preferences().ReduceMotion}
+func (s *sidebarState) reconcileWith(now time.Time, holdClock bool, entries []Entry, props SidebarProps) {
+	f := sidebarFrame{dt: 1.0 / 120, still: s.c.Instant() || mygo.Untrack(func() bool { return s.c.Preferences().ReduceMotion })}
 	if holdClock {
 		f.dt = 0
 	} else if !s.last.IsZero() {
@@ -562,7 +585,7 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 	folding := len(s.drawers) != 0
 	s.followSelection = revealSelection && folding
 
-	s.heightSig.Set(height)
+	assignSig(&s.heightSig, height)
 
 	// Build ordered ID list for live rows (keeping lifted row mounted hidden for pointer capture & Escape focus).
 	ids := make([]string, 0, len(s.rows)+1)
@@ -578,12 +601,18 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 	if liftedMeta != nil && d != nil {
 		rs := s.ensureRowSig(liftedMeta.row)
 		rs.posInSet, rs.setSize, rs.level = liftedMeta.posInSet, liftedMeta.setSize, liftedMeta.row.depth+1
-		rs.row.Set(liftedMeta.row)
-		rs.hidden.Set(true)
-		rs.liftedBox.Set(d.original.box)
-		rs.selected.Set(selected == liftedMeta.row.entry.ID)
-		rs.receiving.Set(false)
-		rs.renaming.Set(false)
+		assignSigFunc(&rs.row, liftedMeta.row, sameSidebarRow)
+		assignSig(&rs.hidden, true)
+		assignSig(&rs.liftedBox, d.original.box)
+		assignSig(&rs.selected, selected == liftedMeta.row.entry.ID)
+		assignSig(&rs.receiving, false)
+		assignSig(&rs.renaming, false)
+		assignSig(&rs.hot, float32(0))
+		assignSig(&rs.glow, float32(0))
+		assignSig(&rs.lift, float32(0))
+		assignSig(&rs.pop, float32(1))
+		assignSig(&rs.hasMenu, false)
+		assignSig(&rs.hasCreate, false)
 	}
 
 	tab := s.lastFocused
@@ -596,8 +625,8 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 		r := s.rows[i]
 		rs := s.ensureRowSig(r)
 		rs.posInSet, rs.setSize, rs.level = metas[i].posInSet, metas[i].setSize, r.depth+1
-		rs.hidden.Set(false)
-		rs.row.Set(r)
+		assignSig(&rs.hidden, false)
+		assignSigFunc(&rs.row, r, sameSidebarRow)
 
 		var rowHot, glow, lift float32
 		pop := float32(1)
@@ -611,23 +640,28 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 		isRecv := d != nil && s.inside(d.at) && d.parent == r.entry.ID
 		isRen := s.renameID == r.entry.ID
 
-		prevHot, prevGlow, prevSel, prevRecv := rs.hot.Peek(), rs.glow.Peek(), rs.selected.Peek(), rs.receiving.Peek()
-		rs.hot.Set(rowHot)
-		rs.glow.Set(glow)
-		rs.lift.Set(lift)
-		rs.pop.Set(pop)
-		rs.selected.Set(isSel)
-		rs.receiving.Set(isRecv)
-		rs.renaming.Set(isRen)
+		var prevHot, prevGlow float32
+		var prevSel, prevRecv bool
+		if rs.hot != nil {
+			prevHot, prevGlow, prevSel, prevRecv = rs.hot.Peek(), rs.glow.Peek(), rs.selected.Peek(), rs.receiving.Peek()
+		}
+		assignSig(&rs.hot, rowHot)
+		assignSig(&rs.glow, glow)
+		assignSig(&rs.lift, lift)
+		assignSig(&rs.pop, pop)
+		assignSig(&rs.selected, isSel)
+		assignSig(&rs.receiving, isRecv)
+		assignSig(&rs.renaming, isRen)
+		if rs.liftedBox == nil {
+			rs.liftedBox = mygo.NewSignal(mygo.Rect{})
+		}
 
 		hasMenu := props.Menu != nil && len(props.Menu(r.entry)) > 0
 		hasCreate := props.New != nil && r.entry.Children != nil && len(props.New(r.entry)) > 0
-		rs.hasMenu.Set(hasMenu)
-		rs.hasCreate.Set(hasCreate)
+		assignSig(&rs.hasMenu, hasMenu)
+		assignSig(&rs.hasCreate, hasCreate)
 
 		if rs.el.Valid() {
-			rs.el.Level(r.depth + 1)
-			rs.el.TabStop(!hasTab || r.entry.ID == tab)
 			if prevHot != rowHot || prevGlow != glow || prevSel != isSel || prevRecv != isRecv {
 				rs.el.Repaint()
 			}
@@ -644,7 +678,7 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 			delete(s.rowSigs, id)
 		}
 	}
-	s.rowIDsSig.Set(ids)
+	assignSigFunc(&s.rowIDsSig, ids, slices.Equal)
 
 	// Re-apply focus / tabstop / scrollIntoView after rowIDsSig updates (so newly mounted rows have el).
 	for i := range s.rows {
@@ -664,8 +698,7 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 			}
 			continue
 		}
-		rs.el.Level(r.depth + 1)
-		rs.el.TabStop(!hasTab || r.entry.ID == tab)
+		rs.syncAccess(!hasTab || r.entry.ID == tab)
 		if s.focus == r.entry.ID {
 			rs.el.Focus()
 			s.focus = ""
@@ -696,30 +729,41 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 			delete(s.closingSigs, id)
 		}
 	}
-	s.closingIDsSig.Set(closingIDs)
+	assignSigFunc(&s.closingIDsSig, closingIDs, slices.Equal)
 
 	// Inline rename signals.
 	if s.renameID != "" {
 		if i, ok := s.index[s.renameID]; ok {
 			r := s.rows[i]
-			s.renameRectSig.Set(r.faceBox())
-			s.renameHeadingSig.Set(r.heading())
-			s.renameAlphaSig.Set(sidebarUnit(s.renameFade.p))
-			s.renameLabelSig.Set(r.entry.label())
-			s.renameActiveSig.Set(s.renameID)
+			assignSig(&s.renameRectSig, r.faceBox())
+			assignSig(&s.renameHeadingSig, r.heading())
+			assignSig(&s.renameAlphaSig, sidebarUnit(s.renameFade.p))
+			assignSig(&s.renameLabelSig, r.entry.label())
+			assignSig(&s.renameActiveSig, s.renameID)
 		} else {
-			s.renameActiveSig.Set("")
+			assignSig(&s.renameRectSig, mygo.Rect{})
+			assignSig(&s.renameHeadingSig, false)
+			assignSig(&s.renameAlphaSig, float32(0))
+			assignSig(&s.renameLabelSig, "")
+			assignSig(&s.renameActiveSig, "")
 		}
 	} else {
-		s.renameActiveSig.Set("")
+		assignSig(&s.renameRectSig, mygo.Rect{})
+		assignSig(&s.renameHeadingSig, false)
+		assignSig(&s.renameAlphaSig, float32(0))
+		assignSig(&s.renameLabelSig, "")
+		assignSig(&s.renameActiveSig, "")
+	}
+	if s.renameDraftSig == nil {
+		s.renameDraftSig = mygo.NewSignal("")
 	}
 
 	// Ghost overlay & dwell timer.
 	if d != nil {
-		s.ghostRectSig.Set(s.ghost())
-		s.ghostLiftSig.Set(d.lift.p)
-		s.ghostRowSig.Set(d.original)
-		s.ghostActiveSig.Set(true)
+		assignSig(&s.ghostRectSig, s.ghost())
+		assignSig(&s.ghostLiftSig, d.lift.p)
+		assignSigFunc(&s.ghostRowSig, d.original, sameSidebarRow)
+		assignSig(&s.ghostActiveSig, true)
 		if d.hover != "" && !s.isOpen(props, d.hover) {
 			f.moving = true
 			if s.dwellTarget != d.hover {
@@ -739,7 +783,10 @@ func (s *sidebarState) reconcile(now time.Time, holdClock bool) {
 			s.clearDwellTimer()
 		}
 	} else {
-		s.ghostActiveSig.Set(false)
+		assignSig(&s.ghostRectSig, mygo.Rect{})
+		assignSig(&s.ghostLiftSig, float32(0))
+		assignSigFunc(&s.ghostRowSig, sidebarRow{}, sameSidebarRow)
+		assignSig(&s.ghostActiveSig, false)
 		s.clearDwellTimer()
 	}
 
@@ -1017,11 +1064,15 @@ func (s *sidebarState) mountRow(id string) {
 	}
 	initial := rs.row.Peek()
 
+	level := rs.level
+	if level <= 0 {
+		level = initial.depth + 1
+	}
 	el := mygo.Row().Key(id).
 		Role(mygo.RoleTreeItem).
 		Focusable().
 		FocusRing(true).
-		Level(initial.depth+1).
+		Level(level).
 		Label(func() string { return rs.row.Get().entry.label() }).
 		AccessSelected(rs.selected).
 		AccessHidden(rs.hidden).
@@ -1086,6 +1137,14 @@ func (s *sidebarState) mountRow(id string) {
 	}
 
 	rs.el = el
+	rs.appliedLevel = level
+	if rs.posInSet > 0 && rs.setSize > 0 {
+		el.PositionInSet(rs.posInSet, rs.setSize)
+		rs.appliedPos, rs.appliedSize = rs.posInSet, rs.setSize
+	} else {
+		rs.appliedPos, rs.appliedSize = 0, 0
+	}
+	rs.appliedTabInit = false
 	if s.focus == id {
 		el.Focus()
 		s.focus = ""
@@ -1221,7 +1280,7 @@ func (s *sidebarState) mountRowActions(rs *sidebarRowSig) {
 		style.Top((sidebarRowHeight-24)/2),
 		style.Right(4),
 		style.Gap(2),
-	)
+	).IgnoreInput(func() bool { return s.actionReveal(rs) <= 0 })
 	bar.OnPointer(func(ev mygo.PointerEvent) {})
 	bar.Children(func() {
 		mygo.Show(rs.hasMenu.Get, func() {

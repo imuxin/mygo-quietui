@@ -331,7 +331,6 @@ func (g *gallery) sideFooter() {
 		return "设置"
 	}
 	mygo.Column().Style(style.NoShrink(true), style.Padding(6, sidebarInset, 10)).Children(func() {
-		hovered := mygo.NewSignal(false)
 		row := mygo.ButtonBase().Key("footer").Label(labelFn).Style(
 			style.Width(style.Fill),
 			style.Justify(style.Start),
@@ -340,22 +339,19 @@ func (g *gallery) sideFooter() {
 			style.PaddingEnd(4),
 			style.Radius(9),
 			style.Align(style.Center),
-			style.Background(func() style.Color {
-				if hovered.Get() {
-					return theme.Color(getTheme().Colors.Foreground).Alpha(.045)
-				}
-				return style.Transparent
+			style.Background(style.Transparent),
+			style.Dynamic(func() style.Attr {
+				return style.Hover(style.Background(theme.Color(getTheme().Colors.Foreground).Alpha(.045)))
 			}),
 		)
-		row.OnHover(hovered.Set)
 		row.Children(func() {
 			mygo.Box().Style(style.Width(20), style.Height(20), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.MarginEnd(9)).Children(func() {
 				mygo.Show(inSettings, func() {
-					icon.Glyph("arrow-left", 18, style.Transparent).Style(
+					icon.Glyph("arrow-left", 18, style.Color{}).Style(
 						style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
 					)
 				}, func() {
-					icon.Glyph("settings-gear", 18, style.Transparent).Style(
+					icon.Glyph("settings-gear", 18, style.Color{}).Style(
 						style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
 					)
 				})
@@ -379,11 +375,10 @@ func (g *gallery) sideFooter() {
 // cursor changes at rest; a line shows while it is hovered or dragged.
 func (g *gallery) sideResizer(winSize mygo.Reader[mygo.Size]) {
 	getTheme := theme.Bound()
-	hovered := mygo.NewSignal(false)
 	dragging := mygo.NewSignal(false)
 	var lastWinX float32
 
-	edge := mygo.Box().Key("sidebar-resize").Style(
+	edge := mygo.Box().Key("sidebar-resize").Group().Style(
 		style.Position(style.Absolute),
 		style.Top(0),
 		style.Bottom(0),
@@ -391,7 +386,6 @@ func (g *gallery) sideResizer(winSize mygo.Reader[mygo.Size]) {
 		style.Width(15),
 		style.Cursor(style.CursorResizeEW),
 	).AccessHidden(true)
-	edge.OnHover(hovered.Set)
 	edge.OnPointer(func(ev mygo.PointerEvent) {
 		if ev.Button != 0 {
 			return
@@ -412,17 +406,18 @@ func (g *gallery) sideResizer(winSize mygo.Reader[mygo.Size]) {
 		}
 	})
 	edge.Children(func() {
-		mygo.Show(func() bool { return dragging.Get() || hovered.Get() }, func() {
-			mygo.Box().Style(
-				style.Position(style.Absolute),
-				style.Top(0),
-				style.Bottom(0),
-				style.Left(5),
-				style.Width(2),
-				style.Radius(1),
-				style.Background(func() style.Color { return theme.Color(getTheme().Colors.Primary) }),
-			)
-		})
+		mygo.Box().Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Bottom(0),
+			style.Left(5),
+			style.Width(2),
+			style.Radius(1),
+			style.Opacity(0),
+			style.When(dragging, style.Opacity(1)),
+			style.GroupHover(style.Opacity(1)),
+			style.Background(func() style.Color { return theme.Color(getTheme().Colors.Primary) }),
+		)
 	})
 }
 

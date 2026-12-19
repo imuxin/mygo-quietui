@@ -68,16 +68,17 @@ func TestQuietReferenceSwitch(t *testing.T) {
 					mygo.Row().Style(
 						s.Position(s.Absolute), s.Top(4), s.Left(44),
 						s.Width(32), s.Height(18.4), s.Align(s.Center), s.PaddingX(1), s.Radius(9.2),
-						s.Background(func() s.Color { return track.Mix(theme.Color(look.Colors.Primary), progress.Get()) }),
+						s.Background(func() s.Color { return track.MixOklab(theme.Color(look.Colors.Primary), progress.Get()) }),
 					).Children(func() {
 						mygo.Box().Style(
 							s.Width(16), s.Height(16), s.Radius(8),
-							s.MarginStart(margin),
-							s.Background(func() s.Color { return off.Mix(checked, progress.Get()) }),
+							mygo.LivePose(func() s.Transform { return s.Transform{X: margin.Get()} }),
+							s.Background(func() s.Color { return off.MixOklab(checked, progress.Get()) }),
 						)
 					})
 				})
 			}, 82, 27, mygo.TesterOptions{Now: time.Unix(1, 0)})
+			guardTester(t, tt)
 			tt.SetScale(2)
 
 			var flipAt time.Time
@@ -189,6 +190,7 @@ func TestQuietReferenceToast(t *testing.T) {
 					})
 					ui.Toaster()
 				}, 440, 126, mygo.TesterOptions{Now: time.Unix(1, 0)})
+				guardTester(t, tt)
 
 				// Collect scenario frames so we can keep exact alignment on event timestamps
 				// (Tester frames advance by 16ms, so skip an intermediate non-event sample
@@ -294,6 +296,7 @@ func TestQuietReferenceScroll(t *testing.T) {
 					)
 				})
 			}, 205, 146, mygo.TesterOptions{Now: time.Unix(1, 0)})
+			guardTester(t, tt)
 			if mygo.Untrack(offset.MaxY) != 264 {
 				t.Fatalf("fixture did not overflow: %v", mygo.Untrack(offset.MaxY))
 			}

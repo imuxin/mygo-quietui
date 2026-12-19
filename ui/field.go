@@ -58,7 +58,7 @@ func Field(value *mygo.Signal[string], props ...FieldProps) *mygo.TextInputEleme
 			)
 		}),
 	).Label(controlName(p.AriaLabel, p.Placeholder)).ReadOnly(p.ReadOnly)
-	fieldFace(el, curTheme, p, isInvalid, func() s.Color { return theme.Color(curTheme().Colors.Control) }, el.Focused)
+	fieldFace(el, curTheme, p, isInvalid, func() s.Color { return theme.Color(curTheme().Colors.Control) }, nil, nil)
 	return in
 }
 
@@ -92,7 +92,7 @@ func Textarea(value *mygo.Signal[string], props ...FieldProps) *mygo.TextAreaEle
 			)
 		}),
 	).Label(controlName(p.AriaLabel, p.Placeholder)).ReadOnly(p.ReadOnly)
-	fieldFace(el, curTheme, p, isInvalid, func() s.Color { return theme.Color(curTheme().Colors.Control) }, el.Focused)
+	fieldFace(el, curTheme, p, isInvalid, func() s.Color { return theme.Color(curTheme().Colors.Control) }, nil, nil)
 	return area
 }
 
@@ -103,8 +103,12 @@ func fieldHeight(g token.Geometry, size FieldSize) float32 {
 	return g.ControlHeight
 }
 
-func fieldFace(el mygo.Element, curTheme func() *token.Theme, p FieldProps, isInvalid func() bool, fill func() s.Color, focus func() bool) mygo.Element {
-	theme.SurfaceFunc(el, fill, func() float32 { return curTheme().Geo.ControlRadius })
+func fieldFace(el mygo.Element, curTheme func() *token.Theme, p FieldProps, isInvalid func() bool, fill, hoverFill func() s.Color, suppressFocus func() bool) mygo.Element {
+	if hoverFill != nil && !p.Disabled {
+		theme.SurfaceHoverFunc(el, fill, hoverFill, func() float32 { return curTheme().Geo.ControlRadius })
+	} else {
+		theme.SurfaceFunc(el, fill, func() float32 { return curTheme().Geo.ControlRadius })
+	}
 	el.Invalid(isInvalid).FocusRing(false)
 	if p.Disabled {
 		setControlAvailability(el, true)
@@ -118,10 +122,18 @@ func fieldFace(el mygo.Element, curTheme func() *token.Theme, p FieldProps, isIn
 			s.BorderWidth(1),
 			s.BorderColor(theme.Color(t.Colors.Input)),
 		}
-		if inv || (focus() && !p.Disabled) {
-			attrs = append(attrs, theme.FocusRingAttr(t, inv))
+		if inv {
+			attrs = append(attrs, theme.FocusRingAttr(t, true))
 		} else {
 			attrs = append(attrs, theme.ShadowAttr(t.Shadows.XS))
+			if !p.Disabled && (suppressFocus == nil || !suppressFocus()) {
+				ring := theme.FocusRingAttr(t, false)
+				if suppressFocus != nil {
+					attrs = append(attrs, s.FocusVisible(ring))
+				} else {
+					attrs = append(attrs, s.Focused(ring))
+				}
+			}
 		}
 		return s.Of(attrs...)
 	}))
@@ -146,10 +158,6 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 		}
 		return p.Invalid
 	}
-	hovered := mygo.NewSignal(false)
-	if !p.Disabled {
-		el.OnHover(func(on bool) { hovered.Set(on) })
-	}
 	el.Style(
 		s.Direction(s.Horizontal), s.Align(s.Center),
 		s.Width(s.Fill),
@@ -161,13 +169,11 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 	if !p.Disabled {
 		el.Style(s.Cursor(s.CursorPointer))
 	}
-	fieldFace(el, curTheme, p, isInvalid, func() s.Color {
-		t := curTheme()
-		if !p.Disabled && hovered.Get() {
-			return theme.Color(t.Colors.ControlHover)
-		}
-		return theme.Color(t.Colors.Control)
-	}, func() bool { return !sel.Open() && el.FocusVisible() })
+	fieldFace(el, curTheme, p, isInvalid,
+		func() s.Color { return theme.Color(curTheme().Colors.Control) },
+		func() s.Color { return theme.Color(curTheme().Colors.ControlHover) },
+		sel.Open,
+	)
 
 	el.Children(func() {
 		mygo.Text(func() string { return controlName(value.Get(), p.Placeholder) }).Style(
@@ -183,16 +189,25 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 			s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.MutedForeground) }),
 		).AccessHidden(true)
 	})
+	winSize := mygo.Current().Size()
 	sel.Popup(func(panel mygo.Element) {
-		t := mygo.Untrack(curTheme)
-		mg := t.Geo.ResolvedMenu()
+		mg := mygo.Untrack(curTheme).Geo.ResolvedMenu()
 		panel.Style(
 			s.Direction(s.Vertical),
-			s.FontSize(mg.FontSize),
-			s.Height(2*mg.Padding+float32(len(options))*mg.RowHeight),
-			theme.ShadowAttr(t.Shadows.Popover),
+			s.FontSize(func() float32 { return curTheme().Geo.ResolvedMenu().FontSize }),
+			s.Height(func() s.Length {
+				curMG := curTheme().Geo.ResolvedMenu()
+				return s.Px(2*curMG.Padding + float32(len(options))*curMG.RowHeight)
+			}),
+			s.MaxHeight(func() s.Length {
+				return s.Px(max(80, min(320, winSize.Get().Height-24)))
+			}),
+			s.Dynamic(func() s.Attr { return theme.ShadowAttr(curTheme().Shadows.Popover) }),
 		)
-		theme.Surface(panel, theme.Color(t.Colors.Popover), mg.Radius)
+		theme.SurfaceFunc(panel,
+			func() s.Color { return theme.Color(curTheme().Colors.Popover) },
+			func() float32 { return curTheme().Geo.ResolvedMenu().Radius },
+		)
 		ScrollArea(nil, func() {
 			for _, opt := range options {
 				option := opt
@@ -221,11 +236,14 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 				item.Children(func() {
 					mygo.Text(option).Style(s.Grow(1), s.SingleLine(true))
 					mygo.Show(func() bool { return value.Get() == option }, func() {
-						icon.Glyph("check", min(14, mg.IconSize), s.Transparent).Style(s.TextColor(inkFn)).AccessHidden(true)
+						icon.Glyph("check", min(14, mg.IconSize), s.Color{}).AccessHidden(true)
 					})
 				})
 			}
-		}, ScrollAreaProps{Padding: mg.Padding, Radius: mg.Radius}).Style(s.Grow(1), s.MinHeight(0)).Role(mygo.RoleNone)
+		}, ScrollAreaProps{
+			PaddingWhen: func() float32 { return curTheme().Geo.ResolvedMenu().Padding },
+			RadiusWhen:  func() float32 { return curTheme().Geo.ResolvedMenu().Radius },
+		}).Style(s.Grow(1), s.MinHeight(0)).Role(mygo.RoleNone)
 	}, mygo.Placement{Side: mygo.SideBottom, Align: s.Start, Offset: 4, MatchWidth: true})
 	return el
 }

@@ -280,7 +280,7 @@ func quietScrollbarFunc(area mygo.Element, offset *mygo.ScrollState, t *token.Th
 					bar.Offset = curY / curMaxY * (bar.Content - bar.View)
 				}
 				y, h := bar.Thumb()
-				ink := theme.Color(restCol.WithAlpha(1)).Mix(theme.Color(heldCol.WithAlpha(1)), curTone).
+				ink := theme.Color(restCol.WithAlpha(1)).MixOklab(theme.Color(heldCol.WithAlpha(1)), curTone).
 					Alpha(restCol.A + (heldCol.A-restCol.A)*curTone)
 				p.Fill(mygo.Rect{
 					X: r.X + r.W - scrollSideInset - scrollThumbWidth,

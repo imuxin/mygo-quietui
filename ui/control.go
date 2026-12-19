@@ -93,7 +93,7 @@ func checkboxFace(el mygo.Element, state func() mygo.CheckState, label string, p
 				)
 			})
 			mygo.Show(func() bool { return state() == mygo.CheckOn }, func() {
-				icon.Glyph("todo-check", 14, s.Transparent).
+				icon.Glyph("todo-check", 14, s.Color{}).
 					Style(s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.PrimaryForeground) }))
 			})
 		})
@@ -142,30 +142,36 @@ func Switch(on *mygo.Signal[bool], label string, props ...ControlProps) mygo.Ele
 			s.NoShrink(true), s.Align(s.Center), s.PaddingX(1),
 			s.Dynamic(func() s.Attr {
 				t := curTheme()
-				prog := anim.Get()
-				trackFill, _ := switchColors(t, prog)
 				return s.Of(
 					s.Width(t.Geo.SwitchWidth),
 					s.Height(t.Geo.SwitchHeight),
 					s.Radius(t.Geo.SwitchHeight/2),
-					s.Background(trackFill),
 					theme.ShadowAttr(t.Shadows.XS),
 				)
+			}),
+			s.Background(func() s.Color {
+				trackFill, _ := switchColors(curTheme(), anim.Get())
+				return trackFill
 			}),
 		).AccessHidden(true)
 		track.Children(func() {
 			mygo.Box().Style(
 				s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
+					thumb := curTheme().Geo.SwitchThumb
+					return s.Of(s.Width(thumb), s.Height(thumb), s.Radius(thumb/2))
+				}),
+				s.Background(func() s.Color {
+					_, thumbFill := switchColors(curTheme(), anim.Get())
+					return thumbFill
+				}),
+				mygo.LivePose(func() s.Transform {
 					t := curTheme()
-					prog := anim.Get()
-					_, thumbFill := switchColors(t, prog)
-					width, thumb := t.Geo.SwitchWidth, t.Geo.SwitchThumb
-					return s.Of(
-						s.Width(thumb), s.Height(thumb), s.Radius(thumb/2),
-						s.MarginStart((width-2-thumb)*prog),
-						s.Background(thumbFill),
-					)
+					dx := (t.Geo.SwitchWidth - 2 - t.Geo.SwitchThumb) * anim.Get()
+					if c.Direction() == mygo.RightToLeft {
+						dx = -dx
+					}
+					return s.Transform{X: dx}
 				}),
 			)
 		})
@@ -175,7 +181,7 @@ func Switch(on *mygo.Signal[bool], label string, props ...ControlProps) mygo.Ele
 func switchColors(t *token.Theme, progress float32) (track, thumb s.Color) {
 	c := &t.Colors
 	off := theme.Color(c.Input).Alpha(float32(t.Opacity.SwitchTrackOff))
-	return off.Mix(theme.Color(c.Primary), progress), theme.Color(c.SwitchThumbOff).Mix(theme.Color(c.SwitchThumbOn), progress)
+	return off.MixOklab(theme.Color(c.Primary), progress), theme.Color(c.SwitchThumbOff).MixOklab(theme.Color(c.SwitchThumbOn), progress)
 }
 
 // Radio selects one value from the caller's model. Build related buttons inside RadioGroup for arrow navigation.
@@ -260,41 +266,39 @@ func Segmented(selected *mygo.Signal[int], segments []Segment, props ...ControlP
 			idx := i
 			segCopy := seg
 			el := parts.Segment()
-			hovered := mygo.NewSignal(false)
-			el.OnHover(func(on bool) { hovered.Set(on) })
 			el.Label(controlName(segCopy.AriaLabel, controlName(segCopy.Label, string(segCopy.Icon))))
 			disabled := p.Disabled || segCopy.Disabled
 			if !p.Disabled {
 				setControlAvailability(el, segCopy.Disabled)
-			}
-			inkFn := func() s.Color {
-				t := curTheme()
-				if idx == selected.Get() || hovered.Get() {
-					return theme.Color(t.Colors.Foreground)
-				}
-				return theme.Color(t.Colors.SegmentInactiveInk)
 			}
 			el.Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 				s.PaddingX(8), s.Gap(6),
 				s.Dynamic(func() s.Attr {
 					t := curTheme()
+					fg := theme.Color(t.Colors.Foreground)
 					attrs := []s.Attr{
 						s.Height(t.Geo.ControlHeight - 7),
 						s.FontSize(t.Geo.Body),
-						s.TextColor(inkFn()),
 					}
 					if idx == selected.Get() {
 						attrs = append(attrs,
+							s.TextColor(fg),
 							s.BorderWidth(t.Geo.SegmentBorderWidth),
 							s.BorderColor(theme.Color(t.Colors.Input)),
 							theme.ShadowAttr(t.Shadows.Small),
 						)
 					} else {
-						attrs = append(attrs, s.BorderWidth(0), s.Shadow(s.BoxShadow{}))
+						attrs = append(attrs,
+							s.TextColor(theme.Color(t.Colors.SegmentInactiveInk)),
+							s.BorderWidth(0), s.Shadow(s.BoxShadow{}),
+						)
+						if !disabled {
+							attrs = append(attrs, s.Hover(s.TextColor(fg)))
+						}
 					}
-					if el.FocusVisible() && !disabled {
-						attrs = append(attrs, theme.FocusRingAttr(t, false))
+					if !disabled {
+						attrs = append(attrs, s.FocusVisible(theme.FocusRingAttr(t, false)))
 					}
 					return s.Of(attrs...)
 				}),
@@ -306,7 +310,7 @@ func Segmented(selected *mygo.Signal[int], segments []Segment, props ...ControlP
 				}
 				return theme.ContinuousFill(theme.Color(curTheme().Colors.SegmentSelected))
 			})
-			buttonContent(el, segCopy.Label, segCopy.Icon, "", 16, inkFn)
+			buttonContent(el, segCopy.Label, segCopy.Icon, "", 16)
 		}
 	})
 }
@@ -345,8 +349,8 @@ func Swatch[T comparable](selected *mygo.Signal[T], value T, fill s.Color, label
 			} else {
 				attrs = append(attrs, s.BorderWidth(1), s.BorderColor(theme.Color(t.Colors.Border)))
 			}
-			if el.FocusVisible() && !p.Disabled {
-				attrs = append(attrs, theme.FocusRingAttr(t, false))
+			if !p.Disabled {
+				attrs = append(attrs, s.FocusVisible(theme.FocusRingAttr(t, false)))
 			}
 			return s.Of(attrs...)
 		}),

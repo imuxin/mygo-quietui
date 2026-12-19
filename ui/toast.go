@@ -131,12 +131,14 @@ func windowToasts(c *mygo.Context) *toastStack {
 	defer toastStacksMu.Unlock()
 	st := toastStacks[key]
 	if st == nil {
-		st = &toastStack{
-			rev:     mygo.NewSignal[uint64](0),
-			tick:    mygo.NewSignal[uint64](0),
-			shown:   mygo.NewSignalFunc([]*liveToast(nil), nil),
-			overSig: mygo.NewSignal(false),
-		}
+		st = mygo.Untrack(func() *toastStack {
+			return &toastStack{
+				rev:     mygo.NewSignal[uint64](0),
+				tick:    mygo.NewSignal[uint64](0),
+				shown:   mygo.NewSignalFunc([]*liveToast(nil), nil),
+				overSig: mygo.NewSignal(false),
+			}
+		})
 		toastStacks[key] = st
 		runtime.AddCleanup(c, func(k weak.Pointer[mygo.Context]) {
 			toastStacksMu.Lock()
@@ -176,7 +178,7 @@ func (st *toastStack) publish(c *mygo.Context, now time.Time) {
 
 func (st *toastStack) schedule(c *mygo.Context, now time.Time) {
 	st.clearTimers()
-	fade := theme.Current().Motion.ToastFade
+	fade := mygo.Untrack(theme.Current).Motion.ToastFade
 	needFrames := false
 	for i, l := range st.live {
 		left := l.left(now)
@@ -270,7 +272,7 @@ func DismissToast(id ToastID) bool {
 	now := c.Now()
 	for _, l := range st.live {
 		if l.id == id && !l.closing && l.left(now) != 0 {
-			l.close(now, theme.Current().Motion.ToastFade)
+			l.close(now, mygo.Untrack(theme.Current).Motion.ToastFade)
 			st.publish(c, now)
 			return true
 		}
@@ -314,6 +316,10 @@ func Toaster() {
 		}
 		return false
 	})
+	st.schedule(c, c.Now())
+	if len(st.live) == 0 {
+		st.loop.Stop()
+	}
 
 	winSize := c.Size()
 	mygo.Show(func() bool { return len(st.shown.Get()) > 0 }, func() {
@@ -368,9 +374,17 @@ func Toaster() {
 					}
 					card := mygo.Row().Style(
 						mygo.Animate(&mygo.Transition{Position: true, Size: true, Animation: mygo.Snappy}),
-						s.Dynamic(func() s.Attr {
+						mygo.LiveOpacity(func() float32 {
 							_ = st.rev.Get()
 							_ = st.tick.Get()
+							left := l.left(c.Now())
+							if fade := curTheme().Motion.ToastFade; fade > 0 && left >= 0 && left < fade {
+								return l.fadeOpacity(left, fade)
+							}
+							return 1
+						}),
+						s.Dynamic(func() s.Attr {
+							_ = st.rev.Get()
 							t := curTheme()
 							list := st.shown.Get()
 							idx := indexOf()
@@ -379,12 +393,6 @@ func Toaster() {
 							attrs := []s.Attr{
 								s.ZIndex(toastShown - idx),
 								theme.ShadowAttr(t.Shadows.Toast),
-							}
-							left := l.left(c.Now())
-							if fade := t.Motion.ToastFade; fade > 0 && left >= 0 && left < fade {
-								attrs = append(attrs, s.Opacity(l.fadeOpacity(left, fade)))
-							} else {
-								attrs = append(attrs, s.Opacity(1))
 							}
 							if idx > 0 && !over {
 								dy, dx := float32(toastPeek*idx), float32(toastInset*idx)
@@ -433,7 +441,7 @@ func (l *liveToast) card(card mygo.Element, st *toastStack, curTheme func() *tok
 	}
 
 	card.Children(func() {
-		icon.Glyph(mark, 16, s.Transparent).Style(s.NoShrink(true), s.TextColor(inkFn)).AccessHidden(true)
+		icon.Glyph(mark, 16, s.Color{}).Style(s.NoShrink(true)).AccessHidden(true)
 		mygo.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.FontSize(13), s.FixedLineHeight(20)).Children(func() {
 			mygo.Text(l.title).Style(s.MaxLines(3))
 			if l.props.Description != "" {
@@ -454,7 +462,6 @@ func (l *liveToast) card(card mygo.Element, st *toastStack, curTheme func() *tok
 			})
 		}
 		if l.props.CloseButton {
-			closeHovered := mygo.NewSignal(false)
 			closeBtn := mygo.ButtonBase().Style(
 				s.Position(s.Absolute), s.Top(-6), s.Left(-6),
 				s.Width(20), s.Height(20), s.Align(s.Center), s.Justify(s.Center),
@@ -464,17 +471,14 @@ func (l *liveToast) card(card mygo.Element, st *toastStack, curTheme func() *tok
 			).Label(controlName(l.props.CloseLabel, "关闭通知")).
 				Disabled(isClosing).DimDisabled(false).
 				OnClick(func() { DismissToast(l.id) })
-			closeBtn.OnHover(func(on bool) { closeHovered.Set(on) })
-			theme.SurfaceFunc(closeBtn, func() s.Color {
-				t := curTheme()
-				if closeHovered.Get() {
-					return theme.Color(t.Colors.Muted)
-				}
-				return theme.Color(t.Colors.Popover)
-			}, func() float32 { return 10 })
+			theme.SurfaceHoverFunc(closeBtn,
+				func() s.Color { return theme.Color(curTheme().Colors.Popover) },
+				func() s.Color { return theme.Color(curTheme().Colors.Muted) },
+				func() float32 { return 10 },
+			)
 			controlFocus(closeBtn, false)
 			closeBtn.Children(func() {
-				icon.Glyph("x", 12, s.Transparent).Style(s.TextColor(inkFn)).AccessHidden(true)
+				icon.Glyph("x", 12, s.Color{}).AccessHidden(true)
 			})
 		}
 	})

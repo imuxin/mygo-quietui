@@ -128,6 +128,7 @@ func TestFolderActionsAndParentNavigation(t *testing.T) {
 			})
 		})
 	}, 350, 520, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	guardTester(t, tt)
 	tt.Frame()
 	click := func(name string) {
 		t.Helper()
@@ -170,7 +171,7 @@ func TestManualPickupFromPausedStudy(t *testing.T) {
 	lib := testLibrary()
 	var player Playback
 	player.Seek(Hover, 24)
-	tt := studyTester(&player, &lib, preset.Light())
+	tt := studyTester(t, &player, &lib, preset.Light())
 	from := pointOn(boxFor(t, tt, "新的一页"), .5, .5)
 	before := pointOn(boxFor(t, tt, "春日手记"), .12, .55)
 	tt.Press(from, 0)
@@ -201,6 +202,7 @@ func TestFolderActionReveal(t *testing.T) {
 			}})
 		})
 	}, 490, 430, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	guardTester(t, tt)
 	tt.Frame()
 	// A red control over the neutral glass yields its opacity in R − G.
 	reveal := func() int {

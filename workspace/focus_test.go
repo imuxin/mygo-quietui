@@ -40,7 +40,7 @@ func TestFocusPointerLingerReentryAndKeyboard(t *testing.T) {
 				bodyClicks++
 			})
 			mygo.Show(func() bool { return !state.Active() }, func() {
-				on := mygo.NewSignal(state.SwitchOn())
+				on := mygo.NewSignal(mygo.Untrack(state.SwitchOn))
 				mygo.Watch(state.SwitchOn, func(v, _ bool) { on.Set(v) })
 				ui.Switch(on, "专注模式").OnChange(func() {
 					if on.Peek() {
@@ -50,6 +50,7 @@ func TestFocusPointerLingerReentryAndKeyboard(t *testing.T) {
 			})
 		})
 	}, 280, 160, mygo.TesterOptions{Now: time.Unix(100, 0)})
+	guardTester(t, v)
 
 	clickAt := ctx.Now()
 	if err := v.Click("专注模式"); err != nil {
@@ -71,7 +72,7 @@ func TestFocusPointerLingerReentryAndKeyboard(t *testing.T) {
 	visible := func() bool { _, ok := v.AccessByRole(mygo.RoleButton, "退出专注模式"); return ok }
 	checkAlpha := func(want float32) {
 		t.Helper()
-		if got := state.HeaderOpacity(); math.Abs(float64(got-want)) > 0.0001 || visible() != (want > 0) {
+		if got := state.HeaderOpacity(); math.Abs(float64(got-want)) > 0.0001 || !visible() {
 			t.Fatalf("at %v alpha %.6f want %.6f, exit accessible %v", ctx.Now(), got, want, visible())
 		}
 	}
@@ -127,6 +128,18 @@ func TestFocusPointerLingerReentryAndKeyboard(t *testing.T) {
 		t.Fatal("Tab did not reach the focus switch")
 	}
 	v.Key(mods, key)
+	if !state.Active() {
+		t.Fatal("shortcut did not re-enter focus mode")
+	}
+	// Keyboard Tab must reach the exit button even while hidden and reveal the strip.
+	v.Key(0, mygo.KeyTab)
+	if !v.Focused("退出专注模式") {
+		t.Fatal("Tab did not reach the always-mounted focus exit button")
+	}
+	v.Advance(150 * time.Millisecond)
+	if state.HeaderOpacity() != 1 {
+		t.Fatalf("focusing exit button did not reveal strip: opacity=%v", state.HeaderOpacity())
+	}
 	v.Key(0, mygo.KeyEscape)
 	if state.Active() {
 		t.Fatal("Escape lost its target when the keyboard-focused entry switch disappeared")
@@ -154,6 +167,7 @@ func TestFocusReducedStillLingersAndEscapeIsScoped(t *testing.T) {
 			}
 		})
 	}, 260, 200, mygo.TesterOptions{Now: time.Unix(300, 0), ReduceMotion: true})
+	guardTester(t, v)
 	v.MoveTo(mygo.Point{X: 20, Y: 20})
 	if states[0].HeaderOpacity() != 1 {
 		t.Fatal("a reduced-motion reveal must be immediate")
@@ -174,5 +188,32 @@ func TestFocusReducedStillLingersAndEscapeIsScoped(t *testing.T) {
 	v.Key(0, mygo.KeyEscape)
 	if states[0].Active() || !states[1].Active() {
 		t.Fatal("Escape must exit only the workspace that has focus")
+	}
+}
+
+func guardTester(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	t.Cleanup(func() {
+		assertWorkspaceTesterClean(t, tt)
+		tt.Close()
+	})
+}
+
+func assertWorkspaceTesterClean(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) != 0 {
+		t.Errorf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) != 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) != 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+	if dm := tt.DisposedMemos(); len(dm) != 0 {
+		t.Errorf("disposed memos: %v", dm)
 	}
 }

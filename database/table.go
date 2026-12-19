@@ -122,19 +122,25 @@ type blockSlot struct {
 	inUse bool
 }
 
+type cellKey struct {
+	record, field string
+}
+
 // Table owns the shared schema, records and saved grid configurations. Their
 // slice order is the initial field, manual record, and view order, respectively.
 // The first field is the primary field. OnChange runs after a data mutation.
 type Table struct {
-	Name     string
-	Fields   []Field
-	Records  []Record
-	Views    []View
-	OnChange func()
-	nextID   int
-	dataRev  *mygo.Signal[int]
-	viewRev  *mygo.Signal[int]
-	blocks   []blockSlot
+	Name      string
+	Fields    []Field
+	Records   []Record
+	Views     []View
+	OnChange  func()
+	nextID    int
+	dataRev   *mygo.Signal[int]
+	structRev *mygo.Signal[int]
+	viewRev   *mygo.Signal[int]
+	cellRevs  map[cellKey]*mygo.Signal[int]
+	blocks    []blockSlot
 }
 
 func (t *Table) field(key string) *Field {
@@ -186,11 +192,92 @@ func (t *Table) dataSig() *mygo.Signal[int] {
 	}
 	return t.dataRev
 }
+func (t *Table) structSig() *mygo.Signal[int] {
+	if t.structRev == nil {
+		t.structRev = mygo.NewSignal(0).OwnedWrite()
+	}
+	return t.structRev
+}
 func (t *Table) viewSig() *mygo.Signal[int] {
 	if t.viewRev == nil {
 		t.viewRev = mygo.NewSignal(0).OwnedWrite()
 	}
 	return t.viewRev
+}
+func (t *Table) cellSig(record, field string) *mygo.Signal[int] {
+	if t.cellRevs == nil {
+		t.cellRevs = make(map[cellKey]*mygo.Signal[int])
+	}
+	k := cellKey{record, field}
+	sig, ok := t.cellRevs[k]
+	if !ok {
+		sig = mygo.NewSignal(0).OwnedWrite()
+		t.cellRevs[k] = sig
+	}
+	return sig
+}
+func (t *Table) cellValueVersion(record string, f *Field) int {
+	if t == nil || f == nil {
+		return 0
+	}
+	switch f.Kind {
+	case Formula, Lookup:
+		return t.dataVersion()
+	case Link:
+		v := t.cellSig(record, f.key()).Get()
+		if f.Relation != nil && f.Relation != t {
+			v += f.Relation.dataVersion()
+		}
+		return v
+	default:
+		return t.cellSig(record, f.key()).Get()
+	}
+}
+func (t *Table) bumpCell(record, field string) {
+	if t == nil || t.cellRevs == nil {
+		return
+	}
+	if sig := t.cellRevs[cellKey{record, field}]; sig != nil {
+		sig.Set(sig.Peek() + 1)
+	}
+}
+func (t *Table) structVersion() int {
+	if t == nil {
+		return 0
+	}
+	return t.structSig().Get()
+}
+func (t *Table) bumpStruct() {
+	if t != nil && t.structRev != nil {
+		t.structRev.Set(t.structRev.Peek() + 1)
+	}
+}
+func (t *Table) fieldAffectsRows(field string) bool {
+	if len(t.Fields) > 0 && field == t.Fields[0].key() {
+		return true
+	}
+	for i := range t.Fields {
+		if t.Fields[i].Kind == Formula || t.Fields[i].Kind == Lookup {
+			return true
+		}
+	}
+	for i := range t.Views {
+		v := &t.Views[i]
+		if v.Group == field || v.ColorField == field {
+			return true
+		}
+		for _, flt := range v.Filters {
+			if flt.Field == field {
+				return true
+			}
+		}
+		for _, srt := range v.Sorts {
+			if srt.Column == field {
+				return true
+			}
+		}
+	}
+	return false
 }
 func (t *Table) dataVersion() int {
 	return t.dataVersionSeen(nil)
@@ -225,6 +312,7 @@ func (t *Table) bumpView() {
 	}
 }
 func (t *Table) changed() {
+	t.bumpStruct()
 	t.bumpData()
 	if t.OnChange != nil {
 		t.OnChange()
@@ -322,9 +410,17 @@ func (t *Table) SetCell(record, field string, value any) error {
 	for _, system := range t.Fields {
 		if system.Kind == ModifiedTime {
 			r.Values[system.key()] = time.Now().Format(time.DateTime)
+			t.bumpCell(record, system.key())
 		}
 	}
-	t.changed()
+	t.bumpCell(record, field)
+	if t.fieldAffectsRows(field) {
+		t.bumpStruct()
+	}
+	t.bumpData()
+	if t.OnChange != nil {
+		t.OnChange()
+	}
 	return nil
 }
 

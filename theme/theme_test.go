@@ -23,7 +23,7 @@ func TestCurrentAcrossMixedScopes(t *testing.T) {
 	tt := mygo.NewTester(func() {
 		check := func(want *token.Theme) {
 			t.Helper()
-			if got := Current(); got != want {
+			if got := mygo.Untrack(Current); got != want {
 				t.Fatalf("active tokens %p (%v), want %p (%v)", got, got.ID, want, want.ID)
 			}
 		}
@@ -36,12 +36,16 @@ func TestCurrentAcrossMixedScopes(t *testing.T) {
 			Scoped(nested).Style(s.Width(40), s.Height(20)).Children(func() {
 				check(nested)
 				Scoped(nil).Children(func() { check(nested) })
-				mygo.Overlay(func() { overlayTheme = Current() })
+				mygo.Overlay(func() { overlayTheme = mygo.Untrack(Current) })
 			})
 			check(panel)
 		})
 		check(window)
 	}, 100, 80)
+	t.Cleanup(func() {
+		assertThemeTesterClean(t, tt)
+		tt.Close()
+	})
 	if overlayTheme != nested {
 		t.Fatal("overlay did not inherit the nested theme")
 	}
@@ -58,6 +62,10 @@ func TestCurrentAcrossMixedScopes(t *testing.T) {
 	plain := mygo.NewTester(func() {
 		mygo.Effect(func() { active = Current() })
 	}, 20, 20)
+	t.Cleanup(func() {
+		assertThemeTesterClean(t, plain)
+		plain.Close()
+	})
 	if active != preset.Light() {
 		t.Fatal("plain light fallback failed")
 	}
@@ -76,7 +84,9 @@ func TestApplyThemesAndScopedFunc(t *testing.T) {
 	alt.Colors.Primary = token.RGB(10, 120, 220)
 
 	override := mygo.NewSignal(false)
-	var outerBound, scopedBound func() *token.Theme
+	showDeferred := mygo.NewSignal(false)
+	dialogOpen := mygo.NewSignal(false)
+	var outerBound, scopedBound, pinnedBound, deferredBound, dialogBound func() *token.Theme
 	tt := mygo.NewTester(func() {
 		ApplyThemes(light, dark)
 		outerBound = Bound()
@@ -84,22 +94,43 @@ func TestApplyThemesAndScopedFunc(t *testing.T) {
 			if override.Get() {
 				return alt
 			}
-			return outerBound()
+			return dark
 		}, func() {
 			scopedBound = Bound()
+			Scoped(light).Children(func() {
+				pinnedBound = Bound()
+			})
+			mygo.Show(showDeferred, func() {
+				deferredBound = Bound()
+			})
+			mygo.DialogBase(dialogOpen, func(_, _ mygo.Element) {
+				dialogBound = Bound()
+			})
 		})
 	}, 60, 40)
-	if outerBound() != light || scopedBound() != light {
-		t.Fatalf("initial themes = (%p, %p), want light %p", outerBound(), scopedBound(), light)
+	t.Cleanup(func() {
+		assertThemeTesterClean(t, tt)
+		tt.Close()
+	})
+	if outerBound() != light || scopedBound() != dark || pinnedBound() != light {
+		t.Fatalf("initial themes = (%p, %p, %p), want (light, dark, light)", outerBound(), scopedBound(), pinnedBound())
+	}
+	// Mount deferred Show and DialogBase while window is OS Light and ScopedFunc is Dark
+	// (which is also one of the window's ApplyThemes entries).
+	showDeferred.Set(true)
+	dialogOpen.Set(true)
+	tt.Frame()
+	if deferredBound == nil || dialogBound == nil || mygo.Untrack(deferredBound) != dark || mygo.Untrack(dialogBound) != dark {
+		t.Fatalf("deferred/dialog bound did not inherit ScopedFunc dark theme")
 	}
 	tt.SetDark(true)
-	if outerBound() != dark || scopedBound() != dark {
-		t.Fatalf("after SetDark(true) = (%p, %p), want dark %p", outerBound(), scopedBound(), dark)
+	if outerBound() != dark || scopedBound() != dark || pinnedBound() != light {
+		t.Fatalf("after SetDark(true) = (%p, %p, %p)", outerBound(), scopedBound(), pinnedBound())
 	}
 	override.Set(true)
 	tt.Frame()
-	if outerBound() != dark || scopedBound() != alt {
-		t.Fatalf("after ScopedFunc override = (%p, %p), want (dark, alt)", outerBound(), scopedBound())
+	if outerBound() != dark || scopedBound() != alt || pinnedBound() != light || mygo.Untrack(deferredBound) != alt || mygo.Untrack(dialogBound) != alt {
+		t.Fatalf("after ScopedFunc override: outer=%p scoped=%p pinned=%p deferred=%p dialog=%p", outerBound(), scopedBound(), pinnedBound(), mygo.Untrack(deferredBound), mygo.Untrack(dialogBound))
 	}
 }
 
@@ -160,6 +191,21 @@ func TestProjectionPublicationAndLifetime(t *testing.T) {
 	}
 
 	// An ephemeral source must stay reachable through its mounted native theme.
+	cleaned := make(chan struct{}, 8)
+	projections.Lock()
+	forgetHook = func() {
+		select {
+		case cleaned <- struct{}{}:
+		default:
+		}
+	}
+	projections.Unlock()
+	t.Cleanup(func() {
+		projections.Lock()
+		forgetHook = nil
+		projections.Unlock()
+	})
+
 	native := Project(preset.Dark().Clone())
 	key := projectionKey{tokens: weak.Make(source(native)), native: weak.Make(native)}
 	runtime.GC()
@@ -167,19 +213,39 @@ func TestProjectionPublicationAndLifetime(t *testing.T) {
 		t.Fatal("mounted projection lost its source")
 	}
 	runtime.KeepAlive(native)
-	collect(t, func() bool {
+	isGone := func() bool {
 		projections.RLock()
 		defer projections.RUnlock()
 		_, forward := projections.forward[key.tokens]
 		_, reverse := projections.reverse[key.native]
 		return key.tokens.Value() == nil && key.native.Value() == nil && !forward && !reverse
-	})
+	}
+	for !isGone() {
+		runtime.GC()
+		if isGone() {
+			break
+		}
+		select {
+		case <-cleaned:
+		case <-time.After(30 * time.Second):
+			t.Fatal("temporary projection or a weak index entry survived garbage collection")
+		}
+	}
 }
 
 func TestDelayedProjectionCleanup(t *testing.T) {
 	tokens := preset.Light().Clone()
 	old := projectionKey{tokens: weak.Make(tokens), native: weak.Make(Project(tokens))}
-	collect(t, func() bool { return old.native.Value() == nil })
+	for range 4 {
+		runtime.GC()
+		if old.native.Value() == nil {
+			break
+		}
+		runtime.Gosched()
+	}
+	if old.native.Value() != nil {
+		t.Fatal("weak projection pointer survived garbage collection")
+	}
 	next := Project(tokens)
 	forget(old)
 	if Project(tokens) != next || source(next) != tokens {
@@ -187,16 +253,32 @@ func TestDelayedProjectionCleanup(t *testing.T) {
 	}
 }
 
-func collect(t *testing.T, done func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		runtime.GC()
-		if done() {
-			return
-		}
-		runtime.Gosched()
-		time.Sleep(time.Millisecond)
+func TestWithPreferences(t *testing.T) {
+	base := preset.Light()
+	if WithPreferences(base, mygo.Preferences{}) != base {
+		t.Fatal("default preferences unexpectedly cloned theme")
 	}
-	t.Fatal("temporary projection or a weak index entry survived garbage collection")
+	scaled := WithPreferences(base, mygo.Preferences{HighContrast: true, TextScale: 1.25})
+	if scaled == base || scaled.Geo.Body != base.Geo.Body*1.25 || scaled.Colors.Border == base.Colors.Border {
+		t.Fatalf("preferences did not adapt theme: %+v", scaled.Geo)
+	}
+}
+
+func assertThemeTesterClean(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) != 0 {
+		t.Errorf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) != 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) != 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+	if dm := tt.DisposedMemos(); len(dm) != 0 {
+		t.Errorf("disposed memos: %v", dm)
+	}
 }

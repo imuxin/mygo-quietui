@@ -191,7 +191,7 @@ func drawIconPreview(item galleryIcon) {
 			sz := size
 			mygo.Column().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
 				mygo.Box().Style(s.Width(36), s.Height(32), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					icon.Glyph(item.name, float32(sz), s.Transparent).Style(s.TextColor(inkFn)).Label(fmt.Sprintf("%s，%d 像素", item.label, sz))
+					icon.Glyph(item.name, float32(sz), s.Color{}).Style(s.TextColor(inkFn)).Label(fmt.Sprintf("%s，%d 像素", item.label, sz))
 				})
 				mygo.Textf("%d px", sz).Style(s.FontSize(10), s.TextColor(mutedFn)).AccessHidden(true)
 			})
@@ -202,40 +202,39 @@ func drawIconPreview(item galleryIcon) {
 func (b *iconBrowser) tile(item galleryIcon) {
 	getTheme := theme.Bound()
 	name := string(item.name)
-	hovered := mygo.NewSignal(false)
 	tile := mygo.RadioBase(b.selected, item.name).Key("icons.item."+name).Label(item.label+" · "+name).
 		Style(
 			s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center),
 			s.Gap(3), s.Padding(4), s.Radius(7), s.Cursor(s.CursorPointer),
 			s.Width(122), s.Height(78),
 		).Tooltip(name)
-	tile.OnHover(hovered.Set)
 
-	inkFn := func() s.Color {
-		colors := getTheme().Colors
-		if tile.FocusVisible() || b.selected.Get() == item.name {
-			return theme.Color(colors.AccentForeground)
-		}
-		return theme.Color(colors.Foreground)
-	}
 	mutedFn := func() s.Color { return theme.Color(getTheme().Colors.MutedForeground) }
 
 	tile.Style(s.Dynamic(func() s.Attr {
 		colors := getTheme().Colors
-		switch {
-		case tile.FocusVisible():
-			return s.Of(s.Background(theme.Color(colors.Accent)), s.BorderWidth(2), s.BorderColor(theme.Color(colors.Ring)))
-		case b.selected.Get() == item.name:
-			return s.Of(s.Background(theme.Color(colors.Accent)), s.BorderWidth(1), s.BorderColor(theme.Color(colors.Ring)))
-		case hovered.Get():
-			return s.Of(s.Background(theme.Color(colors.RaisedHover)), s.BorderWidth(0))
-		default:
-			return s.Of(s.Background(theme.Color(colors.Card)), s.BorderWidth(1), s.BorderColor(theme.Color(colors.Border)))
+		accentBg := theme.Color(colors.Accent)
+		accentFg := theme.Color(colors.AccentForeground)
+		ring := theme.Color(colors.Ring)
+		if b.selected.Get() == item.name {
+			return s.Of(
+				s.Background(accentBg),
+				s.TextColor(accentFg),
+				s.BorderWidth(1), s.BorderColor(ring),
+				s.FocusVisible(s.Of(s.BorderWidth(2), s.BorderColor(ring))),
+			)
 		}
+		return s.Of(
+			s.Background(theme.Color(colors.Card)),
+			s.TextColor(theme.Color(colors.Foreground)),
+			s.BorderWidth(1), s.BorderColor(theme.Color(colors.Border)),
+			s.Hover(s.Of(s.Background(theme.Color(colors.RaisedHover)), s.BorderWidth(0))),
+			s.FocusVisible(s.Of(s.Background(accentBg), s.TextColor(accentFg), s.BorderWidth(2), s.BorderColor(ring))),
+		)
 	}))
 	tile.Children(func() {
-		icon.Glyph(item.name, 22, s.Transparent).Style(s.TextColor(inkFn))
-		mygo.Text(item.label).Style(s.FontSize(12), s.TextColor(inkFn), s.MaxLines(1)).AccessHidden(true)
+		icon.Glyph(item.name, 22, s.Color{})
+		mygo.Text(item.label).Style(s.FontSize(12), s.MaxLines(1)).AccessHidden(true)
 		mygo.Text(strings.TrimPrefix(name, "excalidraw/")).Style(s.FontSize(10), s.TextColor(mutedFn), s.AlignSelf(s.Stretch), s.TextAlign(s.Center), s.MaxLines(1)).AccessHidden(true)
 	})
 }

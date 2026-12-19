@@ -30,10 +30,10 @@ func TestNarrowCodeToolbar(t *testing.T) {
 			table.At(0, 0).Blocks = Blocks{block}
 			page := Page{Blocks: Blocks{New(table)}}
 			style := preset.WithFeishuCodeBlocks(preset.Light())
-			w := mygo.NewTester(func() {
+			w := guardTester(t, mygo.NewTester(func() {
 				theme.Apply(style)
 				mygo.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { page.View() })
-			}, 740, 480)
+			}, 740, 480))
 			box := bounds(t, w, "代码块 shader")
 			hover := func() { w.MoveTo(pt(box.X+3, box.Y+16)) }
 			node := func(role mygo.AccessRole, label string) mygo.AccessInfo {

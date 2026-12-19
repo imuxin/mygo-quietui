@@ -144,7 +144,7 @@ func FolderCard(p FolderProps) mygo.Element {
 	}
 	caption := fmt.Sprintf("%d 项", itemCount)
 	el.Description("文件夹，" + caption).Draw(func(pr *mygo.Painter, r mygo.Rect) {
-		drawFolder(pr, r, &f, pages, materialOf(th()))
+		f.draw(pr, r, pages, materialOf(mygo.Untrack(th)))
 	})
 	el.Children(func() {
 		folderFaceControls(
@@ -180,15 +180,20 @@ func (cs *cardState) renderFolderFace(actions CardActions, dragging func() bool,
 }
 
 func folderFaceControls(item Item, title, caption func() string, lift, reveal func() float32, actions CardActions, dragging func() bool, th func() *token.Theme, onMutate func()) {
-	bottom := func() float32 { return 14 - lift() }
-	tools := mygo.Row().Style(s.Position(s.Absolute), s.Right(14), s.Bottom(bottom), s.Gap(8), s.Align(s.Center))
+	liftPose := func() s.Transform { return s.Transform{Y: lift()} }
+	tools := mygo.Row().Style(
+		s.Position(s.Absolute), s.Right(14), s.Bottom(14),
+		s.Gap(8), s.Align(s.Center),
+		mygo.LivePose(liftPose),
+	)
 	widthFn := actionButtons(tools, item, title, actions, reveal, dragging, onMutate)
 	mygo.Column().Style(
 		s.Position(s.Absolute),
 		s.Left(16),
 		s.Right(func() float32 { return 14 + widthFn() }),
-		s.Bottom(bottom),
+		s.Bottom(14),
 		s.MinWidth(0),
+		mygo.LivePose(liftPose),
 	).IgnoreInput(true).Children(func() {
 		mygo.Text(title).Style(s.SingleLine(true), s.FontSize(15), s.FixedLineHeight(22), s.FontWeight(600), s.TextColor(func() s.Color { return materialOf(th()).ink }))
 		mygo.Text(caption).Style(s.SingleLine(true), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(func() s.Color { return materialOf(th()).caption }))
@@ -253,7 +258,7 @@ func documentFaceControls(item Item, title func() string, docFn func() *Document
 	theme.SurfaceFunc(face, func() s.Color { return materialOf(th()).base }, func() float32 { return 32 })
 	face.Draw(func(p *mygo.Painter, r mygo.Rect) {
 		if doc := docFn(); doc != nil {
-			drawPreview(p, r, *doc, 18, 32, materialOf(th()))
+			drawPreview(p, r, *doc, 18, 32, materialOf(mygo.Untrack(th)))
 		}
 	})
 	if faceRef != nil {
@@ -299,27 +304,33 @@ func actionButtons(row mygo.Element, item Item, title func() string, actions Car
 	count := 0
 	button := func(el mygo.Element, glyph icon.Name, label func() string) {
 		count++
-		btnHovered := mygo.NewSignal(false)
-		el.OnHover(btnHovered.Set)
 		el.Label(label).Tooltip(label).FocusRing(true).IgnoreInput(func() bool {
 			return dragging() || effReveal() <= 0
 		}).Style(
 			s.Width(26), s.Height(26), s.Padding(0), s.Align(s.Center), s.Justify(s.Center), s.Radius(13),
-			s.BorderWidth(1), s.BorderColor(func() s.Color { return theme.Color(th().Colors.Border) }),
-			s.Background(func() s.Color {
+			s.BorderWidth(1),
+			s.Dynamic(func() s.Attr {
 				t := th()
-				if btnHovered.Get() || (glyph == "ellipsis" && open.Get()) {
-					return theme.Color(t.Colors.Muted)
+				bg := theme.Color(t.Colors.Background)
+				muted := theme.Color(t.Colors.Muted)
+				if glyph == "ellipsis" && open.Get() {
+					bg = muted
 				}
-				return theme.Color(t.Colors.Background)
+				return s.Of(
+					s.BorderColor(theme.Color(t.Colors.Border)),
+					s.Background(bg),
+					s.Hover(s.Background(muted)),
+					s.TextColor(theme.Color(t.Colors.MutedForeground)),
+				)
 			}),
 			s.Cursor(s.CursorPointer),
 			mygo.LiveOpacity(effReveal),
 		)
 		el.Children(func() {
-			icon.Glyph(glyph, 16, s.Transparent).Style(
-				s.TextColor(func() s.Color { return theme.Color(th().Colors.MutedForeground) }),
-				s.Scale(func() float32 { return .7 + .3*effReveal() }),
+			icon.Glyph(glyph, 16, s.Color{}).Style(
+				mygo.LivePose(func() s.Transform {
+					return s.Transform{Scale: .7 + .3*effReveal()}
+				}),
 			).IgnoreInput(true)
 		})
 	}
@@ -423,7 +434,7 @@ func glyphFor(item Item, doc *Document) icon.Name {
 }
 
 func rowName(glyph icon.Name, title func() string, th func() *token.Theme) {
-	icon.Glyph(glyph, 20, s.Transparent).Style(
+	icon.Glyph(glyph, 20, s.Color{}).Style(
 		s.TextColor(func() s.Color { return materialOf(th()).caption }),
 		s.NoShrink(true),
 	).IgnoreInput(true)

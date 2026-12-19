@@ -36,24 +36,30 @@ go run ./examples/gallery
 package notebook
 
 import (
+	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/document"
 	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/token/preset"
 	"github.com/imuxin/mygo-quietui/ui"
 )
 
-func View(c *mygo.Context, page *document.Page) {
-	theme.Apply(c, theme.Current(c))
-	mygo.Column(c).Fill().Children(func() {
-		if ui.Button(c, "添加待办", ui.ButtonProps{Icon: "plus"}).Clicked() {
+func View(page *document.Page) {
+	theme.ApplyThemes(preset.Light(), preset.Dark())
+	rev := mygo.NewSignal(0)
+	mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Button("添加待办", ui.ButtonProps{Icon: "plus"}).OnClick(func() {
 			page.Blocks = append(page.Blocks, document.Line(&document.Todo{}, "新待办"))
-		}
-		page.View(c)
+			rev.Set(rev.Peek() + 1)
+		})
+		mygo.DynamicOn(rev.Get, func(int) {
+			page.View()
+		})
 	})
 }
 ```
 
-图标可以单独导入 `github.com/imuxin/mygo-quietui/icon`。`icon.Names()` 返回 331 个名称，对应 280 个独立图形及 51 个别名。`icon.Glyph(c, "folder-open", 18, ink)` 以传入颜色绘制原生矢量图。Quiet 使用的商业 Nucleo 图形在本包采用可再分发的同用途替代。明细和随附许可见[图标来源](icon/PROVENANCE.md)。
+图标可以单独导入 `github.com/imuxin/mygo-quietui/icon`。`icon.Names()` 返回 331 个名称，对应 280 个独立图形及 51 个别名。`icon.Glyph("folder-open", 18, ink)` 以传入颜色绘制原生矢量图（传入零值 `s.Color{}` 时零绑定继承父级 `TextColor`）。Quiet 使用的商业 Nucleo 图形在本包采用可再分发的同用途替代。明细和随附许可见[图标来源](icon/PROVENANCE.md)。
 
 ## 动效基准与复现
 

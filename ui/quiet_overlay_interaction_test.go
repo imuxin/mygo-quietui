@@ -51,6 +51,7 @@ func TestQuietOverlayMenuFocusGraceAndSelection(t *testing.T) {
 			})
 		})
 	}, 520, 340)
+	guardTester(t, tt)
 	tt.Key(0, mygo.KeyTab)
 	tt.Key(0, mygo.KeyDown)
 	button := overlayNode(t, tt, mygo.RoleMenuButton, "菜单")
@@ -111,6 +112,7 @@ func TestQuietOverlayDialogPopoverAndTooltip(t *testing.T) {
 			}})
 		})
 	}, 360, 300)
+	guardTester(t, tt)
 	b := overlayNode(t, tt, mygo.RoleButton, "浮层")
 	if b.Description != "筛选笔记" || b.HasPopup != mygo.PopupDialog {
 		t.Fatalf("popover/tooltip trigger semantics %+v", b)
@@ -183,6 +185,7 @@ func TestQuietOverlayDialogPopoverAndTooltip(t *testing.T) {
 			ui.Field(draft, ui.FieldProps{AriaLabel: "名称"}).AutoFocus()
 		}})
 	}, 420, 220)
+	guardTester(t, ft)
 	ft.Frame()
 	box := overlayNode(t, ft, mygo.RoleTextField, "名称").Bounds
 	img := ft.Image()
@@ -221,6 +224,7 @@ func TestQuietOverlayToastDedupeHoverSpringAndFade(t *testing.T) {
 		})
 		ui.Toaster()
 	}, 400, 364)
+	guardTester(t, tt)
 	tt.UseScreenReader()
 	overlayClick(t, tt, "发送四条")
 	tt.Advance(time.Second)
@@ -287,6 +291,7 @@ func TestQuietOverlayToastEscapeAndActionDeadline(t *testing.T) {
 		})
 		ui.Toaster()
 	}, 380, 240)
+	guardTester(t, tt)
 	overlayClick(t, tt, "发送")
 	tt.Key(0, mygo.KeyEscape)
 	overlayNode(t, tt, mygo.RoleStatus, "已删除")
@@ -328,6 +333,7 @@ func TestQuietOverlayScrollbarWheelDragAndFade(t *testing.T) {
 			}
 		}, ui.ScrollAreaProps{AriaLabel: "目录", Radius: 8}).Style(s.Width(160), s.Height(120), s.Background(s.RGB(255, 255, 255)))
 	}, 205, 150)
+	guardTester(t, tt)
 	if mygo.Untrack(state.MaxY) != 264 {
 		t.Fatalf("scroll range %v", mygo.Untrack(state.MaxY))
 	}
@@ -392,6 +398,7 @@ func TestQuietOverlayZeroValues(t *testing.T) {
 		ui.DismissToast(0)
 		ui.Toaster()
 	}, 300, 180)
+	guardTester(t, tt)
 	if disabledOpen.Peek() {
 		t.Fatal("empty menu left open signal true")
 	}
@@ -401,16 +408,64 @@ func TestQuietOverlayZeroValues(t *testing.T) {
 	if !overlayNode(t, tt, mygo.RoleMenuButton, "空菜单").Disabled {
 		t.Fatal("empty menu was enabled")
 	}
-	if u := tt.Untracked(); len(u) != 0 {
-		t.Fatalf("untracked signal reads: %v", u)
+}
+
+func TestTooltipSidesOpenOverlayThemeSwitchAndMenuFill(t *testing.T) {
+	dialogOpen := mygo.NewSignal(false)
+	tt := mygo.NewTester(func() {
+		theme.ApplyThemes(preset.Light(), preset.Dark())
+		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(80, 40), s.Gap(12)).Children(func() {
+			mygo.Row().Style(s.Gap(12)).Children(func() {
+				above := ui.Button("上方")
+				ui.Tooltip(above, "在上方显示", ui.TooltipProps{Side: ui.TooltipAbove})
+				below := ui.Button("下方")
+				ui.Tooltip(below, "在下方显示", ui.TooltipProps{Side: ui.TooltipBelow})
+				right := ui.Button("右侧")
+				ui.Tooltip(right, "在右侧显示", ui.TooltipProps{Side: ui.TooltipRight})
+			})
+			ui.Menu(nil, "铺满菜单", []ui.MenuItem{{Label: "一项"}}).Style(s.Width(s.Fill))
+			ui.Button("开弹窗").OnClick(func() { dialogOpen.Set(true) })
+			ui.Dialog(dialogOpen, "弹窗标题", ui.DialogProps{Body: func() { ui.Label("内容") }})
+		})
+	}, 420, 320)
+	guardTester(t, tt)
+
+	// Menu trigger without wrapper accepts caller Width(Fill).
+	menuBtn := overlayNode(t, tt, mygo.RoleMenuButton, "铺满菜单").Bounds
+	if menuBtn.W < 320 {
+		t.Fatalf("Menu.Style(Width(Fill)) width = %v, want >= 320", menuBtn.W)
 	}
-	if w := tt.OwnedWrites(); len(w) != 0 {
-		t.Fatalf("writes in owned scope: %v", w)
+
+	// TooltipAbove / TooltipBelow / TooltipRight appear on the requested side.
+	aboveBtn := overlayNode(t, tt, mygo.RoleButton, "上方").Bounds
+	tt.MoveTo(overlayCenter(aboveBtn))
+	aboveTip := overlayNode(t, tt, mygo.RoleTooltip, "在上方显示").Bounds
+	if aboveTip.Y+aboveTip.H > aboveBtn.Y {
+		t.Fatalf("TooltipAbove placed at %+v, anchor %+v", aboveTip, aboveBtn)
 	}
-	if se := tt.StaticEffects(); len(se) != 0 {
-		t.Fatalf("static effects: %v", se)
+	belowBtn := overlayNode(t, tt, mygo.RoleButton, "下方").Bounds
+	tt.MoveTo(overlayCenter(belowBtn))
+	belowTip := overlayNode(t, tt, mygo.RoleTooltip, "在下方显示").Bounds
+	if belowTip.Y < belowBtn.Y+belowBtn.H {
+		t.Fatalf("TooltipBelow placed at %+v, anchor %+v", belowTip, belowBtn)
 	}
-	if sw := tt.StoreWrites(); len(sw) != 0 {
-		t.Fatalf("store writes outside Update: %v", sw)
+	rightBtn := overlayNode(t, tt, mygo.RoleButton, "右侧").Bounds
+	tt.MoveTo(overlayCenter(rightBtn))
+	rightTip := overlayNode(t, tt, mygo.RoleTooltip, "在右侧显示").Bounds
+	if rightTip.X < rightBtn.X+rightBtn.W {
+		t.Fatalf("TooltipRight placed at %+v, anchor %+v", rightTip, rightBtn)
+	}
+	tt.MoveTo(mygo.Point{X: 2, Y: 2})
+
+	// Open Dialog must repaint its surface when theme switches light -> dark.
+	overlayClick(t, tt, "开弹窗")
+	panel := overlayNode(t, tt, mygo.RoleDialog, "弹窗标题").Bounds
+	sampleX, sampleY := int(panel.X+panel.W-10), int(panel.Y+panel.H-10)
+	lightPixel := tt.Image().RGBAAt(sampleX, sampleY)
+	tt.SetDark(true)
+	tt.Frame()
+	darkPixel := tt.Image().RGBAAt(sampleX, sampleY)
+	if darkPixel == lightPixel {
+		t.Fatalf("open Dialog surface froze across theme switch: light=%v dark=%v", lightPixel, darkPixel)
 	}
 }

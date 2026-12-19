@@ -1,7 +1,6 @@
 package board
 
 import (
-	"fmt"
 	"math"
 	"runtime"
 	"slices"
@@ -135,6 +134,8 @@ func (v *viewState) title(fallback string) string {
 func (v *viewState) open() {
 	v.pendingCanvasFocus = true
 	v.pendingPreviewFocus = false
+	v.state.claimIfIdle(v)
+	v.syncInspected()
 	v.state.setExpandedNow(true)
 	if v.p.OnOpen != nil {
 		v.p.OnOpen()
@@ -165,10 +166,7 @@ func (v *viewState) mountThumbnail() {
 	preview.Style(
 		s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 		s.Dynamic(func() s.Attr {
-			if preview.FocusVisible() {
-				return theme.FocusRingAttr(v.theme(), false)
-			}
-			return s.Attr{}
+			return s.FocusVisible(theme.FocusRingAttr(v.theme(), false))
 		}),
 	)
 	var paintedTheme *token.Theme
@@ -222,39 +220,27 @@ func (v *viewState) mountEditor(chromeWidth *mygo.Memo[float32]) {
 	canvas.Description(v.state.canvasDescription)
 	canvas.Style(
 		s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-		s.Cursor(func() s.CursorShape {
-			v.rev.Get()
-			return v.cursor()
-		}),
+		s.Cursor(v.cursorSig),
 		s.Dynamic(func() s.Attr {
-			if canvas.FocusVisible() {
-				return theme.FocusRingAttr(v.theme(), false)
-			}
-			return s.Attr{}
+			return s.FocusVisible(theme.FocusRingAttr(v.theme(), false))
 		}),
 	)
 	canvas.OnFocusLeave(func() {
 		if v.space {
 			v.space = false
-			v.bump()
+			v.syncCursor()
 		}
 	})
 	canvas.OnPointer(v.pointer)
 	canvas.OnPinch(v.pinch)
 	canvas.OnScroll(v.scroll)
-	canvas.OnKey(func(ev mygo.KeyEvent) bool {
-		took := v.key(ev)
-		if took {
-			v.bump()
-		}
-		return took
-	})
+	canvas.OnKey(v.key)
 	canvas.OnKeyUp(func(ev mygo.KeyEvent) bool {
 		if ev.Key != mygo.KeySpace {
 			return false
 		}
 		v.space = false
-		v.bump()
+		v.syncCursor()
 		return true
 	})
 
@@ -266,13 +252,14 @@ func (v *viewState) mountEditor(chromeWidth *mygo.Memo[float32]) {
 			return
 		}
 		v.sizeCamera(sz.Width, sz.Height)
-		v.bump()
+		v.syncZoom()
+		v.syncCameraForEdit()
+		v.repaintCanvas()
 	})
 
 	var paintedTheme *token.Theme
 	mygo.Effect(func() {
 		v.state.track()
-		v.rev.Get()
 		paintedTheme = v.theme()
 		canvas.Repaint()
 	})
@@ -328,9 +315,6 @@ func (v *viewState) focusCanvas() {
 func (v *viewState) mountTextEditor(edit *labelEdit) {
 	shape := edit.work[edit.index]
 	baseRect := edit.work.bounds(shape)
-	if v.view.scale == 0 {
-		return
-	}
 	if shape.Kind == Frame {
 		baseRect.Y -= 30
 		baseRect.H = 28
@@ -346,6 +330,9 @@ func (v *viewState) mountTextEditor(edit *labelEdit) {
 
 	field := mygo.TextAreaBufferBase(edit.text)
 	field.Key("label-editor").Label("画板文字").FocusRing(false).AutoFocus(mygo.FocusOptions{PreventScroll: true})
+	if end := edit.text.Len(); end > 0 {
+		field.SetTextSelection(end, end)
+	}
 	field.Style(
 		s.Position(s.Absolute),
 		s.Font(boardFont),
@@ -353,17 +340,27 @@ func (v *viewState) mountTextEditor(edit *labelEdit) {
 		s.Padding(4, 6),
 		s.TextAlign(textAlign),
 		s.Dynamic(func() s.Attr {
-			v.rev.Get()
+			v.cameraRev.Get()
 			t := v.theme()
 			cam := v.view
 			scale := cam.zoom()
 			left := cam.local(point(baseRect.X, baseRect.Y))
-			w := min(max(72, baseRect.W*scale), max(72, cam.size.X-8))
-			h := min(max(38, baseRect.H*scale), max(38, cam.size.Y-8))
+			maxW := max(72, cam.size.X-8)
+			maxH := max(38, cam.size.Y-8)
+			w := min(max(72, baseRect.W*scale), maxW)
+			h := min(max(38, baseRect.H*scale), maxH)
+			x := left.X
+			y := left.Y
+			if cam.size.X > 0 {
+				x = max(3, min(x, cam.size.X-w-3))
+			}
+			if cam.size.Y > 0 {
+				y = max(3, min(y, cam.size.Y-h-3))
+			}
 			ink := sceneColor(inkColor(shape.Stroke), t.BoardFilter)
 			return s.Of(
-				s.Left(s.Offset(max(3, min(left.X, cam.size.X-w-3)))),
-				s.Top(s.Offset(max(3, min(left.Y, cam.size.Y-h-3)))),
+				s.Left(s.Offset(x)),
+				s.Top(s.Offset(y)),
 				s.Width(w),
 				s.Height(h),
 				s.FontSize(max(8, labelSize(shape)*scale)),
@@ -399,6 +396,7 @@ func (v *viewState) pointer(ev mygo.PointerEvent) {
 		if v.view.scale == 0 {
 			if b := v.canvas.Bounds(); b.W > 0 && b.H > 0 {
 				v.sizeCamera(b.W, b.H)
+				v.syncZoom()
 			}
 		}
 		if (ev.Button != 0 && ev.Button != 2) || v.view.scale == 0 {
@@ -407,41 +405,55 @@ func (v *viewState) pointer(ev mygo.PointerEvent) {
 		v.notify(v.finishLabel())
 		v.focusCanvas()
 		v.begin(at, ev.Clicks, v.space || ev.Button == 2)
-		v.bump()
+		v.syncCursor()
+		v.repaintCanvas()
 	case mygo.PointerMove:
 		if v.drag == nil {
 			return
 		}
 		v.move(at)
-		v.bump()
+		if v.drag.tool == handTool {
+			v.syncCameraForEdit()
+		}
+		v.repaintCanvas()
 	case mygo.PointerRelease:
 		if v.drag == nil {
 			return
 		}
 		v.notify(v.end(at, false))
-		v.bump()
+		v.syncCursor()
+		v.repaintCanvas()
 	case mygo.PointerCancel:
 		if v.drag == nil {
 			return
 		}
+		wasHand := v.drag.tool == handTool
 		v.notify(v.end(at, true))
-		v.bump()
+		if wasHand {
+			v.syncCameraForEdit()
+		}
+		v.syncCursor()
+		v.repaintCanvas()
 	}
 }
 
 func (v *viewState) pinch(ev mygo.Pinch) {
 	v.view.zoomAt(v.view.zoom()*ev.Scale, point(ev.X, ev.Y))
-	v.bump()
+	v.syncZoom()
+	v.syncCameraForEdit()
+	v.repaintCanvas()
 }
 
 func (v *viewState) scroll(ev mygo.ScrollEvent) bool {
 	at := point(ev.X, ev.Y)
 	if ev.Mods&(mygo.Ctrl|mygo.Super) != 0 {
 		v.view.zoomAt(v.view.zoom()*float32(math.Exp(float64(-ev.DY)*.012)), at)
+		v.syncZoom()
 	} else {
 		v.view.center = add(v.view.center, mul(point(ev.DX, ev.DY), 1/v.view.zoom()))
 	}
-	v.bump()
+	v.syncCameraForEdit()
+	v.repaintCanvas()
 	return true
 }
 
@@ -462,6 +474,9 @@ func (v *viewState) key(ev mygo.KeyEvent) bool {
 			v.zoom(1 / 1.2)
 		case mygo.Key0:
 			v.view.zoomAt(1, mul(v.view.size, .5))
+			v.syncZoom()
+			v.syncCameraForEdit()
+			v.repaintCanvas()
 		default:
 			return false
 		}
@@ -469,6 +484,9 @@ func (v *viewState) key(ev mygo.KeyEvent) bool {
 	}
 	if ev.Mods == mygo.Shift && ev.Key == mygo.Key1 {
 		v.fit()
+		v.syncZoom()
+		v.syncCameraForEdit()
+		v.repaintCanvas()
 		return true
 	}
 	if ev.Mods & ^mygo.Shift != 0 {
@@ -479,9 +497,14 @@ func (v *viewState) key(ev mygo.KeyEvent) bool {
 	case mygo.KeyEscape:
 		switch {
 		case v.drag != nil:
+			wasHand := v.drag.tool == handTool
 			v.end(v.drag.pointer, true)
-		case v.popup != "":
-			v.setPopup("")
+			if wasHand {
+				v.syncCameraForEdit()
+			}
+			v.syncCursor()
+			v.repaintCanvas()
+		case v.closePopups():
 		case hasSelection || v.tool != selectTool:
 			v.choose(selectTool)
 		case !v.standalone || v.p.OnClose != nil:
@@ -525,9 +548,10 @@ func (v *viewState) key(ev mygo.KeyEvent) bool {
 		v.notify(true)
 	case mygo.KeySpace:
 		v.space = true
+		v.syncCursor()
 	case mygo.KeyQ:
 		if !ev.Repeat {
-			v.locked = !v.locked
+			v.setLocked(!v.locked)
 		}
 	default:
 		if ev.Mods != 0 {
@@ -546,7 +570,9 @@ func (v *viewState) key(ev mygo.KeyEvent) bool {
 
 func (v *viewState) zoom(factor float32) {
 	v.view.zoomAt(v.view.zoom()*factor, mul(v.view.size, .5))
-	v.bump()
+	v.syncZoom()
+	v.syncCameraForEdit()
+	v.repaintCanvas()
 }
 
 func (v *viewState) activate(tool Kind) {
@@ -571,5 +597,3 @@ func (v *viewState) activate(tool Kind) {
 	v.choose(tool)
 	v.focusCanvas()
 }
-
-func (v *viewState) zoomLabel() string { return fmt.Sprintf("%.0f%%", v.view.zoom()*100) }

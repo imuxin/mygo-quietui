@@ -34,6 +34,10 @@ func TestContinuousCornerCoverage(t *testing.T) {
 				mygo.Current().Root().Style(s.Background(s.RGB(0, 0, 0)))
 				theme.Surface(mygo.Box().Style(s.Width(float32(tc.w)), s.Height(float32(tc.h))), s.RGB(255, 255, 255), tc.radius)
 			}, float32(tc.w+4), float32(tc.h+4))
+			t.Cleanup(func() {
+				assertSurfaceTesterClean(t, tt)
+				tt.Close()
+			})
 			tt.SetScale(2)
 			im := tt.Image()
 			for _, smp := range tc.samples {
@@ -70,6 +74,10 @@ func TestSurfaceCompositionAndClick(t *testing.T) {
 			})
 		})
 	}, 110, 65)
+	t.Cleanup(func() {
+		assertSurfaceTesterClean(t, tt)
+		tt.Close()
+	})
 	for _, smp := range []struct {
 		x, y int
 		want color.RGBA
@@ -100,6 +108,10 @@ func TestSingleElevationEdgeAndCastLayerOrder(t *testing.T) {
 		theme.Surface(b, s.RGB(255, 255, 255), 3)
 		theme.ApplyShadow(theme.ApplyShadow(b, elev), elev)
 	}, 50, 45)
+	t.Cleanup(func() {
+		assertSurfaceTesterClean(t, tt)
+		tt.Close()
+	})
 	tt.SetScale(2)
 	for _, smp := range []struct {
 		x, y int
@@ -129,6 +141,10 @@ func TestFocusAndInvalidRecipes(t *testing.T) {
 			)
 			theme.ApplyFocusRing(e, tc.t, tc.invalid)
 		}, 45, 45)
+		t.Cleanup(func() {
+			assertSurfaceTesterClean(t, tt)
+			tt.Close()
+		})
 		for _, smp := range []struct {
 			y int
 			c s.Color
@@ -139,5 +155,24 @@ func TestFocusAndInvalidRecipes(t *testing.T) {
 				t.Errorf("%s invalid=%t y=%d: got %v, want %v", tc.t.Mode, tc.invalid, smp.y, got, want)
 			}
 		}
+	}
+}
+
+func assertSurfaceTesterClean(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) != 0 {
+		t.Errorf("owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) != 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) != 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+	if dm := tt.DisposedMemos(); len(dm) != 0 {
+		t.Errorf("disposed memos: %v", dm)
 	}
 }

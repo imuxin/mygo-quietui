@@ -63,15 +63,11 @@ func Toggle(pressed *mygo.Signal[bool], label string, props ...ToggleProps) mygo
 	raised := isRaisedControls()
 	group := activeButtonGroup()
 	curTheme := theme.Bound()
-	hovered := mygo.NewSignal(false)
-	el.OnHover(func(on bool) { hovered.Set(on) })
 
 	el.Label(controlName(p.AriaLabel, controlName(label, string(p.Icon)))).FocusRing(false)
 	setControlAvailability(el, p.Disabled)
 
-	fillFn := func(t *token.Theme) s.Color {
-		hov := !p.Disabled && hovered.Get()
-		on := pressed.Get()
+	fillFor := func(t *token.Theme, on, hov bool) s.Color {
 		if p.Outline && !on && !hov {
 			return theme.Color(t.Colors.ToggleOutline)
 		}
@@ -109,26 +105,42 @@ func Toggle(pressed *mygo.Signal[bool], label string, props ...ToggleProps) mygo
 				)
 			}
 			if group != nil {
-				attrs = append(attrs, s.Background(fillFn(t)))
+				on := pressed.Get()
+				rest := fillFor(t, on, false)
+				attrs = append(attrs, s.Background(rest))
+				if !p.Disabled {
+					if hov := fillFor(t, on, true); hov != rest {
+						attrs = append(attrs, s.Hover(s.Background(hov)))
+					}
+				}
 			}
-			if el.FocusVisible() && !p.Disabled {
-				attrs = append(attrs, theme.FocusRingAttr(t, false))
+			if !p.Disabled {
+				attrs = append(attrs, s.FocusVisible(theme.FocusRingAttr(t, false)))
 			}
 			return s.Of(attrs...)
 		}),
 	)
 
 	if group != nil {
-		*group = append(*group, groupButton{element: el, radius: mygo.Untrack(curTheme).Geo.ControlRadius, hasBorder: p.Outline})
+		outline := p.Outline
+		*group = append(*group, groupButton{
+			element:   el,
+			radius:    func(t *token.Theme) float32 { return t.Geo.ControlRadius },
+			hasBorder: func(*token.Theme) bool { return outline },
+		})
 	} else {
-		theme.SurfaceFunc(el,
-			func() s.Color { return fillFn(curTheme()) },
-			func() float32 { return curTheme().Geo.ControlRadius },
-		)
+		el.Style(s.Radius(func() float32 { return max(0, curTheme().Geo.ControlRadius) }))
+		el.MaterialFunc(func() mygo.Material {
+			t := curTheme()
+			on := pressed.Get()
+			rest := fillFor(t, on, false)
+			if p.Disabled {
+				return theme.ContinuousFill(rest)
+			}
+			return theme.ContinuousHoverFill(rest, fillFor(t, on, true))
+		})
 	}
-	return buttonContent(el, label, p.Icon, "", 16, func() s.Color {
-		return theme.Color(curTheme().Colors.Foreground)
-	})
+	return buttonContent(el, label, p.Icon, "", 16)
 }
 
 // The scope lasts only during the synchronous Children call of a card, toolbar or group.
@@ -140,8 +152,8 @@ type buttonScope struct {
 
 type groupButton struct {
 	element   mygo.Element
-	radius    float32
-	hasBorder bool
+	radius    func(*token.Theme) float32
+	hasBorder func(*token.Theme) bool
 }
 
 var (
@@ -230,6 +242,7 @@ func ButtonGroup(children func()) mygo.Element {
 	}
 	return group.Children(func() {
 		c := mygo.Current()
+		curTheme := theme.Bound()
 		scope := currentButtonScope()
 		parent := scope.group
 		var buttons []groupButton
@@ -244,19 +257,21 @@ func ButtonGroup(children func()) mygo.Element {
 			btn := button
 			last := len(buttons) - 1
 			btn.element.Style(s.Dynamic(func() s.Attr {
+				t := curTheme()
+				r := btn.radius(t)
 				rtl := c.Direction() == mygo.RightToLeft
 				var start, end float32
 				if idx == 0 {
-					start = btn.radius
+					start = r
 				}
 				if idx == last {
-					end = btn.radius
+					end = r
 				}
 				if rtl {
 					start, end = end, start
 				}
 				attrs := []s.Attr{s.Radius(start, end, end, start)}
-				if idx > 0 && btn.hasBorder {
+				if idx > 0 && btn.hasBorder(t) {
 					attrs = append(attrs, s.BorderWidth(s.Pad(1, 1, 1, 0).Logical()))
 				}
 				return s.Of(attrs...)
@@ -355,14 +370,18 @@ func BlockHandle(glyph icon.Name, label string, props ...BlockHandleProps) mygo.
 				}
 				attrs = append(attrs, s.Background(theme.Color(fill)))
 			}
-			if el.FocusVisible() && !p.Disabled {
-				attrs = append(attrs, theme.FocusRingAttr(t, false))
+			if !p.Disabled {
+				attrs = append(attrs, s.FocusVisible(theme.FocusRingAttr(t, false)))
 			}
 			return s.Of(attrs...)
 		}),
 	)
 	if group != nil {
-		*group = append(*group, groupButton{element: el, radius: min(mygo.Untrack(curTheme).Geo.ControlRadius, 8), hasBorder: true})
+		*group = append(*group, groupButton{
+			element:   el,
+			radius:    func(t *token.Theme) float32 { return min(t.Geo.ControlRadius, 8) },
+			hasBorder: func(*token.Theme) bool { return true },
+		})
 	} else {
 		theme.SurfaceFunc(el, func() s.Color {
 			t := curTheme()

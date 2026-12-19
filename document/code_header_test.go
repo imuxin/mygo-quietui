@@ -19,13 +19,13 @@ func TestCodeCellEditingFocus(t *testing.T) {
 	table.SetColumnWidth(0, 250)
 	table.At(0, 0).Blocks = Blocks{block}
 	page := New(table)
-	w := mygo.NewTester(func() {
+	w := guardTester(t, mygo.NewTester(func() {
 		mygo.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			for pane := range 2 {
 				mygo.Column().Key(pane).Style(s.Width(360)).Children(func() { page.View() })
 			}
 		})
-	}, 720, 300)
+	}, 720, 300))
 	var right mygo.Rect
 	for _, n := range w.AccessAll() {
 		if n.Name == "代码块 脚本" && n.Bounds.X >= 360 {
@@ -70,10 +70,10 @@ func TestQuietCodeHeaderAndFold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			code := &Code{Language: "python", Caption: "word_count.py", Source: "one\n\nthree\nfour\nfive"}
 			block := New(code)
-			w := mygo.NewTester(func() {
+			w := guardTester(t, mygo.NewTester(func() {
 				theme.Apply(tc.theme)
 				mygo.Column().Style(s.Position(s.Absolute), s.Left(10), s.Top(10), s.Width(728)).Children(func() { block.View() })
-			}, 750, 250)
+			}, 750, 250))
 			w.SetScale(2)
 			w.MoveTo(pt(-1, -1))
 			box := bounds(t, w, "代码块 word_count.py")

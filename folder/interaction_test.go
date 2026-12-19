@@ -10,6 +10,28 @@ import (
 	"github.com/imuxin/mygo-quietui/token/preset"
 )
 
+func guardTester(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) != 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) != 0 {
+			t.Errorf("owned writes: %v", w)
+		}
+		if se := tt.StaticEffects(); len(se) != 0 {
+			t.Errorf("static effects: %v", se)
+		}
+		if sw := tt.StoreWrites(); len(sw) != 0 {
+			t.Errorf("store writes: %v", sw)
+		}
+		if dm := tt.DisposedMemos(); len(dm) != 0 {
+			t.Errorf("disposed memos: %v", dm)
+		}
+		tt.Close()
+	})
+}
+
 func mounted(t *testing.T, props CollectionProps) (*mygo.Tester, *deskView) {
 	t.Helper()
 	var state *deskView
@@ -18,6 +40,7 @@ func mounted(t *testing.T, props CollectionProps) (*mygo.Tester, *deskView) {
 			_, state = mountCollection(props)
 		})
 	}, 490, 330, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	guardTester(t, tt)
 	tt.Frame()
 	return tt, state
 }
@@ -183,6 +206,7 @@ func TestStandaloneFolderItemCount(t *testing.T) {
 			tt := mygo.NewTester(func() {
 				FolderCard(FolderProps{Folder: Folder{ID: "s", Title: "Shelf"}, Documents: tc.documents, ItemCount: tc.itemCount})
 			}, 240, 260)
+			guardTester(t, tt)
 			boxFor(t, tt, tc.caption)
 			if a, ok := tt.AccessByRole(mygo.RoleButton, "Shelf"); !ok || a.Description != "文件夹，"+tc.caption {
 				t.Fatalf("folder description = %q, want 文件夹，%s", a.Description, tc.caption)
@@ -196,6 +220,7 @@ func TestLayoutResizeAndNilProps(t *testing.T) {
 	tt := mygo.NewTester(func() {
 		mygo.Column().Style(s.Width(s.Fill), s.Padding(12)).Children(func() { Collection(CollectionProps{Library: &lib}) })
 	}, 480, 650)
+	guardTester(t, tt)
 	tt.Frame()
 	a, b := boxFor(t, tt, "春日手记"), boxFor(t, tt, "新的一页")
 	if b.Y != a.Y || b.X <= a.X {
@@ -213,6 +238,7 @@ func TestLayoutResizeAndNilProps(t *testing.T) {
 			MotionStudy(CollectionProps{}, nil)
 		})
 	}, 320, 240)
+	guardTester(t, emptyTT)
 	if len(emptyTT.Texts()) != 0 {
 		t.Fatalf("nil library rendered text: %v", emptyTT.Texts())
 	}
@@ -250,6 +276,7 @@ func TestPlaybackReplayStandaloneCardsAndReactiveHygiene(t *testing.T) {
 			})
 		})
 	}, 480, 720, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	guardTester(t, tt)
 	tt.Frame()
 
 	player.Replay(Drop)
@@ -269,16 +296,67 @@ func TestPlaybackReplayStandaloneCardsAndReactiveHygiene(t *testing.T) {
 	if items := order.MenuItems(); len(items) < 8 {
 		t.Fatalf("unexpected sort menu items: %d", len(items))
 	}
-	if got := tt.Untracked(); len(got) != 0 {
-		t.Errorf("untracked signal reads: %v", got)
+}
+
+func TestFolderCardActionHoverZeroBindingsAndLivePoseDrag(t *testing.T) {
+	lib := testLibrary()
+	look := preset.Light().Clone()
+	look.Motion.TooltipDelay = 600 * time.Millisecond
+	tt := mygo.NewTesterWith(func() {
+		theme.Apply(look)
+		mygo.Column().Style(s.Width(440), s.Padding(12)).Children(func() {
+			Collection(CollectionProps{
+				Library: &lib,
+				Order:   Order{Field: SortManual},
+				OnPlace: lib.Place,
+				Actions: CardActions{
+					NewDocument: func(string) {},
+					Menu: func(Item) []MenuAction {
+						return []MenuAction{{Label: "重命名", Run: func() {}}}
+					},
+				},
+			})
+		})
+	}, 480, 420, mygo.TesterOptions{Now: time.Unix(1, 0)})
+	guardTester(t, tt)
+	tt.Frame()
+
+	// Hover the folder card to reveal its action buttons and settle.
+	folderBox, ok := tt.Find("春日手记")
+	if !ok {
+		t.Fatal("missing folder card 春日手记")
 	}
-	if got := tt.OwnedWrites(); len(got) != 0 {
-		t.Errorf("owned signal writes: %v", got)
+	tt.MoveTo(mygo.Point{X: folderBox.X + folderBox.W/2, Y: folderBox.Y + folderBox.H/2})
+	tt.Advance(600 * time.Millisecond)
+
+	// Moving onto and off the revealed "+" button must run zero reactive bindings.
+	plusBox, ok := tt.Find("在“春日手记”中新建文档")
+	if !ok {
+		t.Fatal("missing revealed new-document action button")
 	}
-	if got := tt.StaticEffects(); len(got) != 0 {
-		t.Errorf("static effects: %v", got)
+	before := tt.Stats()
+	tt.MoveTo(mygo.Point{X: plusBox.X + plusBox.W/2, Y: plusBox.Y + plusBox.H/2})
+	tt.MoveTo(mygo.Point{X: folderBox.X + 20, Y: folderBox.Y + 20})
+	after := tt.Stats()
+	if dBind, dMade, dArr := after.Bindings-before.Bindings, after.Made-before.Made, after.Arranged-before.Arranged; dBind != 0 || dMade != 0 || dArr != 0 {
+		t.Fatalf("hovering revealed folder action button ran bindings=%d made=%d arranged=%d, want 0", dBind, dMade, dArr)
 	}
-	if got := tt.StoreWrites(); len(got) != 0 {
-		t.Errorf("store writes: %v", got)
+
+	// Dragging a document card must not rebuild nodes while moving the ghost.
+	docBox, ok := tt.Find("新的一页")
+	if !ok {
+		t.Fatal("missing document card 新的一页")
 	}
+	start := mygo.Point{X: docBox.X + docBox.W/2, Y: docBox.Y + docBox.H/2}
+	tt.Press(start, 0)
+	tt.MoveTo(mygo.Point{X: start.X + 24, Y: start.Y + 12}) // arms drag + mounts ghost once
+	before = tt.Stats()
+	for i := 1; i <= 5; i++ {
+		tt.MoveTo(mygo.Point{X: start.X + 24 + float32(i*6), Y: start.Y + 12 + float32(i*4)})
+	}
+	after = tt.Stats()
+	if dMade := after.Made - before.Made; dMade != 0 {
+		t.Fatalf("dragging ghost rebuilt %d nodes, want 0", dMade)
+	}
+	tt.Release(mygo.Point{X: start.X + 54, Y: start.Y + 32})
 }

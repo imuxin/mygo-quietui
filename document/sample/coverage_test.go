@@ -108,9 +108,36 @@ func TestGalleryCoversQuietModel(t *testing.T) {
 			for _, m := range variants {
 				names = append(names, m[1])
 			}
-			assertInventory(t, names, want)
+			for _, expected := range strings.Fields(want) {
+				if !slices.Contains(names, expected) {
+					t.Errorf("%s upstream missing QuietUI variant %q (upstream has %v)", name, expected, names)
+				}
+			}
 		}
 	})
+}
+
+func guardTester(t *testing.T, tt *mygo.Tester) *mygo.Tester {
+	t.Helper()
+	t.Cleanup(func() {
+		defer tt.Close()
+		if u := tt.Untracked(); len(u) != 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) != 0 {
+			t.Errorf("owned writes: %v", w)
+		}
+		if se := tt.StaticEffects(); len(se) != 0 {
+			t.Errorf("static effects: %v", se)
+		}
+		if sw := tt.StoreWrites(); len(sw) != 0 {
+			t.Errorf("store writes: %v", sw)
+		}
+		if dm := tt.DisposedMemos(); len(dm) != 0 {
+			t.Errorf("disposed memos: %v", dm)
+		}
+	})
+	return tt
 }
 
 func TestEveryStoryRendersInBothAppearances(t *testing.T) {
@@ -118,11 +145,10 @@ func TestEveryStoryRendersInBothAppearances(t *testing.T) {
 		t.Run(ch.ID, func(t *testing.T) {
 			now := time.Unix(1700000000, 0)
 			page := Pages(now, nil, nil)[ch.ID]
-			tt := mygo.NewTesterWith(func() {
-				theme.Apply(preset.Light())
-				mygo.Current().SetThemes(theme.Project(preset.Light()), theme.Project(preset.Dark()))
+			tt := guardTester(t, mygo.NewTesterWith(func() {
+				theme.ApplyThemes(preset.Light(), preset.Dark())
 				mygo.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { page.View() })
-			}, 690, 480, mygo.TesterOptions{Now: now})
+			}, 690, 480, mygo.TesterOptions{Now: now}))
 			r, ok := tt.Find(page.Title.String())
 			if !ok || r.H < 32 || r.W < 100 {
 				t.Fatalf("title layout: %+v", r)

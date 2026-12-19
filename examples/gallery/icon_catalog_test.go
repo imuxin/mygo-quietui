@@ -9,7 +9,7 @@ import (
 )
 
 func TestIconComparisonKeepsSearch(t *testing.T) {
-	w := openGalleryWindow(1140, 760)
+	w := openGalleryWindow(t, 1140, 760)
 	if err := visitStory(w.Tester, w.app, "icons.catalog"); err != nil {
 		t.Fatal(err)
 	}

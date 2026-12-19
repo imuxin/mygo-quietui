@@ -63,7 +63,7 @@ func (g *gridView) startEditMode(r *Record, f *Field, detail bool, replace bool)
 	case Date:
 		d, err := time.Parse(time.DateOnly, display)
 		if err != nil {
-			d = time.Now()
+			d = g.c.Now()
 		}
 		ed.date = mygo.NewSignal(d)
 	case Note, SingleSelect, MultiSelect, Person, Link, Attachment:
@@ -72,7 +72,13 @@ func (g *gridView) startEditMode(r *Record, f *Field, detail bool, replace bool)
 		// A buffer holds native input even before the editor finishes mounting.
 		ed.draft = mygo.NewTextBuffer(initText)
 	}
+	if !detail && g.s.table != nil {
+		if idx, _ := g.currentRowIndex(); idx >= 0 {
+			g.s.table.Rows.ScrollTo(idx, 0)
+		}
+	}
 	g.s.edit.Set(ed)
+	mygo.Flush()
 }
 
 func (g *gridView) writeEdit(ed *cellEdit, value any) bool {
@@ -212,12 +218,7 @@ func (g *gridView) editCell(anchor mygo.Element, recordID string, f *Field, ed *
 		g.noteEditor(recordID, f)
 		return
 	}
-	mygo.Dynamic(func() {
-		g.t.dataVersion()
-		if cur := g.t.record(recordID); cur != nil {
-			g.valueView(cur, f, false)
-		}
-	})
+	g.cellContent(recordID, f, false)
 
 	winSize := g.c.Size()
 	anchor.HasPopup(mygo.PopupDialog).Expanded(ed.open)
@@ -312,23 +313,20 @@ func (g *gridView) optionEditor(recordID string, f *Field, ed *cellEdit) {
 				}
 				selected := names(r.Values[f.key()])
 				on := slices.Contains(selected, id)
-				var b mygo.Element
-				b = mygo.ButtonBase().Label(label).Style(
+				b := mygo.ButtonBase().Label(label).Style(
 					mygostyle.Direction(mygostyle.Horizontal),
 					mygostyle.Align(mygostyle.Center),
 					mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Start),
 					mygostyle.Gap(6), mygostyle.Padding(0, 6, 0, 6),
 					mygostyle.Dynamic(func() mygostyle.Attr {
 						th := g.theme()
-						attrs := []mygostyle.Attr{
+						accent := mygostyle.Background(theme.Color(th.Colors.Accent))
+						return mygostyle.Of(
 							mygostyle.Height(th.Geo.MenuRow),
 							mygostyle.Radius(th.Geo.RowRadius),
-							mygostyle.Hover(mygostyle.Background(theme.Color(th.Colors.Accent))),
-						}
-						if b.FocusVisible() {
-							attrs = append(attrs, mygostyle.Background(theme.Color(th.Colors.Accent)))
-						}
-						return mygostyle.Of(attrs...)
+							mygostyle.Hover(accent),
+							mygostyle.FocusVisible(accent),
+						)
 					}),
 				)
 				b.Children(func() {
@@ -535,7 +533,7 @@ func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
 	p := mygo.Column().Key("record panel").Style(
 		mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.Right(0), mygostyle.Bottom(0),
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(drawerWidth()) }),
-		mygostyle.MinWidth(0),
+		mygostyle.MinWidth(0), mygostyle.Overflow(mygostyle.Clip),
 		mygostyle.Dynamic(func() mygostyle.Attr { return theme.ShadowAttr(g.theme().Shadows.Sheet) }),
 	).Role(mygo.RoleRegion).Label("记录详情")
 	theme.SurfaceFunc(p, func() mygostyle.Color { return theme.Color(g.theme().Colors.Popover) }, func() float32 { return 0 })
@@ -620,23 +618,13 @@ func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
 							}
 							if f.readOnly() {
 								mygo.Row().Style(mygostyle.Grow(1), mygostyle.Gap(4)).Children(func() {
-									mygo.Dynamic(func() {
-										g.t.dataVersion()
-										if r := g.t.record(recordID); r != nil {
-											g.valueView(r, f, false)
-										}
-									})
+									g.cellContent(recordID, f, false)
 								})
 								return
 							}
 							if f.Kind == Checkbox || f.Kind == Rating {
 								mygo.Row().Style(mygostyle.Grow(1), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center)).Children(func() {
-									mygo.Dynamic(func() {
-										g.t.dataVersion()
-										if r := g.t.record(recordID); r != nil {
-											g.valueView(r, f, true)
-										}
-									})
+									g.cellContent(recordID, f, true)
 								})
 								return
 							}
@@ -651,19 +639,16 @@ func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
 								}),
 							).Label("编辑详情 " + f.label())
 							b.Children(func() {
-								mygo.Dynamic(func() {
-									g.t.dataVersion()
+								mygo.Show(func() bool {
+									g.t.cellValueVersion(recordID, f)
 									r := g.t.record(recordID)
-									if r == nil {
-										return
-									}
-									if r.Values[fieldKey] == nil && f.Kind != Note {
-										mygo.Text("—").Style(mygostyle.TextColor(func() mygostyle.Color {
-											return theme.Color(g.theme().Colors.MutedForeground)
-										}))
-									} else {
-										g.valueView(r, f, false)
-									}
+									return r != nil && r.Values[fieldKey] == nil && f.Kind != Note
+								}, func() {
+									mygo.Text("—").Style(mygostyle.TextColor(func() mygostyle.Color {
+										return theme.Color(g.theme().Colors.MutedForeground)
+									}))
+								}, func() {
+									g.cellContent(recordID, f, false)
 								})
 							})
 							b.OnClick(func() {

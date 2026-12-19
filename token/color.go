@@ -59,6 +59,45 @@ func (c Color) Mix(other Color, f float32) Color {
 	return SRGB(lerp(r0, r1), lerp(g0, g1), lerp(b0, b1), lerp(a0, a1))
 }
 
+// MixOklab interpolates toward other by f in [0,1] in D65 OKLab space,
+// preserving perceptual uniformity and wide-gamut chroma.
+func (c Color) MixOklab(other Color, f float32) Color {
+	f = unit(f)
+	l0, a0, b0 := c.oklab()
+	l1, a1, b1 := other.oklab()
+	l := l0 + (l1-l0)*float64(f)
+	a := a0 + (a1-a0)*float64(f)
+	b := b0 + (b1-b0)*float64(f)
+	alpha := c.A + (other.A-c.A)*f
+	chroma := math.Hypot(a, b)
+	hue := math.Atan2(b, a) * 180 / math.Pi
+	if chroma < 1e-6 {
+		chroma, hue = 0, 0
+	}
+	return OKLCHA(float32(l), float32(chroma), float32(hue), alpha)
+}
+
+func (c Color) oklab() (l, a, b float64) {
+	if c.Space == SpaceOKLCH {
+		sin, cos := math.Sincos(float64(c.C3) * math.Pi / 180)
+		return float64(c.C1), float64(c.C2) * cos, float64(c.C2) * sin
+	}
+	linear := func(v float32) float64 {
+		x := float64(unit(v))
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	r, g, bl := linear(c.C1), linear(c.C2), linear(c.C3)
+	ll := math.Cbrt(0.4122214708*r + 0.5363325363*g + 0.0514459929*bl)
+	mm := math.Cbrt(0.2119034982*r + 0.6806995451*g + 0.1073969566*bl)
+	ss := math.Cbrt(0.0883024619*r + 0.2817188376*g + 0.6299787005*bl)
+	return 0.2104542553*ll + 0.7936177850*mm - 0.0040720468*ss,
+		1.9779984951*ll - 2.4285922050*mm + 0.4505937099*ss,
+		0.0259040371*ll + 0.7827717662*mm - 0.8086757660*ss
+}
+
 // srgb keeps an sRGB color's float channels and converts OKLCH through ToSRGB.
 func (c Color) srgb() (r, g, b, a float32) {
 	if c.Space != SpaceOKLCH {

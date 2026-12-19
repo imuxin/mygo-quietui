@@ -136,8 +136,9 @@ func TestQuietDragIntegration(t *testing.T) {
 	}
 }
 
-func pageDragTester(page *Page) *mygo.Tester {
-	return mygo.NewTesterWith(func() { mygo.Column().Style(s.Width(590)).Children(func() { page.View() }) }, 720, 680, mygo.TesterOptions{Now: time.Unix(123, 0)})
+func pageDragTester(t *testing.T, page *Page) *mygo.Tester {
+	t.Helper()
+	return guardTester(t, mygo.NewTesterWith(func() { mygo.Column().Style(s.Width(590)).Children(func() { page.View() }) }, 720, 680, mygo.TesterOptions{Now: time.Unix(123, 0)}))
 }
 
 func TestPageDragFrames(t *testing.T) {
@@ -146,7 +147,7 @@ func TestPageDragFrames(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			a, b, c := P("Source"), P("Neighbor"), P("End")
 			p := &Page{Title: Plain("Page"), Blocks: Blocks{a, b, c}}
-			w := pageDragTester(p)
+			w := pageDragTester(t, p)
 			source, neighbor, tail := bounds(t, w, "Source"), bounds(t, w, "Neighbor"), bounds(t, w, "End")
 			x, y := center(bounds(t, w, "移动「Source」"))
 			w.Press(pt(x, y), 0)
@@ -228,7 +229,7 @@ func TestPageDragFrames(t *testing.T) {
 func TestPagePaintedSlotFrames(t *testing.T) {
 	ref16 := quietSpringAt(float32(dragTesterRefresh.Seconds()), 3)
 	p := &Page{Blocks: Blocks{P("A"), P("B"), P("C")}}
-	w := pageDragTester(p)
+	w := pageDragTester(t, p)
 	src, tail := bounds(t, w, "A"), bounds(t, w, "C")
 	x, y := center(bounds(t, w, "移动「A」"))
 	column := int(src.X + 40)
@@ -263,7 +264,7 @@ func TestPagePaintedSlotFrames(t *testing.T) {
 
 func TestPageGripShortDragDoesNotOpenMenu(t *testing.T) {
 	p := &Page{Blocks: Blocks{P("First"), P("Last")}}
-	w := pageDragTester(p)
+	w := pageDragTester(t, p)
 	x, y := center(bounds(t, w, "移动「First」"))
 	w.Press(pt(x, y), 0)
 	w.MoveTo(pt(x+2, y+1))

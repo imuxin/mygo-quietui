@@ -259,8 +259,13 @@ func TestGeneratedPresetsCompileAndRun(t *testing.T) {
 	}
 	const module = "github.com/imuxin/mygo-quietui"
 	write("go.mod", fmt.Sprintf("module generated.test/theme\n\ngo 1.27.3\n\nrequire %s v0.0.0\nreplace %s => %q\n", module, module, root))
+	wide := preset.WithFeishuCodeBlocks(preset.Light())
+	wide.ID = "feishu-wide"
+	wide.Colors.Primary = token.OKLCHA(.65, .21, 145, .9)
+	wide.Geo.Menu = token.MenuGeometry{Width: 196, RowHeight: 28, Padding: 4, Radius: 10, RowRadius: 6, FontSize: 13, LineHeight: 18, ShortcutSize: 11, IconSize: 14, Gap: 6, PaddingX: 8, SeparatorMargin: 3}
+	cases := append(preset.All(), wide)
 	var factories []string
-	for i, theme := range preset.All() {
+	for i, theme := range cases {
 		name := fmt.Sprintf("Preset%d", i)
 		var source bytes.Buffer
 		exporter := token.GoCodeExporter{PackageName: "generated", FuncName: name}
@@ -280,8 +285,13 @@ func TestGeneratedPresetsCompileAndRun(t *testing.T) {
 	write("presets_test.go", fmt.Sprintf(`package generated
 import ("testing"; "%s/token"; "%s/token/preset")
 func TestFactories(t *testing.T) {
+	wide := preset.WithFeishuCodeBlocks(preset.Light())
+	wide.ID = "feishu-wide"
+	wide.Colors.Primary = token.OKLCHA(.65, .21, 145, .9)
+	wide.Geo.Menu = token.MenuGeometry{Width: 196, RowHeight: 28, Padding: 4, Radius: 10, RowRadius: 6, FontSize: 13, LineHeight: 18, ShortcutSize: 11, IconSize: 14, Gap: 6, PaddingX: 8, SeparatorMargin: 3}
+	wants := append(preset.All(), wide)
 	for i, build := range []func() *token.Theme{%s} {
-		got, want := build(), preset.All()[i]
+		got, want := build(), wants[i]
 		if *got != *want || got == build() { t.Fatalf("invalid generated factory for %%s", want.ID) }
 	}
 }`, module, module, strings.Join(factories, ",")))
@@ -290,5 +300,26 @@ func TestFactories(t *testing.T) {
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated package: %v\n%s", err, out)
+	}
+
+	// Verify defaults and identifier validation in GoCodeExporter.
+	var def bytes.Buffer
+	if err := (token.GoCodeExporter{}).Export(token.ThemeToDocument(preset.Light()), &def); err != nil {
+		t.Fatalf("default GoCodeExporter failed: %v", err)
+	}
+	if !strings.Contains(def.String(), "package main") || !strings.Contains(def.String(), "func BuildTheme()") {
+		t.Fatalf("unexpected default GoCodeExporter output:\n%s", def.String())
+	}
+	for _, bad := range []token.GoCodeExporter{
+		{PackageName: "_"},
+		{PackageName: "1bad"},
+		{FuncName: "_"},
+		{FuncName: "init"},
+		{FuncName: "token"},
+		{PackageName: "main", FuncName: "main"},
+	} {
+		if err := bad.Export(token.ThemeToDocument(preset.Light()), &bytes.Buffer{}); err == nil {
+			t.Errorf("expected validation error for %+v", bad)
+		}
 	}
 }

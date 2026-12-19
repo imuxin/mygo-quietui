@@ -24,17 +24,26 @@ func click(t *testing.T, window *mygo.Tester, name string) {
 	}
 }
 
-func assertCleanGraph(t *testing.T, window *mygo.Tester) {
+func guardTester(t *testing.T, tt *mygo.Tester) {
 	t.Helper()
-	if reads := window.Untracked(); len(reads) != 0 {
-		t.Errorf("untracked reads: %v", reads)
-	}
-	if writes := window.OwnedWrites(); len(writes) != 0 {
-		t.Errorf("owned writes: %v", writes)
-	}
-	if effects := window.StaticEffects(); len(effects) != 0 {
-		t.Errorf("static effects: %v", effects)
-	}
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) != 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) != 0 {
+			t.Errorf("owned writes: %v", w)
+		}
+		if se := tt.StaticEffects(); len(se) != 0 {
+			t.Errorf("static effects: %v", se)
+		}
+		if sw := tt.StoreWrites(); len(sw) != 0 {
+			t.Errorf("store writes: %v", sw)
+		}
+		if dm := tt.DisposedMemos(); len(dm) != 0 {
+			t.Errorf("disposed memos: %v", dm)
+		}
+		tt.Close()
+	})
 }
 
 func TestAuthoredColorsInPreviewAndCanvas(t *testing.T) {
@@ -56,6 +65,7 @@ func TestAuthoredColorsInPreviewAndCanvas(t *testing.T) {
 			OnChange: func(board.Scene) { t.Fatal("painting changed the authored scene") },
 		})
 	}, 800, 360)
+	guardTester(t, window)
 	pixel := func(x, y int, want s.Color) {
 		t.Helper()
 		got := window.Image().RGBAAt(x, y)
@@ -101,7 +111,6 @@ func TestAuthoredColorsInPreviewAndCanvas(t *testing.T) {
 	if !reflect.DeepEqual(state.Snapshot(), scene) {
 		t.Fatal("display filter changed stored scene colors")
 	}
-	assertCleanGraph(t, window)
 }
 
 func TestLiveBoardOnFolderCard(t *testing.T) {
@@ -118,6 +127,7 @@ func TestLiveBoardOnFolderCard(t *testing.T) {
 			folder.DocumentCard(folder.DocumentProps{Document: doc})
 		})
 	}, 200, 240)
+	guardTester(t, view)
 	check := func() {
 		t.Helper()
 		view.Frame()
@@ -138,7 +148,6 @@ func TestLiveBoardOnFolderCard(t *testing.T) {
 	state.SetScene(board.Scene{shape})
 	ctx.Post(func() { rev.Set(1) })
 	check()
-	assertCleanGraph(t, view)
 }
 
 func TestDragUndoAndZoom(t *testing.T) {
@@ -152,6 +161,7 @@ func TestDragUndoAndZoom(t *testing.T) {
 	window := mygo.NewTester(func() {
 		board.Canvas(st, board.Props{Height: 420, OnChange: func(scene board.Scene) { changes = append(changes, scene) }})
 	}, 760, 420)
+	guardTester(t, window)
 	window.Press(mygo.Point{X: 240, Y: 210}, 0)
 	window.MoveTo(mygo.Point{X: 260, Y: 204})
 	window.MoveTo(mygo.Point{X: 288, Y: 186})
@@ -192,7 +202,6 @@ func TestDragUndoAndZoom(t *testing.T) {
 	if st.Zoom() != 1 {
 		t.Fatalf("keyboard reset: %g", st.Zoom())
 	}
-	assertCleanGraph(t, window)
 }
 
 func TestDocumentBlockOpensEditsAndCloses(t *testing.T) {
@@ -201,6 +210,7 @@ func TestDocumentBlockOpensEditsAndCloses(t *testing.T) {
 	window := mygo.NewTester(func() {
 		board.Block(st, board.Props{Height: 390, OnOpen: func() { opened++ }, OnClose: func() { closed++ }, OnChange: func(board.Scene) { writes++ }})
 	}, 820, 390)
+	guardTester(t, window)
 	window.MoveTo(mygo.Point{X: 60, Y: 72})
 	window.ClickAt(mygo.Point{X: 60, Y: 72})
 	if st.Expanded {
@@ -238,7 +248,6 @@ func TestDocumentBlockOpensEditsAndCloses(t *testing.T) {
 	if !st.Expanded || st.Snapshot()[4].Text != "去湖边" {
 		t.Fatal("reopened document lost its shape")
 	}
-	assertCleanGraph(t, window)
 }
 
 func TestSharedBoardDiscardsDraftWhenItsCanvasIsReplaced(t *testing.T) {
@@ -261,6 +270,7 @@ func TestSharedBoardDiscardsDraftWhenItsCanvasIsReplaced(t *testing.T) {
 			})
 		})
 	}, 900, 360)
+	guardTester(t, window)
 	centerOf := func(name string) mygo.Point {
 		t.Helper()
 		r, ok := window.Find(name)
@@ -315,7 +325,6 @@ func TestSharedBoardDiscardsDraftWhenItsCanvasIsReplaced(t *testing.T) {
 	if _, open := window.Find("画板文字"); open || state.Snapshot()[0].Text != "新场景" || leftWrites != 0 || state.Undo() {
 		t.Fatalf("old edit or history survived SetScene: open=%v scene=%+v writes=%d", open, state.Snapshot(), leftWrites)
 	}
-	assertCleanGraph(t, window)
 }
 
 func TestFreehandStickyFrameAndImage(t *testing.T) {
@@ -325,6 +334,7 @@ func TestFreehandStickyFrameAndImage(t *testing.T) {
 			Height: 460, Image: boardexample.Image, ChooseImage: func() string { return boardexample.TripPhoto },
 		})
 	}, 800, 460)
+	guardTester(t, window)
 	click(t, window, "自由书写")
 	window.Press(mygo.Point{X: 305, Y: 195}, 0)
 	window.MoveTo(mygo.Point{X: 322, Y: 200})
@@ -364,5 +374,180 @@ func TestFreehandStickyFrameAndImage(t *testing.T) {
 	if len(scene) != 4 || scene[3].ImageKey != boardexample.TripPhoto || scene[3].Box.W/scene[3].Box.H != 5 {
 		t.Fatalf("image placement: %+v", scene)
 	}
-	assertCleanGraph(t, window)
+}
+
+func TestDragPanAndThemeSwitchStatsBudgets(t *testing.T) {
+	st := board.NewState(board.Scene{
+		{ID: "idea", Kind: board.Rectangle, Box: mygo.Rect{W: 140, H: 68}, Text: "想法"},
+		{ID: "plan", Kind: board.Ellipse, Box: mygo.Rect{X: 300, W: 120, H: 68}, Text: "计划"},
+		{ID: "arrow", Kind: board.Arrow, Box: mygo.Rect{X: 144, Y: 34, W: 152}, Start: "idea", End: "plan"},
+	})
+	window := mygo.NewTester(func() {
+		theme.ApplyThemes(preset.Light(), preset.Dark())
+		board.Canvas(st, board.Props{Height: 420})
+	}, 760, 420)
+	guardTester(t, window)
+
+	// Select the rectangle so the properties panel and swatch selectors are mounted too.
+	window.ClickAt(mygo.Point{X: 240, Y: 210})
+	if _, ok := window.AccessByRole(mygo.RoleRadio, "背景 · 透明"); !ok {
+		t.Fatal("expected properties panel after selecting rectangle")
+	}
+
+	// Start dragging the shape past the 2px threshold, then measure steady drag frames.
+	window.Press(mygo.Point{X: 240, Y: 210}, 0)
+	window.MoveTo(mygo.Point{X: 246, Y: 210})
+	beforeDrag := window.Stats()
+	for i := 1; i <= 10; i++ {
+		window.MoveTo(mygo.Point{X: 246 + float32(i*6), Y: 210 + float32(i*2)})
+	}
+	afterDrag := window.Stats()
+	dragBindings := afterDrag.Bindings - beforeDrag.Bindings
+	dragMade := afterDrag.Made - beforeDrag.Made
+	t.Logf("steady drag (10 moves): Bindings=%d Made=%d Frames=%d", dragBindings, dragMade, afterDrag.Frames-beforeDrag.Frames)
+	if dragBindings != 0 || dragMade != 0 {
+		t.Fatalf("steady shape drag exceeded budget: Bindings=%d Made=%d, want 0, 0", dragBindings, dragMade)
+	}
+	window.Release(mygo.Point{X: 306, Y: 230})
+	if got := st.Snapshot()[0].Box.X; got != 66 {
+		t.Fatalf("shape did not move as expected: x=%g, want 66", got)
+	}
+
+	// Measure steady camera pan frames with hand tool.
+	window.Key(0, mygo.KeyH)
+	window.Press(mygo.Point{X: 400, Y: 210}, 0)
+	window.MoveTo(mygo.Point{X: 408, Y: 210})
+	beforePan := window.Stats()
+	for i := 1; i <= 10; i++ {
+		window.MoveTo(mygo.Point{X: 408 + float32(i*5), Y: 210 - float32(i*3)})
+	}
+	afterPan := window.Stats()
+	panBindings := afterPan.Bindings - beforePan.Bindings
+	panMade := afterPan.Made - beforePan.Made
+	t.Logf("steady pan (10 moves): Bindings=%d Made=%d Frames=%d", panBindings, panMade, afterPan.Frames-beforePan.Frames)
+	if panBindings != 0 || panMade != 0 {
+		t.Fatalf("steady camera pan exceeded budget: Bindings=%d Made=%d, want 0, 0", panBindings, panMade)
+	}
+	window.Release(mygo.Point{X: 458, Y: 180})
+
+	// Switch to dark mode (and back to light) with properties panel mounted: zero nodes created.
+	window.Key(0, mygo.KeyV)
+	window.Key(0, mygo.KeyBracketRight)
+	beforeDark := window.Stats()
+	window.SetDark(true)
+	afterDark := window.Stats()
+	darkMade := afterDark.Made - beforeDark.Made
+	t.Logf("SetDark(true): Made=%d Bindings=%d", darkMade, afterDark.Bindings-beforeDark.Bindings)
+	if darkMade != 0 {
+		t.Fatalf("SetDark(true) created %d nodes, want 0", darkMade)
+	}
+	beforeLight := window.Stats()
+	window.SetDark(false)
+	afterLight := window.Stats()
+	if lightMade := afterLight.Made - beforeLight.Made; lightMade != 0 {
+		t.Fatalf("SetDark(false) created %d nodes, want 0", lightMade)
+	}
+}
+
+func TestExplicitTransparentColorsCullingAndNativePopups(t *testing.T) {
+	st := board.NewState(board.Scene{
+		{ID: "default-sticky", Kind: board.Sticky, Box: mygo.Rect{X: 0, Y: 0, W: 80, H: 80}},
+		{ID: "clear-sticky", Kind: board.Sticky, Box: mygo.Rect{X: 120, Y: 0, W: 80, H: 80}, Fill: s.Transparent},
+		{ID: "clear-stroke", Kind: board.Rectangle, Box: mygo.Rect{X: 240, Y: 0, W: 80, H: 80}, Stroke: s.Transparent, Fill: s.Hex("#a5d8ff")},
+	})
+	window := mygo.NewTester(func() {
+		theme.Apply(preset.Light())
+		board.Canvas(st, board.Props{Height: 420})
+	}, 800, 420)
+	guardTester(t, window)
+
+	img := window.Image()
+	// Scene extent is X:[0..320], Y:[0..80] -> center (160, 40) maps to (400, 210) at scale 1.
+	// default-sticky center (40,40) -> (280, 210), clear-sticky center (160,40) -> (400, 210), clear-stroke center (280,40) -> (520, 210).
+	defaultYellow := color.RGBA{255, 223, 107, 255}
+	canvasWhite := color.RGBA{255, 255, 255, 255}
+	if got := img.RGBAAt(280, 210); got != defaultYellow {
+		t.Fatalf("unset sticky fill at (280,210): got %v, want %v", got, defaultYellow)
+	}
+	if got := img.RGBAAt(400, 210); got != canvasWhite {
+		t.Fatalf("explicit s.Transparent sticky fill at (400,210): got %v, want %v", got, canvasWhite)
+	}
+	// clear-stroke has transparent stroke: no dark default ink (30,30,30) anywhere along its perimeter.
+	for y := 165; y <= 255; y++ {
+		for x := 475; x <= 565; x++ {
+			p := img.RGBAAt(x, y)
+			if p.R < 100 && p.G < 100 && p.B < 100 {
+				t.Fatalf("explicit s.Transparent stroke painted dark ink %v at (%d,%d)", p, x, y)
+			}
+		}
+	}
+
+	// Pan the scene completely outside the viewport to exercise viewport culling.
+	click(t, window, "抓手")
+	window.Press(mygo.Point{X: 700, Y: 210}, 0)
+	window.MoveTo(mygo.Point{X: 10, Y: 210})
+	window.Release(mygo.Point{X: 10, Y: 210})
+	panned := window.Image()
+	if got := panned.RGBAAt(280, 210); got != canvasWhite {
+		t.Fatalf("panned off-viewport area at (280,210): got %v, want %v", got, canvasWhite)
+	}
+	if got := panned.RGBAAt(520, 210); got != canvasWhite {
+		t.Fatalf("panned off-viewport area at (520,210): got %v, want %v", got, canvasWhite)
+	}
+
+	// Verify native menu/popover trigger roles (no RoleToggleButton misuse).
+	for _, want := range []struct {
+		name string
+		role mygo.AccessRole
+	}{
+		{"画板菜单选项", mygo.RoleMenuButton},
+		{"更多工具", mygo.RoleMenuButton},
+		{"快捷键", mygo.RoleButton},
+	} {
+		node, ok := window.AccessNamed(want.name)
+		if !ok {
+			t.Fatalf("missing trigger %q", want.name)
+		}
+		if node.Role != want.role {
+			t.Fatalf("trigger %q role = %v, want %v", want.name, node.Role, want.role)
+		}
+	}
+
+	// Escape dismisses main menu.
+	click(t, window, "画板菜单选项")
+	if _, ok := window.AccessByRole(mygo.RoleMenuItem, "适应画板"); !ok {
+		t.Fatal("main menu did not open")
+	}
+	window.Key(0, mygo.KeyEscape)
+	if _, ok := window.AccessByRole(mygo.RoleMenuItem, "适应画板"); ok {
+		t.Fatal("Escape did not dismiss main menu")
+	}
+
+	// Outside click dismisses extra tools menu.
+	click(t, window, "更多工具")
+	if _, ok := window.AccessByRole(mygo.RoleMenuItemRadio, "画框"); !ok {
+		t.Fatal("extra tools menu did not open")
+	}
+	window.ClickAt(mygo.Point{X: 400, Y: 360})
+	if _, ok := window.AccessByRole(mygo.RoleMenuItemRadio, "画框"); ok {
+		t.Fatal("outside click did not dismiss extra tools menu")
+	}
+
+	// Escape from toolbar focus and outside click both dismiss help popover.
+	click(t, window, "快捷键")
+	if _, ok := window.AccessByRole(mygo.RoleDialog, "画板快捷键"); !ok {
+		t.Fatal("help popover did not open")
+	}
+	window.Key(0, mygo.KeyEscape)
+	if _, ok := window.AccessByRole(mygo.RoleDialog, "画板快捷键"); ok {
+		t.Fatal("Escape did not dismiss help popover")
+	}
+	click(t, window, "快捷键")
+	if _, ok := window.AccessByRole(mygo.RoleDialog, "画板快捷键"); !ok {
+		t.Fatal("help popover did not reopen")
+	}
+	window.ClickAt(mygo.Point{X: 400, Y: 360})
+	if _, ok := window.AccessByRole(mygo.RoleDialog, "画板快捷键"); ok {
+		t.Fatal("outside click did not dismiss help popover")
+	}
 }

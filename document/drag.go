@@ -1,6 +1,7 @@
 package document
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -42,6 +43,67 @@ func (sp *slotSpring) bounds() mygo.Rect {
 	return mygo.Rect{X: sp.axes[0].position, Y: sp.axes[1].position, W: sp.axes[2].position, H: sp.axes[3].position}
 }
 
+type dragLayoutState struct {
+	rowZ              map[*Block]int
+	rowH              map[*Block]float32
+	rowExtra          map[*Block]float32
+	sheetW            map[*Block]float32
+	sheetIgnore       map[*Block]bool
+	contentClipBottom map[*Block]float32
+	flowPadBottom     map[*Block]float32
+	flowMinH          map[*Block]float32
+	paperBlock        *Block
+	paperW, paperH    float32
+	dropContainer     *Block
+	flashVis          bool
+	flashed           Blocks
+}
+
+func newDragLayoutState() dragLayoutState {
+	return dragLayoutState{
+		rowZ:              make(map[*Block]int),
+		rowH:              make(map[*Block]float32),
+		rowExtra:          make(map[*Block]float32),
+		sheetW:            make(map[*Block]float32),
+		sheetIgnore:       make(map[*Block]bool),
+		contentClipBottom: make(map[*Block]float32),
+		flowPadBottom:     make(map[*Block]float32),
+		flowMinH:          make(map[*Block]float32),
+	}
+}
+
+func (a *dragLayoutState) reset() {
+	clear(a.rowZ)
+	clear(a.rowH)
+	clear(a.rowExtra)
+	clear(a.sheetW)
+	clear(a.sheetIgnore)
+	clear(a.contentClipBottom)
+	clear(a.flowPadBottom)
+	clear(a.flowMinH)
+	a.paperBlock, a.paperW, a.paperH = nil, 0, 0
+	a.dropContainer = nil
+	a.flashVis = false
+	a.flashed = nil
+}
+
+func (a *dragLayoutState) equal(b *dragLayoutState) bool {
+	return a.paperBlock == b.paperBlock &&
+		a.paperW == b.paperW &&
+		a.paperH == b.paperH &&
+		a.dropContainer == b.dropContainer &&
+		a.flashVis == b.flashVis &&
+		slices.Equal(a.flashed, b.flashed) &&
+		maps.Equal(a.rowZ, b.rowZ) &&
+		maps.Equal(a.rowH, b.rowH) &&
+		maps.Equal(a.rowExtra, b.rowExtra) &&
+		maps.Equal(a.sheetW, b.sheetW) &&
+		maps.Equal(a.sheetIgnore, b.sheetIgnore) &&
+		maps.Equal(a.contentClipBottom, b.contentClipBottom) &&
+		maps.Equal(a.flowPadBottom, b.flowPadBottom) &&
+		maps.Equal(a.flowMinH, b.flowMinH)
+}
+
 type blockMotion struct {
 	rootPtr   *Blocks
 	fixedRoot bool
@@ -68,60 +130,83 @@ type blockMotion struct {
 	pointerWin            mygo.Point
 	pointerDown           bool
 
-	// Reactive visual state updated by stepFrame / pointer handlers.
-	frameRev          *mygo.Signal[uint64]
-	heldSig           *mygo.Signal[bool]
-	selRev            *mygo.Signal[uint64]
-	cancelFlashTimer  func()
-	rowShift          map[*Block]mygo.Point
-	gripShift         map[*Block]mygo.Point
-	rowZ              map[*Block]int
-	rowH              map[*Block]float32
-	rowExtra          map[*Block]float32
-	sheetW            map[*Block]float32
-	sheetIgnore       map[*Block]bool
-	contentClipBottom map[*Block]float32
-	flowPadBottom     map[*Block]float32
-	flowMinH          map[*Block]float32
-	paperBlock        *Block
-	paperW, paperH    float32
-	dropContainer     *Block
-	flashAlpha        float32
-	slotVis           bool
-	slotRect          mygo.Rect
-	slotAlpha         float32
-	spacerVis         bool
-	spacerRect        mygo.Rect
-	spacerAlpha       float32
-	imgLineVis        bool
-	imgLineRect       mygo.Rect
-	carriedVis        bool
-	carriedBlock      *Block
-	carriedPos        mygo.Point
+	// Reactive visual state: layoutRev only bumps when structural/layout drag
+	// maps change; 60Hz spring and fade frames drive LivePose/LiveOpacity directly.
+	layoutRev        *mygo.Signal[uint64]
+	heldSig          *mygo.Signal[bool]
+	selRev           *mygo.Signal[uint64]
+	cancelFlashTimer func()
+
+	curLayout  dragLayoutState
+	prevLayout dragLayoutState
+
+	rowShift   map[*Block]mygo.Point
+	gripShift  map[*Block]mygo.Point
+	sheetPoses map[*Block]*mygo.Signal[s.Transform]
+	gripPoses  map[*Block]*mygo.Signal[s.Transform]
+
+	flashAlpha    float32
+	flashAlphaSig *mygo.Signal[float32]
+
+	slotVis      bool
+	slotRect     mygo.Rect
+	slotAlpha    float32
+	slotVisSig   *mygo.Signal[bool]
+	slotPoseSig  *mygo.Signal[s.Transform]
+	slotSizeSig  *mygo.Signal[mygo.Size]
+	slotAlphaSig *mygo.Signal[float32]
+
+	spacerVis      bool
+	spacerRect     mygo.Rect
+	spacerAlpha    float32
+	spacerVisSig   *mygo.Signal[bool]
+	spacerPoseSig  *mygo.Signal[s.Transform]
+	spacerSizeSig  *mygo.Signal[mygo.Size]
+	spacerAlphaSig *mygo.Signal[float32]
+
+	imgLineVis     bool
+	imgLineRect    mygo.Rect
+	imgLineVisSig  *mygo.Signal[bool]
+	imgLineRectSig *mygo.Signal[mygo.Rect]
+
+	carriedVis      bool
+	carriedBlock    *Block
+	carriedPos      mygo.Point
+	carriedBlockSig *mygo.Signal[*Block]
+	carriedPoseSig  *mygo.Signal[s.Transform]
 }
 
 func newBlockMotion(rootPtr *Blocks, fixedRoot bool, treeRev *mygo.Signal[uint64], getTheme func() *token.Theme, inkColor func() s.Color) *blockMotion {
 	return &blockMotion{
-		rootPtr:           rootPtr,
-		fixedRoot:         fixedRoot,
-		treeRev:           treeRev,
-		getTheme:          getTheme,
-		inkColor:          inkColor,
-		rows:              make(map[*Block]*motionRow),
-		flows:             make(map[*Block]mygo.Element),
-		frameRev:          mygo.NewSignal[uint64](0),
-		heldSig:           mygo.NewSignal(false),
-		selRev:            mygo.NewSignal[uint64](0),
-		rowShift:          make(map[*Block]mygo.Point),
-		gripShift:         make(map[*Block]mygo.Point),
-		rowZ:              make(map[*Block]int),
-		rowH:              make(map[*Block]float32),
-		rowExtra:          make(map[*Block]float32),
-		sheetW:            make(map[*Block]float32),
-		sheetIgnore:       make(map[*Block]bool),
-		contentClipBottom: make(map[*Block]float32),
-		flowPadBottom:     make(map[*Block]float32),
-		flowMinH:          make(map[*Block]float32),
+		rootPtr:         rootPtr,
+		fixedRoot:       fixedRoot,
+		treeRev:         treeRev,
+		getTheme:        getTheme,
+		inkColor:        inkColor,
+		rows:            make(map[*Block]*motionRow),
+		flows:           make(map[*Block]mygo.Element),
+		layoutRev:       mygo.NewSignal[uint64](0),
+		heldSig:         mygo.NewSignal(false),
+		selRev:          mygo.NewSignal[uint64](0),
+		curLayout:       newDragLayoutState(),
+		prevLayout:      newDragLayoutState(),
+		rowShift:        make(map[*Block]mygo.Point),
+		gripShift:       make(map[*Block]mygo.Point),
+		sheetPoses:      make(map[*Block]*mygo.Signal[s.Transform]),
+		gripPoses:       make(map[*Block]*mygo.Signal[s.Transform]),
+		flashAlphaSig:   mygo.NewSignal[float32](0),
+		slotVisSig:      mygo.NewSignal(false),
+		slotPoseSig:     mygo.NewSignal(s.Transform{}),
+		slotSizeSig:     mygo.NewSignal(mygo.Size{}),
+		slotAlphaSig:    mygo.NewSignal[float32](0),
+		spacerVisSig:    mygo.NewSignal(false),
+		spacerPoseSig:   mygo.NewSignal(s.Transform{}),
+		spacerSizeSig:   mygo.NewSignal(mygo.Size{}),
+		spacerAlphaSig:  mygo.NewSignal[float32](0),
+		imgLineVisSig:   mygo.NewSignal(false),
+		imgLineRectSig:  mygo.NewSignal(mygo.Rect{}),
+		carriedBlockSig: mygo.NewSignal[*Block](nil),
+		carriedPoseSig:  mygo.NewSignal(s.Transform{}),
 	}
 }
 
@@ -159,8 +244,8 @@ func (m *blockMotion) attachRoot(list mygo.Element) {
 	})
 }
 
-func (m *blockMotion) bumpFrame() { m.frameRev.Set(m.frameRev.Peek() + 1) }
-func (m *blockMotion) bumpSel()   { m.selRev.Set(m.selRev.Peek() + 1) }
+func (m *blockMotion) bumpLayout() { m.layoutRev.Set(m.layoutRev.Peek() + 1) }
+func (m *blockMotion) bumpSel()    { m.selRev.Set(m.selRev.Peek() + 1) }
 func (m *blockMotion) bumpTree() {
 	if m.treeRev != nil {
 		m.treeRev.Set(m.treeRev.Peek() + 1)
@@ -184,6 +269,8 @@ func (m *blockMotion) registerRow(part *motionRow) {
 func (m *blockMotion) unregisterRow(part *motionRow) {
 	if m.rows[part.block] == part {
 		delete(m.rows, part.block)
+		delete(m.sheetPoses, part.block)
+		delete(m.gripPoses, part.block)
 	}
 }
 
@@ -541,18 +628,10 @@ func (m *blockMotion) stepFrame() bool {
 }
 
 func (m *blockMotion) clearVisualMaps() {
+	m.prevLayout, m.curLayout = m.curLayout, m.prevLayout
+	m.curLayout.reset()
 	clear(m.rowShift)
 	clear(m.gripShift)
-	clear(m.rowZ)
-	clear(m.rowH)
-	clear(m.rowExtra)
-	clear(m.sheetW)
-	clear(m.sheetIgnore)
-	clear(m.contentClipBottom)
-	clear(m.flowPadBottom)
-	clear(m.flowMinH)
-	m.paperBlock, m.paperW, m.paperH = nil, 0, 0
-	m.dropContainer = nil
 	m.slotVis, m.spacerVis, m.imgLineVis, m.carriedVis = false, false, false, false
 	m.carriedBlock = nil
 	m.flashAlpha = 0
@@ -580,8 +659,54 @@ func (m *blockMotion) applyFrame(tick dragTick) bool {
 	if m.updateFlash() {
 		moving = true
 	}
-	m.bumpFrame()
+	if m.flashAlpha > 0 && len(m.flashed) > 0 {
+		m.curLayout.flashVis = true
+		m.curLayout.flashed = m.flashed
+	}
+	m.syncVisualSignals()
 	return moving
+}
+
+func (m *blockMotion) syncVisualSignals() {
+	for b, sig := range m.sheetPoses {
+		p := m.rowShift[b]
+		sig.Set(s.Transform{X: p.X, Y: p.Y})
+	}
+	for b, sig := range m.gripPoses {
+		p := m.gripShift[b]
+		sig.Set(s.Transform{X: p.X, Y: p.Y})
+	}
+	m.flashAlphaSig.Set(max(0, min(1, m.flashAlpha)))
+
+	m.slotVisSig.Set(m.slotVis)
+	if m.slotVis {
+		m.slotPoseSig.Set(s.Transform{X: m.slotRect.X, Y: m.slotRect.Y})
+		m.slotSizeSig.Set(mygo.Size{Width: m.slotRect.W, Height: m.slotRect.H})
+		m.slotAlphaSig.Set(max(0, min(1, m.slotAlpha)))
+	}
+
+	m.spacerVisSig.Set(m.spacerVis)
+	if m.spacerVis {
+		m.spacerPoseSig.Set(s.Transform{X: m.spacerRect.X, Y: m.spacerRect.Y})
+		m.spacerSizeSig.Set(mygo.Size{Width: m.spacerRect.W, Height: m.spacerRect.H})
+		m.spacerAlphaSig.Set(max(0, min(1, m.spacerAlpha)))
+	}
+
+	m.imgLineVisSig.Set(m.imgLineVis)
+	if m.imgLineVis {
+		m.imgLineRectSig.Set(m.imgLineRect)
+	}
+
+	if m.carriedVis {
+		m.carriedBlockSig.Set(m.carriedBlock)
+		m.carriedPoseSig.Set(s.Transform{X: m.carriedPos.X, Y: m.carriedPos.Y})
+	} else {
+		m.carriedBlockSig.Set(nil)
+	}
+
+	if !m.curLayout.equal(&m.prevLayout) {
+		m.bumpLayout()
+	}
 }
 
 func (m *blockMotion) updateFlash() bool {

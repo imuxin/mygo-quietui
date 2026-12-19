@@ -151,12 +151,15 @@ func (call Callout) draw(v blockView) {
 
 func (Divider) draw(v blockView) {
 	getTheme := v.getTheme
-	box := mygo.Box().Style(s.Width(s.Fill), s.Height(20)).Role(mygo.RoleSeparator)
 	var line s.Color
-	mygo.Effect(func() {
-		line = theme.Color(getTheme().Colors.Quote).Alpha(.55)
-		box.Repaint()
-	})
+	box := mygo.Box().Style(
+		s.Width(s.Fill),
+		s.Height(20),
+		s.TextColor(func() s.Color {
+			line = theme.Color(getTheme().Colors.Quote).Alpha(.55)
+			return line
+		}),
+	).Role(mygo.RoleSeparator)
 	box.Draw(func(p *mygo.Painter, r mygo.Rect) {
 		for x := r.X + 1; x < r.X+r.W-1; x += 5 {
 			p.Fill(mygo.Rect{X: x, Y: r.Y + r.H/2, W: 1.5, H: 1.5}, line, .75)
@@ -205,6 +208,25 @@ func (Column) draw(v blockView) {
 }
 
 func (pages SubPageList) draw(v blockView) {
+	var live *SubPageList
+	if v.b != nil {
+		live, _ = v.b.Content.(*SubPageList)
+	}
+	var listRev *mygo.Signal[uint64]
+	if live != nil {
+		listRev = live.revision()
+	}
+	blockRev := v.b.revision()
+	currentPages := func() []ChildPage {
+		if blockRev != nil {
+			blockRev.Get()
+		}
+		if listRev != nil {
+			listRev.Get()
+			return live.Pages
+		}
+		return pages.Pages
+	}
 	title := pages.Title
 	if title == "" && v.page != nil {
 		title = v.page.Title.String()
@@ -223,14 +245,14 @@ func (pages SubPageList) draw(v blockView) {
 		s.Radius(5),
 		s.Padding(4),
 	).Children(func() {
-		if len(pages.Pages) == 0 {
+		mygo.Show(func() bool { return len(currentPages()) == 0 }, func() {
 			mygo.Text("此文件夹中没有其他文档").Style(
 				s.Padding(16),
 				s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
 			)
-		}
-		for _, p := range pages.Pages {
-			row := mygo.Row().Key(p.ID).Style(
+		})
+		mygo.For(currentPages, func(p ChildPage) string { return p.ID }, func(p ChildPage) {
+			row := mygo.Row().Style(
 				s.Width(s.Fill), s.MinHeight(36), s.Gap(8), s.Padding(4, 6), s.Radius(4),
 				s.Dynamic(func() s.Attr { return s.Hover(s.Background(theme.Color(v.theme().Colors.ControlHover))) }),
 			).Label(p.Title)
@@ -238,7 +260,7 @@ func (pages SubPageList) draw(v blockView) {
 				if p.Icon != "" {
 					mygo.Text(p.Icon).Style(s.FontSize(16))
 				} else {
-					icon.Glyph("doc", 16, s.Transparent).Style(s.TextColor(v.inkColor))
+					icon.Glyph("doc", 16, s.Color{}).Style(s.TextColor(v.inkColor))
 				}
 				mygo.Text(p.Title).Style(s.TextColor(v.inkColor))
 			})
@@ -247,7 +269,7 @@ func (pages SubPageList) draw(v blockView) {
 				openDoc := v.page.OpenDocument
 				activateElement(row, mygo.RoleLink, p.Title, func() { openDoc(id) })
 			}
-		}
+		})
 	})
 }
 
@@ -399,14 +421,13 @@ func (raw Raw) draw(v blockView) {
 				s.FontSize(13),
 			)
 			if raw.XML != "" {
-				mygo.Dynamic(func() {
-					label := "查看源码"
+				toolFunc(func() string {
 					if open.Get() {
-						label = "收起源码"
+						return "收起源码"
 					}
-					tool(label).OnClick(func() {
-						open.Set(!open.Peek())
-					})
+					return "查看源码"
+				}).OnClick(func() {
+					open.Set(!open.Peek())
 				})
 			}
 		})

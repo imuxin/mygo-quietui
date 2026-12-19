@@ -31,15 +31,28 @@ func assertGalleryReactiveHygiene(t *testing.T, tt *mygo.Tester) {
 	if sw := tt.StoreWrites(); len(sw) != 0 {
 		t.Errorf("store writes outside Update: %v", sw)
 	}
+	if dm := tt.DisposedMemos(); len(dm) != 0 {
+		t.Errorf("disposed memos: %v", dm)
+	}
 }
 
-func openGalleryWindow(width, height float32) galleryWindow {
+func registerGalleryTesterCleanup(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	t.Cleanup(func() {
+		assertGalleryReactiveHygiene(t, tt)
+		tt.Close()
+	})
+}
+
+func openGalleryWindow(t *testing.T, width, height float32) galleryWindow {
+	t.Helper()
 	g := newGallery()
 	tt := mygo.NewTesterWith(g.view, width, height, mygo.TesterOptions{
 		Now:          time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC),
 		ReduceMotion: true,
 		Preferences:  mygo.Preferences{ReduceMotion: true},
 	})
+	registerGalleryTesterCleanup(t, tt)
 	// Input and accessibility bounds use window DIPs. A smaller backing
 	// bitmap keeps the software renderer inexpensive under the race detector.
 	tt.SetScale(0.5)
@@ -85,7 +98,7 @@ func (w galleryWindow) currentTitle(t *testing.T) string {
 
 func TestGalleryStaticRoutes(t *testing.T) {
 	// Keep just one section expanded so each story takes a single window click.
-	w := openGalleryWindow(860, 760)
+	w := openGalleryWindow(t, 860, 760)
 	if w.currentTitle(t) != "我的文档" {
 		t.Fatal("the window did not open the library")
 	}
@@ -120,11 +133,10 @@ func TestGalleryStaticRoutes(t *testing.T) {
 			w.click(t, "折叠 "+group.name)
 		})
 	}
-	assertGalleryReactiveHygiene(t, w.Tester)
 }
 
 func TestGallerySearchAndSidebarSelection(t *testing.T) {
-	w := openGalleryWindow(900, 440)
+	w := openGalleryWindow(t, 900, 440)
 	w.click(t, "搜索")
 	const excerpt = "山脚的溪流"
 	w.Type(excerpt)
@@ -154,11 +166,10 @@ func TestGallerySearchAndSidebarSelection(t *testing.T) {
 	}
 	w.click(t, "更多", "后退")
 	w.visible(t, mygo.RoleHeading, "输入框与选择框")
-	assertGalleryReactiveHygiene(t, w.Tester)
 }
 
 func TestGalleryFolderPlaybackFinishes(t *testing.T) {
-	w := openGalleryWindow(960, 660)
+	w := openGalleryWindow(t, 960, 660)
 	if err := visitStory(w.Tester, w.app, "folder-motion"); err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +182,10 @@ func TestGalleryFolderPlaybackFinishes(t *testing.T) {
 	}
 	w.click(t, "上一帧")
 	w.visible(t, mygo.RoleText, "119 / 120 帧")
-	assertGalleryReactiveHygiene(t, w.Tester)
 }
 
 func TestGalleryHeaderAndAppearance(t *testing.T) {
-	w := openGalleryWindow(900, 560)
+	w := openGalleryWindow(t, 900, 560)
 	w.SetScale(1) // Sample the actual page colors at one pixel per window DIP.
 	bar := w.visible(t, mygo.RoleGroup, "工作区顶栏").Bounds
 	var actions []string
@@ -251,7 +261,6 @@ func TestGalleryHeaderAndAppearance(t *testing.T) {
 	w.click(t, "折叠 置顶", "折叠 我的文档", "文档")
 	w.absent(t, mygo.RoleDialog, "浏览组件库")
 	w.visible(t, mygo.RoleHeading, "文档")
-	assertGalleryReactiveHygiene(t, w.Tester)
 }
 
 func TestGalleryLiveMotionRetinaAtlasAndReactiveHygiene(t *testing.T) {
@@ -264,6 +273,7 @@ func TestGalleryLiveMotionRetinaAtlasAndReactiveHygiene(t *testing.T) {
 	tt := mygo.NewTesterWith(g.view, 1440, 900, mygo.TesterOptions{
 		Now: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC),
 	})
+	registerGalleryTesterCleanup(t, tt)
 	tt.SetScale(2)
 	tt.SetTitleBar(mygo.TitleBar{Left: 86, Height: workspace.HeaderHeight})
 
@@ -326,6 +336,63 @@ func TestGalleryLiveMotionRetinaAtlasAndReactiveHygiene(t *testing.T) {
 	}
 	tt.Key(0, mygo.KeyEscape)
 	tt.Frame()
+}
 
-	assertGalleryReactiveHygiene(t, tt)
+func TestGalleryStatsBudgets(t *testing.T) {
+	w := openGalleryWindow(t, 920, 720)
+	if err := visitStory(w.Tester, w.app, "doc-writing"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resizing within the wide breakpoint must not rebuild any nodes.
+	before := w.Stats()
+	w.Resize(1040, 720)
+	w.Resize(960, 720)
+	if dMade := w.Stats().Made - before.Made; dMade != 0 {
+		t.Fatalf("resizing within wide breakpoint rebuilt %d nodes, want 0", dMade)
+	}
+
+	// Switching Light <-> Dark <-> System and Feishu <-> Craft must rebuild zero nodes.
+	before = w.Stats()
+	w.app.appearance(lookLight)
+	w.Frame()
+	w.app.appearance(lookDark)
+	w.Frame()
+	w.app.appearance(lookSystem)
+	w.Frame()
+	w.app.setCraftCodeBlocks(true)
+	w.Frame()
+	w.app.setCraftCodeBlocks(false)
+	w.Frame()
+	if dMade := w.Stats().Made - before.Made; dMade != 0 {
+		t.Fatalf("switching appearance/code-block style rebuilt %d nodes, want 0", dMade)
+	}
+
+	// Navigating search results with Down/Up inside the visible window must rebuild zero nodes.
+	w.Key(mygo.Cmd, mygo.KeyK)
+	w.Type("基础")
+	before = w.Stats()
+	w.Key(0, mygo.KeyDown)
+	w.Key(0, mygo.KeyDown)
+	w.Key(0, mygo.KeyUp)
+	if dMade := w.Stats().Made - before.Made; dMade != 0 {
+		t.Fatalf("navigating search results rebuilt %d nodes, want 0", dMade)
+	}
+	w.Key(0, mygo.KeyEscape)
+
+	// Hovering icon catalog tiles must run zero hover bindings on the tiles.
+	if err := visitStory(w.Tester, w.app, "icons.catalog"); err != nil {
+		t.Fatal(err)
+	}
+	a := w.visible(t, mygo.RoleRadio, "侧边栏 · sidebar").Bounds
+	b := w.visible(t, mygo.RoleRadio, "文件夹 · folder").Bounds
+	w.MoveTo(mygo.Point{X: 2, Y: 2})
+	before = w.Stats()
+	w.MoveTo(mygo.Point{X: a.X + a.W/2, Y: a.Y + a.H/2})
+	w.MoveTo(mygo.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+	w.MoveTo(mygo.Point{X: 2, Y: 2})
+	after := w.Stats()
+	if dMade := after.Made - before.Made; dMade > 4 {
+		t.Fatalf("hovering icon tiles rebuilt %d nodes (expected at most tooltip popup)", dMade)
+	}
 }

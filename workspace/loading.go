@@ -245,7 +245,7 @@ func LoadingVeil(s *LoadingState, props LoadingProps) mygo.Element {
 				style.Bottom(0),
 				style.Overflow(style.Clip),
 				style.Background(func() style.Color { return theme.Color(getTheme().Colors.Background) }),
-				style.Opacity(func() float32 { return phaseSig.Get().cover }),
+				mygo.LiveOpacity(func() float32 { return phaseSig.Get().cover }),
 			).KeepFocus().Role(mygo.RoleGroup).Label("文档库载入层").Busy(busySig)
 
 			veil.Children(func() {
@@ -263,13 +263,13 @@ func LoadingVeil(s *LoadingState, props LoadingProps) mygo.Element {
 							base := theme.Color(t.Colors.Background)
 							if isBrightSurface(base) {
 								// Quiet's bright artwork uses a near-white #fdfdfd ground.
-								base = base.Mix(theme.Color(t.Colors.Foreground), .008)
+								base = base.MixOklab(theme.Color(t.Colors.Foreground), .008)
 							}
 							return base
 						}),
-						style.Opacity(func() float32 { return phaseSig.Get().content }),
+						mygo.LiveOpacity(func() float32 { return phaseSig.Get().content }),
 					).Draw(func(p *mygo.Painter, r mygo.Rect) {
-						paintLoadBackdrop(p, r, props.Motion.seconds(p, started), getTheme(), grain)
+						paintLoadBackdrop(p, r, props.Motion.seconds(p, started), mygo.Untrack(getTheme), grain)
 					})
 					body.Children(func() {
 						Spinner(started, props.Motion).AccessHidden(true)
@@ -379,7 +379,7 @@ func LoadingRows(s *LoadingState, options ...MotionOptions) mygo.Element {
 				style.Bottom(0),
 				style.Overflow(style.Clip),
 				style.Background(func() style.Color { return theme.Color(getTheme().Colors.Sidebar) }),
-				style.Opacity(func() float32 { return phaseSig.Get().cover }),
+				mygo.LiveOpacity(func() float32 { return phaseSig.Get().cover }),
 			).AccessHidden(true)
 			mygo.Effect(func() {
 				contentAlpha = phaseSig.Get().content
@@ -389,7 +389,7 @@ func LoadingRows(s *LoadingState, options ...MotionOptions) mygo.Element {
 				if contentAlpha <= 0 {
 					return
 				}
-				ink := theme.Color(getTheme().Colors.Foreground).Alpha(.045)
+				ink := theme.Color(mygo.Untrack(getTheme).Colors.Foreground).Alpha(.045)
 				sec := opt.seconds(p, s.started)
 				p.Fill(mygo.Rect{X: r.X + 10, Y: r.Y + 16, W: 56, H: 8}, ink.Alpha(1.8*contentAlpha), 4)
 				for i, width := range [...]float32{.62, .48, .74, .55, .68, .41, .58, .71, .46, .64, .52, .38} {
@@ -410,13 +410,13 @@ func LoadingRows(s *LoadingState, options ...MotionOptions) mygo.Element {
 // seconds drives painted loops independently of layout. Reducing motion still
 // shows counts, handoff and opacity transitions, with the decorative loops at rest.
 func (o MotionOptions) seconds(p *mygo.Painter, started time.Time) float64 {
-	if o.ReducedMotion || p.Preferences().ReduceMotion {
+	if o.ReducedMotion || p.ReduceMotion() {
 		return 0
 	}
 	at := o.At
 	if at.IsZero() {
 		at = p.Now()
-		p.RepaintNext()
+		p.AnimationFrame()
 	}
 	return max(0, at.Sub(started).Seconds())
 }

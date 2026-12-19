@@ -37,10 +37,6 @@ func (g *gallery) header(library *folderWorkspace, side, compact bool) {
 	c := mygo.Current()
 	r := g.route()
 	g.treeRevSig.Get()
-	library.listSig.Get()
-	library.orderRevSig.Get()
-	g.lookSig.Get()
-	g.craftCodeBlocksSig.Get()
 
 	id := r.pageID
 	title := g.title(id)
@@ -79,14 +75,16 @@ func (g *gallery) header(library *folderWorkspace, side, compact bool) {
 	}
 	p.New = g.createItems(r.folderID)
 	if id == homeID {
-		if library.list {
+		list := library.listSig.Get()
+		library.orderRevSig.Get()
+		if list {
 			p.ViewIcon = "view-list"
 		}
 		// Quiet's 显示: 视图 and 排序 in one menu.
 		p.Display = append([]ui.MenuItem{
 			{Kind: ui.MenuLabel, Label: "视图"},
-			{Label: "宫格", Icon: "view-grid", Kind: ui.MenuRadio, Checked: !library.list, OnSelect: func() { library.setList(false) }},
-			{Label: "列表", Icon: "view-list", Kind: ui.MenuRadio, Checked: library.list, OnSelect: func() { library.setList(true) }},
+			{Label: "宫格", Icon: "view-grid", Kind: ui.MenuRadio, Checked: !list, OnSelect: func() { library.setList(false) }},
+			{Label: "列表", Icon: "view-list", Kind: ui.MenuRadio, Checked: list, OnSelect: func() { library.setList(true) }},
 			{Kind: ui.MenuSeparator},
 			{Kind: ui.MenuLabel, Label: "排序"},
 		}, wrapMenuItems(library.order.MenuItems(), library.bumpOrder)...)
@@ -113,12 +111,16 @@ func (g *gallery) appearanceItems(id string) []ui.MenuItem {
 	items := []ui.MenuItem{{Kind: ui.MenuLabel, Label: "外观"}}
 	for _, look := range looks {
 		mode := look.mode
-		items = append(items, ui.MenuItem{Label: look.label, Icon: look.glyph, Kind: ui.MenuRadio, Checked: g.look == mode, OnSelect: func() { g.appearance(mode) }})
+		items = append(items, ui.MenuItem{
+			Label: look.label, Icon: look.glyph, Kind: ui.MenuRadio,
+			CheckedWhen: func() bool { return g.lookSig.Get() == mode },
+			OnSelect:    func() { g.appearance(mode) },
+		})
 	}
 	if g.byID[id].Group == "文档" {
 		items = append(items, ui.MenuItem{Kind: ui.MenuSeparator}, ui.MenuItem{Kind: ui.MenuLabel, Label: "代码块样式"},
-			ui.MenuItem{Kind: ui.MenuRadio, Label: "飞书", Checked: !g.craftCodeBlocks, OnSelect: func() { g.setCraftCodeBlocks(false) }},
-			ui.MenuItem{Kind: ui.MenuRadio, Label: "Craft", Checked: g.craftCodeBlocks, OnSelect: func() { g.setCraftCodeBlocks(true) }})
+			ui.MenuItem{Kind: ui.MenuRadio, Label: "飞书", CheckedWhen: func() bool { return !g.craftCodeBlocksSig.Get() }, OnSelect: func() { g.setCraftCodeBlocks(false) }},
+			ui.MenuItem{Kind: ui.MenuRadio, Label: "Craft", CheckedWhen: func() bool { return g.craftCodeBlocksSig.Get() }, OnSelect: func() { g.setCraftCodeBlocks(true) }})
 	}
 	return items
 }

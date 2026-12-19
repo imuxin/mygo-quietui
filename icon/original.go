@@ -1,21 +1,19 @@
 package icon
 
-import mygo "github.com/egoist/mygo/ui"
-
 // These drawings were constructed for this package on an 18-unit grid. The
 // strokes, type outlines and file badges share the same round pen. Each path
-// is parsed once during package initialization.
+// is parsed lazily on first use.
 const svgStart = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" stroke-linecap="round" stroke-linejoin="round">`
 
-func outline(path string) *mygo.SVG {
-	return mygo.MustParseSVG([]byte(svgStart + `<path fill="none" stroke="currentColor" stroke-width="1.5" d="` + path + `"/></svg>`))
+func outline(path string) string {
+	return svgStart + `<path fill="none" stroke="currentColor" stroke-width="1.5" d="` + path + `"/></svg>`
 }
 
-func solid(path string) *mygo.SVG {
-	return mygo.MustParseSVG([]byte(svgStart + `<path fill="currentColor" d="` + path + `"/></svg>`))
+func solid(path string) string {
+	return svgStart + `<path fill="currentColor" d="` + path + `"/></svg>`
 }
 
-func originalGlyphs() map[Name]*mygo.SVG {
+func originalGlyphs() map[Name]string {
 	const (
 		panel   = "M4.75 3.25h8.5q2 0 2 2v7.5q0 2-2 2h-8.5q-2 0-2-2v-7.5q0-2 2-2Z "
 		page    = "M5.25 2.25h5.25l3.75 3.75v8.25q0 1.5-1.5 1.5h-7.5q-1.5 0-1.5-1.5V3.75q0-1.5 1.5-1.5Z M10.25 2.5v2.75q0 1 1 1H14 "
@@ -24,7 +22,7 @@ func originalGlyphs() map[Name]*mygo.SVG {
 		box     = "M5 3.25h8q1.75 0 1.75 1.75v8q0 1.75-1.75 1.75H5q-1.75 0-1.75-1.75V5q0-1.75 1.75-1.75Z "
 		pointer = "M3.25 2.5l11.5 6-5.25 1.25-2.25 5.5Z"
 	)
-	return map[Name]*mygo.SVG{
+	return map[Name]string{
 		// Shell, navigation and playback.
 		"sidebar":       outline(panel + "M7.25 3.5v11M4.75 6h.25M4.75 9h.25"),
 		"layout":        outline(panel + "M3 7.25h12M10.75 7.5v7"),

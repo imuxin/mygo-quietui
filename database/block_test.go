@@ -16,10 +16,34 @@ func week() *Table {
 		{ID: "c", Values: map[string]any{"书名": "沉思录", "日期": "2026-11-25", "分钟": 15, "状态": "平静"}},
 	}}
 }
-func openTable(table *Table, props Props) *mygo.Tester {
+func guardTester(t *testing.T, tt *mygo.Tester) {
+	t.Helper()
+	t.Cleanup(func() {
+		if u := tt.Untracked(); len(u) != 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) != 0 {
+			t.Errorf("owned writes: %v", w)
+		}
+		if se := tt.StaticEffects(); len(se) != 0 {
+			t.Errorf("static effects: %v", se)
+		}
+		if sw := tt.StoreWrites(); len(sw) != 0 {
+			t.Errorf("store writes: %v", sw)
+		}
+		if dm := tt.DisposedMemos(); len(dm) != 0 {
+			t.Errorf("disposed memos: %v", dm)
+		}
+		tt.Close()
+	})
+}
+
+func openTable(t *testing.T, table *Table, props Props) *mygo.Tester {
+	t.Helper()
 	tt := mygo.NewTester(func() {
 		mygo.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { Block(table, props) })
 	}, 1140, 620)
+	guardTester(t, tt)
 	tt.Frame()
 	return tt
 }
@@ -54,7 +78,7 @@ func clickCell(t *testing.T, tt *mygo.Tester, label string) {
 }
 func TestGridEditSelectionAndDetails(t *testing.T) {
 	table := week()
-	tt := openTable(table, Props{Standalone: true})
+	tt := openTable(t, table, Props{Standalone: true})
 	node, ok := tt.AccessByRole(mygo.RoleGrid, "本周阅读表格")
 	if !ok || !node.Focusable || node.ColumnCount != 6 {
 		t.Fatalf("grid %+v", node)
@@ -100,7 +124,7 @@ func TestGridEditSelectionAndDetails(t *testing.T) {
 func TestViewSettingsFilterSortFreezeAndAdd(t *testing.T) {
 	table := week()
 	table.Views = []View{{Name: "全部"}, {Name: "专注阅读", Group: "状态", Filters: []Filter{{Field: "状态", Op: Equals, Value: "专注"}}}}
-	tt := openTable(table, Props{Standalone: true})
+	tt := openTable(t, table, Props{Standalone: true})
 	click(t, tt, "筛选")
 	click(t, tt, "添加筛选条件")
 	click(t, tt, "筛选值")
@@ -174,7 +198,7 @@ func TestComputedLinksAndImmutableFailedEdit(t *testing.T) {
 	}
 }
 func TestEmbeddedEmptyAndFullscreen(t *testing.T) {
-	tt := openTable(nil, Props{})
+	tt := openTable(t, nil, Props{})
 	if !tt.HasText("暂无记录") {
 		t.Fatal(tt.Texts())
 	}
@@ -199,7 +223,7 @@ func TestQuietCellEditingInteractionAndFrame(t *testing.T) {
 	table := week()
 	table.Fields = append(table.Fields, Field{Name: "评分", Kind: Rating})
 	table.Records[0].Values["评分"] = 4
-	tt := openTable(table, Props{Standalone: true})
+	tt := openTable(t, table, Props{Standalone: true})
 
 	// First click selects the cell without opening the editor.
 	cell := containingCell(t, tt, "人月神话")
@@ -264,7 +288,7 @@ func TestQuietCellEditingInteractionAndFrame(t *testing.T) {
 
 func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
 	table := week()
-	tt := openTable(table, Props{Standalone: true})
+	tt := openTable(t, table, Props{Standalone: true})
 
 	// 2x2 selection paints tinted fill and continuous 2pt outer blue border without an inner blue divider.
 	clickCell(t, tt, "人月神话")
@@ -325,7 +349,7 @@ func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
 
 	// Cmd+A excludes add-row and trailing "+" column, and Escape clears gutter checkbox selection.
 	fresh := week()
-	ftt := openTable(fresh, Props{Standalone: true})
+	ftt := openTable(t, fresh, Props{Standalone: true})
 	clickCell(t, ftt, "人月神话")
 	ftt.Key(mygo.Cmd, mygo.KeyA)
 	ftt.Frame()
@@ -350,7 +374,7 @@ func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
 	// Grouped view Shift+Down and Cmd+A exclude group headers and add-row.
 	grouped := week()
 	grouped.Views = []View{{Name: "分组", Group: "状态"}}
-	gtt := openTable(grouped, Props{Standalone: true})
+	gtt := openTable(t, grouped, Props{Standalone: true})
 	clickCell(t, gtt, "人月神话")
 	gtt.Key(mygo.Shift, mygo.KeyDown)
 	gtt.Frame()
@@ -385,5 +409,27 @@ func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
 	press(ftt, mygo.KeyEscape)
 	if containingCell(t, ftt, "深度工作").Selected || !containingCell(t, ftt, "人月神话").Selected {
 		t.Fatalf("bubbled editor keys shifted selection away from edited cell")
+	}
+}
+
+func TestDatabaseToolbarHoverZeroBindings(t *testing.T) {
+	tt := openTable(t, week(), Props{Standalone: true})
+	var pts []mygo.Point
+	for _, name := range []string{"筛选", "排序", "分组", "搜索记录"} {
+		if n, ok := tt.AccessNamed(name); ok {
+			pts = append(pts, mygo.Point{X: n.Bounds.X + n.Bounds.W/2, Y: n.Bounds.Y + n.Bounds.H/2})
+		}
+	}
+	if len(pts) < 3 {
+		t.Fatalf("expected database toolbar toggle buttons, found %d", len(pts))
+	}
+	pts = append(pts, mygo.Point{X: 2, Y: 2})
+	before := tt.Stats()
+	for _, pt := range pts {
+		tt.MoveTo(pt)
+	}
+	after := tt.Stats()
+	if dBind, dMade, dArr := after.Bindings-before.Bindings, after.Made-before.Made, after.Arranged-before.Arranged; dBind != 0 || dMade != 0 || dArr != 0 {
+		t.Fatalf("hovering database toolbar toggles ran bindings=%d made=%d arranged=%d, want 0", dBind, dMade, dArr)
 	}
 }

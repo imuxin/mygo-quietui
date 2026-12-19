@@ -13,10 +13,11 @@ type codeHistoryWindow struct {
 	panes *mygo.Signal[int]
 }
 
-func historyWindow(code *Code) *codeHistoryWindow {
+func historyWindow(t *testing.T, code *Code) *codeHistoryWindow {
+	t.Helper()
 	w := &codeHistoryWindow{panes: mygo.NewSignal(1)}
 	block := New(code)
-	w.Tester = mygo.NewTester(func() {
+	w.Tester = guardTester(t, mygo.NewTester(func() {
 		mygo.Dynamic(func() {
 			n := w.panes.Get()
 			mygo.Row().Key(n).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -25,7 +26,7 @@ func historyWindow(code *Code) *codeHistoryWindow {
 				}
 			})
 		})
-	}, 800, 420)
+	}, 800, 420))
 	return w
 }
 
@@ -55,7 +56,7 @@ func (w *codeHistoryWindow) action(t *testing.T, pane int, name string) {
 
 func TestCodeHistoryAcrossPanesAndRemounts(t *testing.T) {
 	code := &Code{Source: "x", Caption: "doc", Language: "py"}
-	w := historyWindow(code)
+	w := historyWindow(t, code)
 	check := func(source, caption, language string, wrap bool) {
 		t.Helper()
 		if code.Source != source || code.Caption != caption || code.Language != language || code.Wrap != wrap {
@@ -149,7 +150,7 @@ func TestCodeHistoryAcrossPanesAndRemounts(t *testing.T) {
 
 func TestCodeHistoryCaptionIntent(t *testing.T) {
 	code := &Code{}
-	w := historyWindow(code)
+	w := historyWindow(t, code)
 	prompt := func(want string) {
 		t.Helper()
 		w.ClickAt(pt(798, 400))
@@ -184,7 +185,7 @@ func TestCodeHistoryCaptionIntent(t *testing.T) {
 
 func TestCodeHistoryCompositionAndHostValues(t *testing.T) {
 	code := &Code{Source: "old"}
-	w := historyWindow(code)
+	w := historyWindow(t, code)
 	w.panes.Set(2)
 	w.Frame()
 	w.edit(t, 1, "代码内容")
@@ -234,7 +235,7 @@ func TestCodeHistoryCompositionAndHostValues(t *testing.T) {
 	}
 
 	second := *code
-	other := historyWindow(&second)
+	other := historyWindow(t, &second)
 	other.edit(t, 0, "代码内容")
 	other.Type("new ")
 	w.Command("redo")

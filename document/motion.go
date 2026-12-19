@@ -202,7 +202,6 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 	}, ui.PopoverProps{Width: 136, AriaLabel: "移动内容块"})
 
 	mygo.Show(foldable, func() {
-		foldHovered := mygo.NewSignal(false)
 		isFolded := func() bool {
 			bRev.Get()
 			return b.Folded
@@ -224,6 +223,14 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 		fold := mygo.ButtonBase().Style(
 			s.Position(s.Absolute), s.Left(gutter-20), s.Top((firstLine-16)/2),
 			s.Width(18), s.Height(16), s.PaddingStart(2), s.Cursor(s.CursorPointer),
+			s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
+			s.Dynamic(func() s.Attr {
+				ink := v.inkColor()
+				return s.Of(
+					s.Hover(s.TextColor(ink)),
+					s.FocusVisible(s.TextColor(ink)),
+				)
+			}),
 			mygo.LiveOpacity(func() float32 {
 				if (!showControls() && !isFolded()) || motion.isHeld() {
 					return 0
@@ -234,22 +241,16 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 			return actionLabel() + "「" + blockLabel() + "」"
 		}).Expanded(func() bool {
 			return !isFolded()
-		}).OnHover(foldHovered.Set).OnClick(func() {
+		}).OnClick(func() {
 			b.Folded = !b.Folded
 			b.bump()
 			v.bumpTree()
 		})
 
 		fold.Children(func() {
-			mygo.Dynamic(func() {
-				ink := theme.Color(v.theme().Colors.MutedForeground)
-				if foldHovered.Get() || fold.FocusVisible() {
-					ink = v.inkColor()
-				}
-				icon.Glyph("triangle-down", 16, ink).Style(
-					mygo.LivePose(mygo.AnimatedPose{Rotate: angle}),
-				).AccessHidden(true)
-			})
+			icon.Glyph("triangle-down", 16, s.Color{}).Style(
+				mygo.LivePose(mygo.AnimatedPose{Rotate: angle}),
+			).AccessHidden(true)
 		})
 		ui.TooltipFunc(fold, actionLabel, ui.TooltipProps{Side: ui.TooltipAbove})
 	})

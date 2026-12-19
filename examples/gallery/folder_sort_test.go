@@ -8,7 +8,7 @@ import (
 )
 
 func TestGalleryFolderSort(t *testing.T) {
-	w := openGalleryWindow(920, 720)
+	w := openGalleryWindow(t, 920, 720)
 	const draft, trip, journal, research = "书写与列表", "山里的周末", "写作手记", "田野资料"
 	card := func(name string) mygo.Rect { return w.visible(t, mygo.RoleButton, name).Bounds }
 	before := func(first, second string) {

@@ -50,19 +50,19 @@ func (m *blockMotion) room(tree *dragTree, d *blockDrag) (map[*Block]rowRoom, bo
 	allocated := false
 	for _, b := range bs[to.index:] {
 		if _, ok := m.rows[b]; ok {
-			m.rowExtra[b] = d.pitch
+			m.curLayout.rowExtra[b] = d.pitch
 			allocated = true
 			break
 		}
 	}
 	if !allocated {
 		if flow, ok := m.flows[to.parent]; ok && flow.Valid() {
-			m.flowPadBottom[to.parent] = d.pitch
+			m.curLayout.flowPadBottom[to.parent] = d.pitch
 			if len(bs) == 0 {
-				m.flowMinH[to.parent] = d.layout.flows[to.parent].H + d.pitch
+				m.curLayout.flowMinH[to.parent] = d.layout.flows[to.parent].H + d.pitch
 			}
 		} else if _, ok := m.rows[to.parent]; ok {
-			m.rowH[to.parent] = d.layout.boxes[to.parent].span.H + d.pitch
+			m.curLayout.rowH[to.parent] = d.layout.boxes[to.parent].span.H + d.pitch
 		}
 	}
 	growth := d.pitch
@@ -129,7 +129,7 @@ func (m *blockMotion) preview(tick dragTick) bool {
 	} else if d.drop.target != nil {
 		parent := tree.destination(d.drop).parent
 		if parent != nil && kindForDrag(parent) != dragColumn && kindForDrag(parent) != dragCallout {
-			m.dropContainer = parent
+			m.curLayout.dropContainer = parent
 		}
 	}
 	m.carry(&tree, d, rooms, zone.W)
@@ -205,7 +205,7 @@ func (m *blockMotion) stepShifts(rooms map[*Block]rowRoom, tick dragTick) bool {
 			m.rowShift[b] = mygo.Point{X: x, Y: y}
 		}
 		if sp.glide {
-			m.rowZ[b] = 1
+			m.curLayout.rowZ[b] = 1
 			if x != 0 || y != 0 {
 				m.gripShift[b] = mygo.Point{X: x, Y: y}
 			}
@@ -242,23 +242,23 @@ func (m *blockMotion) carry(tree *dragTree, d *blockDrag, rooms map[*Block]rowRo
 		parent := tree.places[b].parent
 		dy := d.card.Y + d.cardTop[b] - base.Y - m.ancestorShift(tree, parent) - rooms[b].laid
 		m.rowShift[b] = mygo.Point{X: d.card.X + chipPad - base.X, Y: dy}
-		m.sheetIgnore[b] = true
-		m.rowZ[b] = 2
+		m.curLayout.sheetIgnore[b] = true
+		m.curLayout.rowZ[b] = 2
 		for p := parent; p != nil; p = tree.places[p].parent {
 			if _, ok := m.rows[p]; ok {
-				m.rowZ[p] = 2
+				m.curLayout.rowZ[p] = 2
 			}
 		}
 		if width != d.origin.W+2*chipPad {
-			m.rowH[b] = base.H
-			m.sheetW[b] = width - 2*chipPad
+			m.curLayout.rowH[b] = base.H
+			m.curLayout.sheetW[b] = width - 2*chipPad
 		}
 		if clip := max(0, d.cardTop[b]+base.H-h); clip > 0 {
-			m.contentClipBottom[b] = clip
+			m.curLayout.contentClipBottom[b] = clip
 		}
 		if first {
-			m.paperBlock = b
-			m.paperW, m.paperH = width, h
+			m.curLayout.paperBlock = b
+			m.curLayout.paperW, m.curLayout.paperH = width, h
 			first = false
 		}
 	}
@@ -267,15 +267,15 @@ func (m *blockMotion) carry(tree *dragTree, d *blockDrag, rooms map[*Block]rowRo
 // Reactive binding accessors read by view.go and motion.go.
 
 func (m *blockMotion) flowAttr(parent *Block, empty bool) style.Attr {
-	m.frameRev.Get()
+	m.layoutRev.Get()
 	var attrs []style.Attr
 	if empty {
 		attrs = append(attrs, style.MinHeight(22))
 	}
-	if pad := m.flowPadBottom[parent]; pad > 0 {
+	if pad := m.curLayout.flowPadBottom[parent]; pad > 0 {
 		attrs = append(attrs, style.Padding(0, 0, pad, 0))
 	}
-	if mh := m.flowMinH[parent]; mh > 0 {
+	if mh := m.curLayout.flowMinH[parent]; mh > 0 {
 		attrs = append(attrs, style.MinHeight(mh))
 	}
 	if len(attrs) == 0 {
@@ -285,17 +285,17 @@ func (m *blockMotion) flowAttr(parent *Block, empty bool) style.Attr {
 }
 
 func (m *blockMotion) rowExtraGap(b *Block) float32 {
-	m.frameRev.Get()
-	return m.rowExtra[b]
+	m.layoutRev.Get()
+	return m.curLayout.rowExtra[b]
 }
 
 func (m *blockMotion) rowAttr(b *Block) style.Attr {
-	m.frameRev.Get()
+	m.layoutRev.Get()
 	var attrs []style.Attr
-	if z := m.rowZ[b]; z != 0 {
+	if z := m.curLayout.rowZ[b]; z != 0 {
 		attrs = append(attrs, style.ZIndex(z))
 	}
-	if h := m.rowH[b]; h > 0 {
+	if h := m.curLayout.rowH[b]; h > 0 {
 		attrs = append(attrs, style.Height(h))
 	}
 	if len(attrs) == 0 {
@@ -305,38 +305,42 @@ func (m *blockMotion) rowAttr(b *Block) style.Attr {
 }
 
 func (m *blockMotion) sheetAttr(b *Block) style.Attr {
-	m.frameRev.Get()
-	if w := m.sheetW[b]; w > 0 {
+	m.layoutRev.Get()
+	if w := m.curLayout.sheetW[b]; w > 0 {
 		return style.Width(w)
 	}
 	return style.Attr{}
 }
 
-func (m *blockMotion) sheetPose(b *Block) func() style.Transform {
-	return func() style.Transform {
-		m.frameRev.Get()
+func (m *blockMotion) sheetPose(b *Block) *mygo.Signal[style.Transform] {
+	sig := m.sheetPoses[b]
+	if sig == nil {
 		p := m.rowShift[b]
-		return style.Transform{X: p.X, Y: p.Y}
+		sig = mygo.NewSignal(style.Transform{X: p.X, Y: p.Y})
+		m.sheetPoses[b] = sig
 	}
+	return sig
 }
 
-func (m *blockMotion) gripPose(b *Block) func() style.Transform {
-	return func() style.Transform {
-		m.frameRev.Get()
+func (m *blockMotion) gripPose(b *Block) *mygo.Signal[style.Transform] {
+	sig := m.gripPoses[b]
+	if sig == nil {
 		p := m.gripShift[b]
-		return style.Transform{X: p.X, Y: p.Y}
+		sig = mygo.NewSignal(style.Transform{X: p.X, Y: p.Y})
+		m.gripPoses[b] = sig
 	}
+	return sig
 }
 
 func (m *blockMotion) sheetIgnoresInput(b *Block) bool {
-	m.frameRev.Get()
-	return m.sheetIgnore[b]
+	m.layoutRev.Get()
+	return m.curLayout.sheetIgnore[b]
 }
 
 func (m *blockMotion) contentClip(b *Block) func() style.Inset {
 	return func() style.Inset {
-		m.frameRev.Get()
-		if clip := m.contentClipBottom[b]; clip > 0 {
+		m.layoutRev.Get()
+		if clip := m.curLayout.contentClipBottom[b]; clip > 0 {
 			return style.Inset{Bottom: clip}
 		}
 		return style.Inset{}
@@ -345,13 +349,13 @@ func (m *blockMotion) contentClip(b *Block) func() style.Inset {
 
 func (m *blockMotion) drawSheetOverlays(b *Block) {
 	mygo.Show(func() bool {
-		m.frameRev.Get()
-		return m.paperBlock == b
+		m.layoutRev.Get()
+		return m.curLayout.paperBlock == b
 	}, func() {
 		paper := mygo.Box().Key("lifted paper").Style(
 			style.Position(style.Absolute), style.Top(0), style.Left(-chipPad),
-			style.Width(func() float32 { m.frameRev.Get(); return m.paperW }),
-			style.Height(func() float32 { m.frameRev.Get(); return m.paperH }),
+			style.Width(func() float32 { m.layoutRev.Get(); return m.curLayout.paperW }),
+			style.Height(func() float32 { m.layoutRev.Get(); return m.curLayout.paperH }),
 			style.ZIndex(-1),
 			style.Dynamic(func() style.Attr { return theme.ShadowAttr(m.getTheme().Shadows.Toast) }),
 		).IgnoreInput(true).AccessHidden(true)
@@ -372,8 +376,8 @@ func (m *blockMotion) drawSheetOverlays(b *Block) {
 	})
 
 	mygo.Show(func() bool {
-		m.frameRev.Get()
-		return m.dropContainer == b
+		m.layoutRev.Get()
+		return m.curLayout.dropContainer == b
 	}, func() {
 		mygo.Box().Key("drop container").Style(
 			style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Right(0),
@@ -383,70 +387,60 @@ func (m *blockMotion) drawSheetOverlays(b *Block) {
 	})
 
 	mygo.Show(func() bool {
-		m.frameRev.Get()
-		return m.flashAlpha > 0 && slices.Contains(m.flashed, b)
+		m.layoutRev.Get()
+		return m.curLayout.flashVis && slices.Contains(m.curLayout.flashed, b)
 	}, func() {
 		mygo.Box().Key("drop highlight").Style(
 			style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Right(0),
 			style.Radius(3),
 			style.Background(func() style.Color {
-				m.frameRev.Get()
-				return theme.Color(m.getTheme().Colors.Link).Alpha(.14 * m.flashAlpha)
+				return theme.Color(m.getTheme().Colors.Link).Alpha(.14)
 			}),
+			mygo.LiveOpacity(m.flashAlphaSig),
 		).IgnoreInput(true).AccessHidden(true)
 	})
 }
 
 func (m *blockMotion) drawOverlays() {
-	mygo.Show(func() bool { m.frameRev.Get(); return m.slotVis }, func() {
+	mygo.Show(m.slotVisSig, func() {
 		mygo.Box().Key("drag slot").Style(
 			style.Position(style.Absolute),
-			style.Left(func() float32 { m.frameRev.Get(); return m.slotRect.X }),
-			style.Top(func() float32 { m.frameRev.Get(); return m.slotRect.Y }),
-			style.Width(func() float32 { m.frameRev.Get(); return m.slotRect.W }),
-			style.Height(func() float32 { m.frameRev.Get(); return m.slotRect.H }),
+			style.Left(0), style.Top(0),
+			style.Width(func() float32 { return m.slotSizeSig.Get().Width }),
+			style.Height(func() float32 { return m.slotSizeSig.Get().Height }),
 			style.Radius(9), style.ZIndex(-1),
-			style.Background(func() style.Color {
-				m.frameRev.Get()
-				return m.inkColor().Alpha(.08 * max(0, min(1, m.slotAlpha)))
-			}),
+			style.Background(func() style.Color { return m.inkColor().Alpha(.08) }),
+			mygo.LivePose(m.slotPoseSig),
+			mygo.LiveOpacity(m.slotAlphaSig),
 		).IgnoreInput(true).AccessHidden(true)
 	})
 
-	mygo.Show(func() bool { m.frameRev.Get(); return m.spacerVis }, func() {
+	mygo.Show(m.spacerVisSig, func() {
 		mygo.Box().Key("drag spacer slot").Style(
 			style.Position(style.Absolute),
-			style.Left(func() float32 { m.frameRev.Get(); return m.spacerRect.X }),
-			style.Top(func() float32 { m.frameRev.Get(); return m.spacerRect.Y }),
-			style.Width(func() float32 { m.frameRev.Get(); return m.spacerRect.W }),
-			style.Height(func() float32 { m.frameRev.Get(); return m.spacerRect.H }),
+			style.Left(0), style.Top(0),
+			style.Width(func() float32 { return m.spacerSizeSig.Get().Width }),
+			style.Height(func() float32 { return m.spacerSizeSig.Get().Height }),
 			style.Radius(9), style.ZIndex(-1),
-			style.Background(func() style.Color {
-				m.frameRev.Get()
-				return m.inkColor().Alpha(.08 * max(0, min(1, m.spacerAlpha)))
-			}),
+			style.Background(func() style.Color { return m.inkColor().Alpha(.08) }),
+			mygo.LivePose(m.spacerPoseSig),
+			mygo.LiveOpacity(m.spacerAlphaSig),
 		).IgnoreInput(true).AccessHidden(true)
 	})
 
-	mygo.Show(func() bool { m.frameRev.Get(); return m.imgLineVis }, func() {
+	mygo.Show(m.imgLineVisSig, func() {
 		mygo.Box().Key("image insertion").Style(
 			style.Position(style.Absolute),
-			style.Left(func() float32 { m.frameRev.Get(); return m.imgLineRect.X }),
-			style.Top(func() float32 { m.frameRev.Get(); return m.imgLineRect.Y }),
-			style.Width(func() float32 { m.frameRev.Get(); return m.imgLineRect.W }),
-			style.Height(func() float32 { m.frameRev.Get(); return m.imgLineRect.H }),
+			style.Left(func() float32 { return m.imgLineRectSig.Get().X }),
+			style.Top(func() float32 { return m.imgLineRectSig.Get().Y }),
+			style.Width(func() float32 { return m.imgLineRectSig.Get().W }),
+			style.Height(func() float32 { return m.imgLineRectSig.Get().H }),
 			style.Radius(1),
 			style.Background(func() style.Color { return theme.Color(m.getTheme().Colors.Link) }),
 		).IgnoreInput(true).AccessHidden(true)
 	})
 
-	mygo.DynamicOn(func() *Block {
-		m.frameRev.Get()
-		if !m.carriedVis {
-			return nil
-		}
-		return m.carriedBlock
-	}, func(b *Block) {
+	mygo.DynamicOn(m.carriedBlockSig.Get, func(b *Block) {
 		if b == nil {
 			return
 		}
@@ -455,9 +449,9 @@ func (m *blockMotion) drawOverlays() {
 			GlyphColorWhen: func() style.Color { return theme.Color(m.getTheme().Colors.Chips[family].Ink) },
 		}).Key("carried handle").Style(
 			style.Position(style.Absolute),
-			style.Left(func() float32 { m.frameRev.Get(); return m.carriedPos.X }),
-			style.Top(func() float32 { m.frameRev.Get(); return m.carriedPos.Y }),
+			style.Left(0), style.Top(0),
 			style.ZIndex(3),
+			mygo.LivePose(m.carriedPoseSig),
 		).TabStop(false).IgnoreInput(true).AccessHidden(true)
 	})
 }

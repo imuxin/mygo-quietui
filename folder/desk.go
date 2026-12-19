@@ -73,6 +73,8 @@ type cardState struct {
 	faceEl    mygo.Element
 	hovered   *mygo.Signal[bool]
 	box       *mygo.Signal[mygo.Rect]
+	slotBox   *mygo.Signal[mygo.Rect]
+	poseOff   *mygo.Signal[style.Transform]
 	title     *mygo.Signal[string]
 	itemCount *mygo.Signal[int]
 	lift      *mygo.Signal[float32]
@@ -83,11 +85,13 @@ type cardState struct {
 	hotNow    bool
 }
 
-func newCardState(e entry, box mygo.Rect, order Order, tree tree, fx *folderMotion) *cardState {
+func newCardState(e entry, box, slotBox mygo.Rect, order Order, tree tree, fx *folderMotion) *cardState {
 	cs := &cardState{
 		item:    e.Item,
 		hovered: mygo.NewSignal(false),
 		box:     mygo.NewSignal(box),
+		slotBox: mygo.NewSignal(slotBox),
+		poseOff: mygo.NewSignal(style.Transform{X: box.X - slotBox.X, Y: box.Y - slotBox.Y}),
 		title:   mygo.NewSignal(e.title),
 		dates: mygo.NewSignal(cardDates{
 			modified: e.dates.modified,
@@ -132,8 +136,10 @@ func (cs *cardState) focus() bool {
 	return true
 }
 
-func (cs *cardState) sync(e entry, box mygo.Rect, order Order, tree tree, fx *folderMotion, stepPhysics bool) {
+func (cs *cardState) sync(e entry, box, slotBox mygo.Rect, order Order, tree tree, fx *folderMotion, stepPhysics bool) {
 	cs.box.Set(box)
+	cs.slotBox.Set(slotBox)
+	cs.poseOff.Set(style.Transform{X: box.X - slotBox.X, Y: box.Y - slotBox.Y})
 	cs.title.Set(e.title)
 	cs.doc = e.doc
 	cs.dates.Set(cardDates{
@@ -168,10 +174,11 @@ func (cs *cardState) mount(
 	el := mygo.ButtonBase().Key(item).Style(
 		style.MinWidth(0), style.Padding(0), style.NoShrink(true), style.Radius(18), style.Cursor(style.CursorPointer),
 		style.Position(style.Absolute),
-		style.Left(func() float32 { return cs.box.Get().X }),
-		style.Top(func() float32 { return cs.box.Get().Y }),
-		style.Width(func() float32 { return cs.box.Get().W }),
-		style.Height(func() float32 { return cs.box.Get().H }),
+		style.Left(func() float32 { return cs.slotBox.Get().X }),
+		style.Top(func() float32 { return cs.slotBox.Get().Y }),
+		style.Width(func() float32 { return cs.slotBox.Get().W }),
+		style.Height(func() float32 { return cs.slotBox.Get().H }),
+		mygo.LivePose(cs.poseOff),
 	).Label(cs.title).FocusRing(true)
 	cs.el = el
 	el.OnHover(cs.hovered.Set)
@@ -219,7 +226,7 @@ func (cs *cardState) mount(
 			if isHeldPeek() || isOverPeek() || cs.hotNow {
 				return
 			}
-			m := materialOf(th())
+			m := materialOf(mygo.Untrack(th))
 			p.Line(r.X, r.Y+r.H-.5, r.X+r.W, r.Y+r.H-.5, .5, m.tint.Alpha(.12))
 		})
 	} else if item.IsFolder {
@@ -229,7 +236,7 @@ func (cs *cardState) mount(
 			if isHeldPeek() {
 				return
 			}
-			drawFolder(p, r, fxFn(), cs.pages, materialOf(th()))
+			fxFn().draw(p, r, cs.pages, materialOf(mygo.Untrack(th)))
 		})
 	}
 
@@ -452,12 +459,12 @@ func (v *deskView) computeSnapshot(now time.Time, stepPhysics bool) deskSnapshot
 	}
 }
 
-func (v *deskView) makeCardState(e entry, box mygo.Rect) *cardState {
+func (v *deskView) makeCardState(e entry, box, slotBox mygo.Rect) *cardState {
 	var fx *folderMotion
 	if e.IsFolder {
 		fx = v.folder(e.ID)
 	}
-	cs := newCardState(e, box, v.props.Order, v.tree, fx)
+	cs := newCardState(e, box, slotBox, v.props.Order, v.tree, fx)
 	v.cards[e.Item] = cs
 	return cs
 }
@@ -475,16 +482,17 @@ func (v *deskView) reconcile(now time.Time, stepPhysics bool) bool {
 
 	for i, e := range v.level {
 		box := v.boxes[i]
+		slotBox := v.layoutSlots[i].box
 		cs := v.cards[e.Item]
 		if cs == nil {
-			v.makeCardState(e, box)
+			v.makeCardState(e, box, slotBox)
 			continue
 		}
 		var fx *folderMotion
 		if e.IsFolder {
 			fx = v.folder(e.ID)
 		}
-		cs.sync(e, box, v.props.Order, v.tree, fx, stepPhysics)
+		cs.sync(e, box, slotBox, v.props.Order, v.tree, fx, stepPhysics)
 		if v.focus == e.Item && cs.focus() {
 			v.focus = Item{}
 		}
@@ -568,7 +576,7 @@ func (v *deskView) mount(root mygo.Element, props CollectionProps, player *Playb
 	v.overIDSig = mygo.NewSignal(snap.overID)
 	v.ghostSig = mygo.NewSignal(snap.ghost)
 	for i, e := range v.level {
-		v.makeCardState(e, v.boxes[i])
+		v.makeCardState(e, v.boxes[i], v.layoutSlots[i].box)
 	}
 
 	v.loop = mygo.OnFrame(v.onFrame)
@@ -622,12 +630,14 @@ func (v *deskView) mount(root mygo.Element, props CollectionProps, player *Playb
 		}
 		g0 := v.ghostSig.Peek()
 		mygo.Overlay(func() {
+			ghostW := mygo.NewMemo(func() float32 { return v.ghostSig.Get().rect.W })
+			ghostH := mygo.NewMemo(func() float32 { return v.ghostSig.Get().rect.H })
 			ghost := mygo.Box().Style(
 				style.Position(style.Absolute),
 				style.Left(func() float32 { g := v.ghostSig.Get(); return g.origin.X + g.rect.X }),
 				style.Top(func() float32 { g := v.ghostSig.Get(); return g.origin.Y + g.rect.Y }),
-				style.Width(func() float32 { return v.ghostSig.Get().rect.W }),
-				style.Height(func() float32 { return v.ghostSig.Get().rect.H }),
+				style.Width(ghostW),
+				style.Height(ghostH),
 				style.Radius(10),
 				style.Dynamic(func() style.Attr { return theme.ShadowAttr(th().Shadows.Toast) }),
 			).IgnoreInput(true).AccessHidden(true)
@@ -644,7 +654,7 @@ func (v *deskView) mount(root mygo.Element, props CollectionProps, player *Playb
 				})
 			} else {
 				ghost.Draw(func(p *mygo.Painter, r mygo.Rect) {
-					drawPaper(p, sheetIn(r), k.item.ID, true, false, materialOf(th()))
+					drawPaper(p, sheetIn(r), k.item.ID, true, false, materialOf(mygo.Untrack(th)))
 				})
 			}
 		})
@@ -656,7 +666,7 @@ func (v *deskView) mount(root mygo.Element, props CollectionProps, player *Playb
 func (v *deskView) renderCard(item Item, th func() *token.Theme) {
 	cs := v.cards[item]
 	if cs == nil {
-		cs = v.makeCardState(entry{Item: item}, mygo.Rect{})
+		cs = v.makeCardState(entry{Item: item}, mygo.Rect{}, mygo.Rect{})
 	}
 	isHeld := func() bool { return v.draggingSig.Get() && v.heldItemSig.Get() == item }
 	isHeldPeek := func() bool { return v.draggingSig.Peek() && v.heldItemSig.Peek() == item }

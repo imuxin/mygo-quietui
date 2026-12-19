@@ -120,6 +120,33 @@ type ChildPage struct{ ID, Title, Icon string }
 type SubPageList struct {
 	Title string
 	Pages []ChildPage
+	rev   *mygo.Signal[uint64]
+}
+
+func (s *SubPageList) revision() *mygo.Signal[uint64] {
+	if s == nil {
+		return nil
+	}
+	if s.rev == nil {
+		s.rev = mygo.NewSignal[uint64](0)
+	}
+	return s.rev
+}
+
+// Append adds page to Pages and notifies any mounted document view.
+func (s *SubPageList) Append(page ChildPage) {
+	if s == nil {
+		return
+	}
+	s.Pages = append(s.Pages, page)
+	s.Notify()
+}
+
+// Notify publishes in-place changes to Pages to any mounted document view.
+func (s *SubPageList) Notify() {
+	if s != nil && s.rev != nil {
+		s.rev.Set(s.rev.Peek() + 1)
+	}
 }
 
 type Countdown struct {

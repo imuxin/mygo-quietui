@@ -89,9 +89,7 @@ func Badge(text string, props ...BadgeProps) mygo.Element {
 	return el.Children(func() {
 		mygo.Text(text).Style(s.SingleLine(true), s.MinWidth(0))
 		if p.Closable {
-			icon.Glyph("x", 12, s.Transparent).
-				Style(s.TextColor(func() s.Color { _, ink := colors(curTheme()); return theme.Color(ink) })).
-				AccessHidden(true)
+			icon.Glyph("x", 12, s.Color{}).AccessHidden(true)
 		}
 	})
 }

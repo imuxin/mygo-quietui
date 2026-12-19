@@ -38,6 +38,7 @@ func TestMotionPlaybackSeek(t *testing.T) {
 			})
 		})
 	}, 480, 80)
+	registerGalleryTesterCleanup(t, w)
 	w.SetScale(.5)
 	click := func(label string) {
 		t.Helper()
@@ -67,7 +68,6 @@ func TestMotionPlaybackSeek(t *testing.T) {
 	if _, ok := w.AccessByRole(mygo.RoleImage, "样例回放"); !ok || !slices.Equal(scene.frames, []int{1, 2, 3, 1}) {
 		t.Fatalf("rewinding did not recover the recording: %v", scene.frames)
 	}
-	assertGalleryReactiveHygiene(t, w)
 }
 
 func TestMotionPlaybackReplayRunsReactiveScenes(t *testing.T) {
@@ -98,6 +98,7 @@ func TestMotionPlaybackReplayRunsReactiveScenes(t *testing.T) {
 			}, tc.width+32, tc.height+80, mygo.TesterOptions{
 				Now: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC),
 			})
+			registerGalleryTesterCleanup(t, w)
 			w.SetScale(1)
 			if err := w.Click("重播"); err != nil {
 				t.Fatalf("click 重播: %v", err)
@@ -142,7 +143,6 @@ func TestMotionPlaybackReplayRunsReactiveScenes(t *testing.T) {
 			if sl, ok := w.AccessByRole(mygo.RoleSlider, "动效帧"); !ok || sl.Now != 0 {
 				t.Fatalf("second replay did not reset to frame 0: ok=%v frame=%.0f", ok, sl.Now)
 			}
-			assertGalleryReactiveHygiene(t, w)
 		})
 	}
 }
