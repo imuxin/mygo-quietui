@@ -312,16 +312,20 @@ func TestMultiCellSelectionVisualsCopyClearAndAll(t *testing.T) {
 		t.Fatalf("unexpected strong blue border on shared interior edge: %v", innerEdge)
 	}
 
-	// Pressing inside a multi-cell selection collapses rows and columns immediately on press (before release).
+	// Pressing inside a multi-cell selection holds rows and columns together (no tear),
+	// and releasing collapses both atomically to the clicked cell.
 	r1c1 := containingCell(t, tt, "深度工作").Bounds
 	p := mygo.Point{X: r1c1.X + r1c1.W/2, Y: r1c1.Y + r1c1.H/2}
 	tt.Press(p, 0)
 	tt.Frame()
-	if containingCell(t, tt, "人月神话").Selected || containingCell(t, tt, "2026-11-24").Selected || !containingCell(t, tt, "深度工作").Selected {
-		t.Fatalf("multi-cell selection did not collapse on press")
+	if !containingCell(t, tt, "人月神话").Selected || !containingCell(t, tt, "2026-11-24").Selected || !containingCell(t, tt, "深度工作").Selected {
+		t.Fatalf("pressing inside multi-cell selection tore or collapsed the block before release")
 	}
 	tt.Release(p)
 	tt.Frame()
+	if containingCell(t, tt, "人月神话").Selected || containingCell(t, tt, "2026-11-24").Selected || !containingCell(t, tt, "深度工作").Selected {
+		t.Fatalf("releasing inside multi-cell selection did not collapse rows and columns")
+	}
 
 	// Cmd+C copies multi-cell selection as TSV; right-click "清空单元格" clears all selected cells.
 	clickCell(t, tt, "人月神话")
