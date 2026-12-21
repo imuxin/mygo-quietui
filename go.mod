@@ -2,10 +2,7 @@ module github.com/imuxin/mygo-quietui
 
 go 1.27.3
 
-// Resolve MyGo from the local checkout.
-replace github.com/egoist/mygo => /Users/muxin/workspace/mygo-ui/mygo
-
-require github.com/egoist/mygo v1.0.0-beta.4
+require github.com/egoist/mygo v1.0.0-beta.14.0.20261221064306-49fe7ce36eb9
 
 require (
 	github.com/cloudflare/circl v1.6.2 // indirect
