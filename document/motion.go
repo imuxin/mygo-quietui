@@ -8,6 +8,7 @@ import (
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // editor/overlays.rs places the 42 × 26 grip 48pt left of the content,
@@ -76,7 +77,7 @@ func (v blockView) gripGlyph() (icon.Name, int) {
 	}
 }
 
-const gripHint = "拖动调整顺序，Shift 点击手柄连续选择，或用 ⌥↑ / ⌥↓ 移动"
+var gripHint = locale.In("zh-Hans").BlockDragHint()
 
 func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutter float32, foldable func() bool, motion *blockMotion, move func(int)) mygo.Element {
 	b := v.b
@@ -91,7 +92,7 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 			}
 		}
 		if label == "" {
-			label = "内容块"
+			label = locale.Blocks()
 		}
 		return label
 	}
@@ -101,12 +102,12 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 	} else if isCode(b.Content) {
 		firstLine = 32
 	}
-	_, isTable := b.Content.(*Table)
+	table, isTable := b.Content.(*Table)
 	gripPos := func() (left, top float32) {
 		if isTable {
 			// editor/overlays.rs measures 44.5pt left and 29.5pt above the cells.
 			// Our scroll reach and header bar occupy the first 26pt on each axis.
-			return 26 - 44.5, 26 - 29.5
+			return 26 - 44.5, 26 - 29.5 + table.captionOffset()
 		}
 		l := float32(-48)
 		if foldable() {
@@ -133,7 +134,7 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 		OpenWhen:       menu.Get,
 		GlyphColorWhen: func() s.Color { return theme.Color(v.theme().Colors.Chips[family].Ink) },
 	}).Label(func() string {
-		return "移动「" + blockLabel() + "」"
+		return locale.MoveBlock(blockLabel())
 	}).AccessSelected(func() bool {
 		return motion.isSelected(b)
 	}).Style(
@@ -189,18 +190,37 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 		move(1)
 	})
 
-	ui.Tooltip(grip, gripHint, ui.TooltipProps{Side: ui.TooltipAbove})
+	ui.Tooltip(grip, locale.BlockDragHint(), ui.TooltipProps{Side: ui.TooltipAbove})
 
-	ui.Popover(menu, grip, func() {
-		for i, name := range []string{"上移一块", "下移一块"} {
-			delta := 2*i - 1
-			tool(name).OnClick(func() {
-				move(delta)
-				menu.Set(false)
+	if isTable {
+		grip.OnClick(func() { menu.Set(!menu.Peek()) })
+		grip.Children(func() {
+			anchor := mygo.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0)).IgnoreInput(true).AccessHidden(true)
+			ui.MenuOn(anchor, menu, locale.TableOptions(), func() []ui.MenuItem {
+				return append(table.layoutMenu(), ui.MenuItem{Kind: ui.MenuSeparator},
+					ui.MenuItem{Icon: "chevron-up", Label: locale.MoveBlockUp(), OnSelect: func() { move(-1) }},
+					ui.MenuItem{Icon: "chevron-down", Label: locale.MoveBlockDown(), OnSelect: func() { move(1) }})
 			})
-		}
-	}, ui.PopoverProps{Width: 136, AriaLabel: "移动内容块"})
+			anchor.TabStop(false)
+		})
+	} else {
+		ui.Popover(menu, grip, func() {
+			for i, name := range []string{locale.MoveBlockUp(), locale.MoveBlockDown()} {
+				delta := 2*i - 1
+				tool(name).OnClick(func() {
+					move(delta)
+					menu.Set(false)
+				})
+			}
+		}, ui.PopoverProps{Width: 136, AriaLabel: locale.MoveBlockMenu()})
+	}
 
+	v.foldControl(gutter, firstLine, foldable, showControls, blockLabel, motion)
+	return grip
+}
+func (v blockView) foldControl(gutter, firstLine float32, foldable, showControls func() bool, blockLabel func() string, motion *blockMotion) {
+	b := v.b
+	bRev := b.revision()
 	mygo.Show(foldable, func() {
 		isFolded := func() bool {
 			bRev.Get()
@@ -208,9 +228,9 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 		}
 		actionLabel := func() string {
 			if isFolded() {
-				return "展开"
+				return locale.Expand()
 			}
-			return "折叠"
+			return locale.Collapse()
 		}
 		// editor/render.rs fold_button rotates the 16pt triangle 90° in .2s.
 		angle := mygo.AnimateTo(func() float32 {
@@ -232,13 +252,13 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 				)
 			}),
 			mygo.LiveOpacity(func() float32 {
-				if (!showControls() && !isFolded()) || motion.isHeld() {
+				if (!showControls() && !isFolded()) || (motion != nil && motion.isHeld()) {
 					return 0
 				}
 				return 1
 			}),
 		).Label(func() string {
-			return actionLabel() + "「" + blockLabel() + "」"
+			return locale.FoldBlock(actionLabel(), blockLabel())
 		}).Expanded(func() bool {
 			return !isFolded()
 		}).OnClick(func() {
@@ -255,7 +275,6 @@ func (v blockView) gutter(row mygo.Element, rowHovered *mygo.Signal[bool], gutte
 		ui.TooltipFunc(fold, actionLabel, ui.TooltipProps{Side: ui.TooltipAbove})
 	})
 
-	return grip
 }
 
 // The sheet carries the original native subtree while its row stays in layout.

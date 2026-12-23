@@ -16,12 +16,17 @@ import (
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // Picture retains its source and displays a decoded bitmap, optionally cropped to normalized edges.
 // A remote URL with no bitmap offers a load action. Cover offsets use zero for the center.
 type Picture struct {
+	Fullscreen           *ui.FullscreenHost
+	Edit                 *PictureEdit
 	Source, Alt, Caption string
+	Share                float32
+	OnSize               func(width, height, share float32)
 	Bitmap               *mygo.Bitmap
 	Width, Height        float32
 	Crop                 [4]float32
@@ -39,7 +44,11 @@ func DecodePicture(source string, data []byte) (*Picture, error) {
 
 func (pic *Picture) draw(v blockView) {
 	mygo.Column().Style(style.Width(style.Fill), style.Align(v.b.Align), style.Gap(4)).Children(func() {
-		pic.drawImage(false)
+		host := pic.Fullscreen
+		if host == nil && v.reader != nil {
+			host = v.reader.Fullscreen
+		}
+		pic.drawImage(false, host)
 		if pic.Caption != "" {
 			mygo.Text(pic.Caption).Style(
 				style.Width(style.Fill), style.TextAlign(v.b.Align), style.FontSize(12),
@@ -49,7 +58,7 @@ func (pic *Picture) draw(v blockView) {
 	})
 }
 
-func (pic *Picture) drawImage(cover bool) {
+func (pic *Picture) drawImage(cover bool, host *ui.FullscreenHost) {
 	getTheme := theme.Bound()
 	label := pic.Alt
 	if label == "" {
@@ -88,7 +97,7 @@ func (pic *Picture) drawImage(cover bool) {
 				)
 				if remote(pic.Source) {
 					mygo.Show(func() bool { return !load.Get() }, func() {
-						tool("加载图片").OnClick(func() {
+						tool(locale.LoadImage()).OnClick(func() {
 							load.Set(true)
 						})
 					})
@@ -105,6 +114,7 @@ func (pic *Picture) drawImage(cover bool) {
 		}
 		baseRatio := src.W / src.H
 		widthSig := mygo.NewSignal(pic.Width)
+		share := mygo.NewSignal(pic.Share)
 		heightSig := mygo.NewSignal(pic.Height)
 
 		if cover {
@@ -115,7 +125,15 @@ func (pic *Picture) drawImage(cover bool) {
 			el.Style(style.Height(h))
 		} else {
 			el.Style(
-				style.MaxWidth(func() float32 {
+				style.Width(func() style.Length {
+					if share.Get() > 0 {
+						return style.Percent(100 * share.Get())
+					}
+					return style.Fill
+				}), style.MaxWidth(func() float32 {
+					if share.Get() > 0 {
+						return 1e6
+					}
 					w := widthSig.Get()
 					if w <= 0 {
 						return src.W
@@ -153,11 +171,7 @@ func (pic *Picture) drawImage(cover bool) {
 			image.Draw(func(p *mygo.Painter, dst mygo.Rect) {
 				part := src
 				if cover && dst.W > 0 && dst.H > 0 {
-					scale := max(dst.W/part.W, dst.H/part.H)
-					w, h := dst.W/scale, dst.H/scale
-					part.X += (part.W - w) * max(0, min(1, .5+pic.OffsetX/2))
-					part.Y += (part.H - h) * max(0, min(1, .5+pic.OffsetY/2))
-					part.W, part.H = w, h
+					part = coverRegion(src, dst, pic.OffsetX, pic.OffsetY)
 				}
 				p.ImageRegion(bitmap, part, dst, mygo.ImageOptions{})
 			})
@@ -169,26 +183,98 @@ func (pic *Picture) drawImage(cover bool) {
 			var selectImage mygo.Element
 			selectImage = mygo.ButtonBase().Style(
 				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
-				style.Cursor(style.CursorPointer),
-			).Label("选择图片「" + label + "」").FocusRing(false)
+				style.Cursor(style.CursorDefault),
+			).Label(locale.SelectPicture(label)).FocusRing(false)
 			viewer.opener = selectImage
+			cropping := mygo.NewSignal(false)
+			dragged := false
+			if pic.Edit != nil {
+				if pic.Edit.ReadOnly != nil {
+					mygo.Watch(pic.Edit.ReadOnly.Active, func(on, _ bool) {
+						if on {
+							cropping.Set(false)
+						}
+					})
+				}
+				if pic.Edit.Drag != nil {
+					selectImage.OnPointer(func(e mygo.PointerEvent) { dragged = !pic.Edit.ReadOnly.Active() && pic.Edit.Drag(selectImage, e) })
+				}
+				mygo.Show(cropping, func() { pic.Edit.cropLayer(bitmap, pic.Crop, func() { cropping.Set(false); selectImage.Focus() }) })
+			}
+			readOnly := func() bool { return pic.Edit != nil && pic.Edit.ReadOnly.Active() }
+			chosen := mygo.NewSignal(pic.Edit != nil && pic.Edit.Selected)
+			selectedBeforePress := func() bool { return chosen.Peek() && selectImage.Focused() }
 			selectImage.ObserveInput(func(e mygo.InputEvent) {
 				if e.Kind == mygo.InputPointerDown && e.Button == 0 {
 					viewer.selectionPress = true
-					viewer.openOnRelease = selectImage.Focused() && e.Mods&mygo.Shift == 0
+					viewer.openOnRelease = (readOnly() || e.Clicks >= 2 || selectedBeforePress()) && e.Mods&mygo.Shift == 0
 				}
 				if e.Kind == mygo.InputKeyDown {
 					viewer.selectionPress = false
 				}
 			}).OnClick(func() {
-				if !viewer.selectionPress || viewer.openOnRelease {
+				if !dragged {
+					chosen.Set(true)
+				}
+				if !dragged && (!viewer.selectionPress || viewer.openOnRelease) {
 					viewer.openViewer()
 				}
 			})
 
-			viewer.mount(selectImage, bitmap, src, label)
+			viewer.mount(host, selectImage, bitmap, src, label)
 
-			selected := func() bool { return selectImage.Focused() }
+			moving := func() bool { return pic.Edit != nil && pic.Edit.Dragging != nil && pic.Edit.Dragging() }
+			if chosen.Peek() {
+				selectImage.AutoFocus()
+			}
+			overTools := false
+			el.OnPressOutside(func() {
+				if !overTools {
+					chosen.Set(false)
+				}
+			})
+			var cancelResize func()
+			selectImage.OnShortcut(0, mygo.KeyEscape, func() {
+				if cancelResize != nil {
+					cancelResize()
+				}
+				chosen.Set(false)
+			})
+			mygo.Watch(selectImage.Focused, func(on, _ bool) {
+				if on {
+					chosen.Set(true)
+				}
+			})
+			selected := func() bool {
+				return !viewer.mounted.Get() && !moving() && !cropping.Get() && chosen.Get() && !readOnly()
+			}
+			if pic.OnSize != nil {
+				mygo.Show(selected, func() {
+					mygo.AttachTo(el, mygo.Placement{Side: mygo.SideTop, Align: style.Center, Offset: 8, EdgeMargin: 8}, func(panel mygo.Element) {
+						panel.OnHover(func(on bool) { overTools = on })
+						mygo.OnCleanup(func() { overTools = false })
+						panel.Children(func() {
+							ui.Toolbar(func() {
+								if pic.Edit != nil {
+									pic.Edit.actions(func() { cropping.Set(true) })
+								}
+								for _, percent := range []int{25, 50, 75, 100} {
+									ui.Button(fmt.Sprintf("%d%%", percent), ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeSM}).OnClick(func() {
+										pic.Share = float32(percent) / 100
+										share.Set(pic.Share)
+										pic.OnSize(pic.Width, pic.Height, pic.Share)
+										selectImage.Focus()
+									})
+								}
+								if pic.Edit != nil && pic.Edit.SaveAs != nil {
+									ui.IconButton("download", locale.SaveImageAs()).OnClick(pic.Edit.SaveAs)
+								}
+								ui.IconButton("maximize", locale.ViewOriginal()).OnClick(viewer.openViewer)
+							})
+						})
+					})
+				})
+			}
 			rimColor := func() style.Color {
 				if selected() {
 					return theme.Color(getTheme().Colors.Link)
@@ -196,7 +282,7 @@ func (pic *Picture) drawImage(cover bool) {
 				return theme.Color(getTheme().Colors.PaperInk).Alpha(.24)
 			}
 
-			mygo.Show(func() bool { return selected() || elHovered.Get() }, func() {
+			mygo.Show(func() bool { return !moving() && !cropping.Get() && (selected() || elHovered.Get()) }, func() {
 				mygo.Box().Style(
 					style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
 					style.Radius(radius),
@@ -232,15 +318,38 @@ func (pic *Picture) drawImage(cover bool) {
 					attrs = append(attrs, style.Top(-9))
 				}
 				pressed := mygo.NewSignal(false)
-				var startWinX, startW float32
+				var startWinX, startW, oldW, oldH, oldShare float32
 				var dragging bool
-				h := mygo.Box().Key(i).Style(attrs...).Label("调整图片宽度")
+				cancel := func() {
+					if !dragging {
+						return
+					}
+					dragging = false
+					pressed.Set(false)
+					pic.Width, pic.Height, pic.Share = oldW, oldH, oldShare
+					widthSig.Set(oldW)
+					heightSig.Set(oldH)
+					share.Set(oldShare)
+				}
+				mygo.Watch(mygo.Current().WindowActive().Get, func(on, _ bool) {
+					if !on {
+						cancel()
+					}
+				})
+
+				h := mygo.Box().Key(i).Style(attrs...).Label(locale.ResizeImage())
+				if pic.Edit != nil {
+					pic.Edit.ReadOnly.Lock(h)
+				}
 				h.OnPointer(func(e mygo.PointerEvent) {
 					switch e.Kind {
 					case mygo.PointerPress:
 						if e.Button != 0 {
 							return
 						}
+						selectImage.Focus(mygo.FocusOptions{PreventScroll: true})
+						cancelResize = cancel
+						oldW, oldH, oldShare = pic.Width, pic.Height, pic.Share
 						dragging = true
 						startWinX = e.Window.X
 						startW = el.LayoutBounds().W
@@ -258,6 +367,8 @@ func (pic *Picture) drawImage(cover bool) {
 							curRatio = pic.Width / pic.Height
 						}
 						w := max(48, startW+dx)
+						pic.Share = 0
+						share.Set(0)
 						pic.Width = w
 						widthSig.Set(w)
 						if pic.Height > 0 {
@@ -265,12 +376,21 @@ func (pic *Picture) drawImage(cover bool) {
 							heightSig.Set(pic.Height)
 						}
 					case mygo.PointerRelease, mygo.PointerCancel:
+						if e.Kind == mygo.PointerCancel {
+							cancel()
+							return
+						}
+						if dragging && pic.OnSize != nil && e.Kind == mygo.PointerRelease && (oldW != pic.Width || oldH != pic.Height || oldShare != pic.Share) {
+							pic.OnSize(pic.Width, pic.Height, pic.Share)
+						}
 						dragging = false
 						pressed.Set(false)
 					}
 				})
 				h.Children(func() {
-					mygo.Show(func() bool { return selected() || elHovered.Get() || pressed.Get() }, func() {
+					mygo.Show(func() bool {
+						return !readOnly() && !moving() && !cropping.Get() && (selected() || elHovered.Get()) || pressed.Get()
+					}, func() {
 						mygo.Box().Style(
 							style.Width(10), style.Height(10), style.Radius(5),
 							style.BorderWidth(1), style.BorderColor(rimColor),
@@ -292,6 +412,7 @@ type pictureViewer struct {
 	getTheme                      func() *token.Theme
 	opener                        mygo.Element
 	selectionPress, openOnRelease bool
+	openedAt                      time.Time
 	mounted                       *mygo.Signal[bool]
 	open                          *mygo.Signal[bool]
 	rev                           *mygo.Signal[uint64]
@@ -322,6 +443,7 @@ func newPictureViewer(getTheme func() *token.Theme) *pictureViewer {
 func (s *pictureViewer) bump() { s.rev.Set(s.rev.Peek() + 1) }
 
 func (s *pictureViewer) openViewer() {
+	s.openedAt = mygo.Current().Now()
 	s.viewport = mygo.Point{}
 	s.pressed, s.moved = false, false
 	s.pressedSig.Set(false)
@@ -412,8 +534,8 @@ func (s *pictureViewer) toggleSize() {
 	}
 }
 
-func (s *pictureViewer) mount(opener mygo.Element, bitmap *mygo.Bitmap, src mygo.Rect, label string) {
-	winSize := mygo.Current().Size()
+func (s *pictureViewer) mount(host *ui.FullscreenHost, opener mygo.Element, bitmap *mygo.Bitmap, src mygo.Rect, label string) {
+	paneSize := host.Size()
 	mygo.OnCleanup(func() {
 		if s.cancelHide != nil {
 			s.cancelHide()
@@ -434,12 +556,12 @@ func (s *pictureViewer) mount(opener mygo.Element, bitmap *mygo.Bitmap, src mygo
 	})
 
 	mygo.Show(s.mounted, func() {
-		sz := winSize.Peek()
+		sz := paneSize.Peek()
 		s.viewport = mygo.Point{X: sz.Width, Y: sz.Height}
 		s.pixels = mygo.Point{X: src.W, Y: src.H}
 		s.fitState()
 
-		mygo.Watch(winSize.Get, func(sz, _ mygo.Size) {
+		mygo.Watch(paneSize.Get, func(sz, _ mygo.Size) {
 			vp := mygo.Point{X: sz.Width, Y: sz.Height}
 			if vp != s.viewport {
 				s.viewport = vp
@@ -457,14 +579,14 @@ func (s *pictureViewer) mount(opener mygo.Element, bitmap *mygo.Bitmap, src mygo
 			}
 		})
 
-		mygo.DialogBase(dialogOpen, func(back, panel mygo.Element) {
+		host.Bind(dialogOpen, func(back, panel mygo.Element) {
 			back.Style(
 				mygo.LiveOpacity(s.alpha),
 				style.Background(func() style.Color { return theme.Color(s.getTheme().Colors.Overlay.WithAlpha(.8)) }),
 			)
 			panel.Style(
 				style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip),
-			).Label("图片查看器").Focusable().FocusRing(false).AutoFocus()
+			).Label(locale.ImageViewer()).Focusable().FocusRing(false).AutoFocus()
 
 			panel.OnShortcut(0, mygo.KeyEscape, s.closeViewer)
 			panel.OnShortcut(0, mygo.KeyUp, func() { s.zoom(1.15); s.markActivity() })
@@ -485,7 +607,7 @@ func (s *pictureViewer) mount(opener mygo.Element, bitmap *mygo.Bitmap, src mygo
 				style.Width(style.Fill), style.Height(style.Fill),
 				style.Cursor(func() style.CursorShape {
 					s.rev.Get()
-					sz := winSize.Get()
+					sz := paneSize.Get()
 					w, h := src.W*s.scale, src.H*s.scale
 					if w > sz.Width+.5 || h > sz.Height+.5 {
 						if s.pressedSig.Get() {
@@ -495,7 +617,7 @@ func (s *pictureViewer) mount(opener mygo.Element, bitmap *mygo.Bitmap, src mygo
 					}
 					return style.CursorDefault
 				}),
-			).Label("图片画布")
+			).Label(locale.ImageCanvas())
 
 			canvas.OnScroll(func(e mygo.ScrollEvent) bool {
 				if !s.open.Peek() {
@@ -554,7 +676,7 @@ func (s *pictureViewer) mount(opener mygo.Element, bitmap *mygo.Bitmap, src mygo
 					}
 					s.pressed = false
 					s.pressedSig.Set(false)
-					if !s.moved {
+					if !s.moved && mygo.Current().Now().Sub(s.openedAt) > 300*time.Millisecond {
 						s.closeViewer()
 					}
 				case mygo.PointerCancel:
@@ -572,15 +694,15 @@ func (s *pictureViewer) mount(opener mygo.Element, bitmap *mygo.Bitmap, src mygo
 					style.Position(style.Absolute),
 					style.Left(func() float32 {
 						s.rev.Get()
-						return (winSize.Get().Width-src.W*s.scale)/2 + s.pan.X
+						return (paneSize.Get().Width-src.W*s.scale)/2 + s.pan.X
 					}),
 					style.Top(func() float32 {
 						s.rev.Get()
-						return (winSize.Get().Height-src.H*s.scale)/2 + s.pan.Y
+						return (paneSize.Get().Height-src.H*s.scale)/2 + s.pan.Y
 					}),
 					style.Width(func() float32 { s.rev.Get(); return src.W * s.scale }),
 					style.Height(func() float32 { s.rev.Get(); return src.H * s.scale }),
-				).Role(mygo.RoleImage).Label("查看「" + label + "」").IgnoreInput(true)
+				).Role(mygo.RoleImage).Label(locale.ViewPicture(label)).IgnoreInput(true)
 				image.Draw(func(p *mygo.Painter, dst mygo.Rect) {
 					p.ImageRegion(bitmap, src, dst, mygo.ImageOptions{})
 				})
@@ -608,23 +730,24 @@ func (s *pictureViewer) mountControls() {
 		return 0
 	}, mygo.Animation{Duration: 200 * time.Millisecond, Ease: cubicOut})
 
-	closeBtn = ui.IconButton("x", "关闭查看器", ui.ButtonProps{Variant: ui.ButtonOutline}).Style(
+	closeBtn = ui.IconButton("x", locale.CloseViewer(), ui.ButtonProps{Variant: ui.ButtonOutline}).Style(
 		style.Position(style.Absolute), style.Right(20), style.Top(20), style.Radius(20),
 		mygo.LiveOpacity(ctrlAlpha),
 	).IgnoreInput(controlsHidden).OnHover(closeHovered.Set).OnClick(s.closeViewer)
 
-	bar = mygo.Row().Style(
-		style.Position(style.Absolute), style.Bottom(20), style.AlignSelf(style.Center),
-		style.Align(style.Center), style.Height(44), style.Padding(0, 8, 0, 8), style.Gap(4),
-		mygo.LiveOpacity(ctrlAlpha),
-		style.Dynamic(func() style.Attr { return theme.ShadowAttr(s.getTheme().Shadows.Popover) }),
-	).IgnoreInput(controlsHidden).OnHover(barHovered.Set)
+	mygo.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(20), style.Justify(style.Center)).PassThrough(true).Children(func() {
+		bar = mygo.Row().Style(
+			style.Align(style.Center), style.Height(44), style.Padding(0, 8, 0, 8), style.Gap(4),
+			mygo.LiveOpacity(ctrlAlpha),
+			style.Dynamic(func() style.Attr { return theme.ShadowAttr(s.getTheme().Shadows.Popover) }),
+		).IgnoreInput(controlsHidden).OnHover(barHovered.Set)
+	})
 	theme.SurfaceFunc(bar,
 		func() style.Color { return theme.Color(s.getTheme().Colors.Popover) },
 		func() float32 { return 12 },
 	)
 	bar.Children(func() {
-		ui.IconButton("zoom-out", "缩小", ui.ButtonProps{
+		ui.IconButton("zoom-out", locale.ZoomOut(), ui.ButtonProps{
 			Variant:      ui.ButtonGhost,
 			Size:         ui.SizeSM,
 			DisabledWhen: func() bool { s.rev.Get(); return s.scale <= .1001 },
@@ -638,21 +761,21 @@ func (s *pictureViewer) mountControls() {
 			style.TextColor(func() style.Color { return theme.Color(s.getTheme().Colors.Foreground) }),
 		)
 
-		ui.IconButton("zoom-in", "放大", ui.ButtonProps{
+		ui.IconButton("zoom-in", locale.ZoomIn(), ui.ButtonProps{
 			Variant:      ui.ButtonGhost,
 			Size:         ui.SizeSM,
 			DisabledWhen: func() bool { s.rev.Get(); return s.scale >= 4.9999 },
 		}).OnClick(func() { s.zoom(1.15); s.markActivity() })
 
-		ui.IconButton("fit-page", "原始尺寸", ui.ButtonProps{
+		ui.IconButton("fit-page", locale.ActualSize(), ui.ButtonProps{
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSM,
 		}).Label(func() string {
 			s.rev.Get()
 			if s.original {
-				return "适应页面"
+				return locale.FitToPage()
 			}
-			return "原始尺寸"
+			return locale.ActualSize()
 		}).OnClick(func() { s.toggleSize(); s.markActivity() })
 	})
 }
@@ -666,6 +789,7 @@ type FileView uint8
 const (
 	FileCard FileView = iota
 	FilePreview
+	FileInline
 )
 
 // File serves as a card, preview, or inline attachment. Set Data for an embedded file or Source for a video path/URL.
@@ -676,7 +800,9 @@ type File struct {
 	Data               []byte
 	Poster             *mygo.Bitmap
 	View               FileView
+	OnView             func(FileView)
 	Open               func()
+	SaveAs             func()
 	// OpenVideo supplies a decoder to the view. It owns and closes the returned player on unmount.
 	OpenVideo func() (*mygo.VideoPlayer, error)
 }
@@ -726,19 +852,29 @@ func (f *File) inline(v *inlineView) {
 }
 
 func (f *File) draw(v blockView) {
+	if f.View == FileInline {
+		RichText{{Object: f}}.View()
+		return
+	}
 	open := mygo.NewSignal(f.View == FilePreview)
 	box := mygo.Column().Style(
 		style.Width(style.Fill), style.MinWidth(0), style.Radius(6), style.BorderWidth(1),
 		style.BorderColor(func() style.Color { return theme.Color(v.theme().Colors.Border) }),
 		style.Overflow(style.Clip),
 	)
+	box.Group().Style(style.MaxWidth(func() float32 {
+		if open.Get() {
+			return 1e6
+		}
+		return 400
+	}))
 	box.Children(func() {
-		mygo.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(7, 10), style.Gap(10)).Children(func() {
-			name := icon.Name("paperclip")
+		mygo.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.MinHeight(64), style.Padding(7, 14), style.Gap(10), style.Align(style.Center)).Children(func() {
+			name := icon.Name("file-text")
 			if f.video() {
 				name = "play"
 			}
-			icon.Glyph(name, 19, style.Transparent).Style(
+			icon.Glyph(name, 28, style.Transparent).Style(
 				style.TextColor(func() style.Color { return theme.Color(v.theme().Colors.Link) }),
 			)
 			mygo.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
@@ -747,27 +883,36 @@ func (f *File) draw(v blockView) {
 				if size == 0 {
 					size = int64(len(f.Data))
 				}
-				details := strings.ToUpper(strings.TrimPrefix(path.Ext(f.String()), "."))
-				if size > 0 {
-					details += " · " + byteSize(size)
-				}
+				details := byteSize(size)
 				mygo.Text(details).Style(
 					style.FontSize(12),
 					style.TextColor(func() style.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
 				)
 			})
-			if f.Open != nil {
-				tool("打开").OnClick(func() {
-					f.Open()
+			if f.Open != nil || f.SaveAs != nil {
+				mygo.Row().Style(style.Align(style.Center), style.Gap(3), style.Opacity(0), style.GroupHover(style.Opacity(1)), style.GroupFocusWithin(style.Opacity(1))).Children(func() {
+					if f.SaveAs != nil {
+						ui.IconButton("download", locale.SaveTo()).OnClick(f.SaveAs)
+					}
+					if f.Open != nil {
+						ui.IconButton("folder-open", locale.Open()).OnClick(f.Open)
+					}
 				})
 			}
-			toolFunc(func() string {
+			ui.IconButton("eye", locale.Preview(), ui.ButtonProps{Variant: ui.ButtonGhost, SelectedWhen: open.Get}).Label(func() string {
 				if open.Get() {
-					return "收起预览"
+					return locale.HidePreview()
 				}
-				return "预览"
+				return locale.Preview()
 			}).OnClick(func() {
 				open.Set(!open.Peek())
+				if f.OnView != nil {
+					if open.Peek() {
+						f.OnView(FilePreview)
+					} else {
+						f.OnView(FileCard)
+					}
+				}
 			})
 		})
 		mygo.Show(open, func() {
@@ -834,16 +979,16 @@ func (f *File) player(r renderer) {
 				}
 			})
 		})
-		mygo.Row().Style(style.Gap(8), style.Padding(4, 8)).Children(func() {
+		mygo.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(4, 8)).Children(func() {
 			isPlaying := func() bool {
 				p := playerSig.Get()
 				return p != nil && p.Playing()
 			}
 			playLabel := func() string {
 				if isPlaying() {
-					return "暂停"
+					return locale.Pause()
 				}
-				return "播放"
+				return locale.Play()
 			}
 			playBtn := ui.Button("", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS}).Label(playLabel)
 			playBtn.Style(style.Width(style.Auto), style.PaddingStart(6), style.PaddingEnd(8))
@@ -886,6 +1031,10 @@ func (f *File) player(r renderer) {
 				p := playerSig.Get()
 				return p != nil && p.Duration() > 0
 			}, func() {
+				p := playerSig.Peek()
+				position := mygo.NewSignal[float64](0).OwnedWrite()
+				mygo.Watch(func() float64 { return p.Position().Seconds() }, func(pos, _ float64) { position.Set(pos) })
+				ui.Slider(position, 0, mygo.Untrack(p.Duration).Seconds(), ui.SliderProps{AriaLabel: locale.PlaybackPosition()}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).OnChange(func() { p.Seek(time.Duration(position.Peek() * float64(time.Second))) })
 				mygo.Text(func() string {
 					p := playerSig.Get()
 					if p == nil || p.Duration() <= 0 {

@@ -15,7 +15,21 @@ const (
 	FieldSM
 )
 
+// SelectList lets a large or asynchronous data source mount only its
+// visible options. Item uses the same checked state, focus and selection
+// handling as a static Select option. A search field can highlight an option
+// without taking focus from the field and commit it with Choose.
+type SelectList struct {
+	Panel  mygo.Element
+	Item   func(value string, highlighted func() bool, preview func()) mygo.Element
+	Choose func(value string)
+}
+
 type FieldProps struct {
+	// OptionList replaces the static list when Select loads options on demand.
+	OptionList func(SelectList)
+	// OptionLabel formats a Select option for display without changing its stored value.
+	OptionLabel func(string) string
 	Size        FieldSize
 	AriaLabel   string
 	Placeholder string
@@ -144,8 +158,14 @@ func fieldFace(el mygo.Element, curTheme func() *token.Theme, p FieldProps, isIn
 // option selection, arrow keys and dismissal. Attach OnChange on the returned trigger.
 func Select(value *mygo.Signal[string], options []string, props ...FieldProps) mygo.Element {
 	p := controlOption(props)
-	p.Disabled = p.Disabled || value == nil || len(options) == 0
+	p.Disabled = p.Disabled || value == nil || (len(options) == 0 && p.OptionList == nil)
 	value = controlSignal(value)
+	label := func(id string) string {
+		if id != "" && p.OptionLabel != nil {
+			return p.OptionLabel(id)
+		}
+		return id
+	}
 	sel := mygo.SelectBase(value)
 	el := sel.Trigger
 	if !el.Valid() {
@@ -164,7 +184,7 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 		s.Height(func() s.Length { return s.Px(fieldHeight(curTheme().Geo, p.Size)) }),
 		s.PaddingStart(10), s.PaddingEnd(8), s.Gap(6),
 	).Label(func() string {
-		return controlName(p.AriaLabel, controlName(value.Get(), p.Placeholder))
+		return controlName(p.AriaLabel, controlName(label(value.Get()), p.Placeholder))
 	})
 	if !p.Disabled {
 		el.Style(s.Cursor(s.CursorPointer))
@@ -176,7 +196,7 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 	)
 
 	el.Children(func() {
-		mygo.Text(func() string { return controlName(value.Get(), p.Placeholder) }).Style(
+		mygo.Text(func() string { return controlName(label(value.Get()), p.Placeholder) }).Style(
 			s.SingleLine(true), s.MinWidth(0), s.Grow(1),
 			s.Dynamic(func() s.Attr {
 				if value.Get() == "" {
@@ -190,11 +210,67 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 		).AccessHidden(true)
 	})
 	winSize := mygo.Current().Size()
+	place := mygo.Placement{Side: mygo.SideBottom, Align: s.Start, Offset: 4, MatchWidth: true}
+	if p.OptionList != nil {
+		place.Align, place.MatchWidth = s.End, false
+	}
 	sel.Popup(func(panel mygo.Element) {
 		mg := mygo.Untrack(curTheme).Geo.ResolvedMenu()
+		panel.Style(s.Direction(s.Vertical),
+			s.Dynamic(func() s.Attr { return MenuText(curTheme().Geo.ResolvedMenu()) }),
+			s.Dynamic(func() s.Attr { return theme.ShadowAttr(curTheme().Shadows.Popover) }))
+		theme.SurfaceFunc(panel,
+			func() s.Color { return theme.Color(curTheme().Colors.Popover) },
+			func() float32 { return curTheme().Geo.ResolvedMenu().Radius },
+		)
+		optionRow := func(option string, highlighted func() bool, preview func()) mygo.Element {
+			item := sel.Item(option)
+			active := func() bool { return item.Focused() || highlighted != nil && highlighted() }
+			inkFn := func() s.Color {
+				cur := curTheme()
+				if active() {
+					return theme.Color(cur.Colors.AccentForeground)
+				}
+				return theme.Color(cur.Colors.Foreground)
+			}
+			item.Label(func() string { return label(option) }).Style(
+				s.Direction(s.Horizontal), s.Align(s.Center),
+				s.Height(mg.RowHeight), s.NoShrink(true),
+				s.PaddingX(mg.PaddingX), s.Gap(mg.Gap),
+				s.Cursor(s.CursorPointer),
+				s.TextColor(inkFn),
+			)
+			item.Style(s.Radius(mg.RowRadius))
+			item.MaterialFunc(func() mygo.Material {
+				if !active() {
+					return nil
+				}
+				return theme.ContinuousFill(theme.Color(curTheme().Colors.Accent))
+			})
+			item.Children(func() {
+				mygo.Text(func() string { return label(option) }).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				if preview != nil {
+					preview()
+				}
+				mygo.Show(func() bool { return value.Get() == option }, func() {
+					icon.Glyph("check", min(14, mg.IconSize), s.Color{}).AccessHidden(true)
+				})
+			})
+			return item
+		}
+		if p.OptionList != nil {
+			PopoverContent(func() {
+				p.OptionList(SelectList{Panel: panel, Item: optionRow, Choose: func(option string) {
+					sel.Close()
+					if value.Peek() != option {
+						value.Set(option)
+						el.SetChanged()
+					}
+				}})
+			})
+			return
+		}
 		panel.Style(
-			s.Direction(s.Vertical),
-			s.FontSize(func() float32 { return curTheme().Geo.ResolvedMenu().FontSize }),
 			s.Height(func() s.Length {
 				curMG := curTheme().Geo.ResolvedMenu()
 				return s.Px(2*curMG.Padding + float32(len(options))*curMG.RowHeight)
@@ -202,48 +278,15 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 			s.MaxHeight(func() s.Length {
 				return s.Px(max(80, min(320, winSize.Get().Height-24)))
 			}),
-			s.Dynamic(func() s.Attr { return theme.ShadowAttr(curTheme().Shadows.Popover) }),
-		)
-		theme.SurfaceFunc(panel,
-			func() s.Color { return theme.Color(curTheme().Colors.Popover) },
-			func() float32 { return curTheme().Geo.ResolvedMenu().Radius },
 		)
 		ScrollArea(nil, func() {
-			for _, opt := range options {
-				option := opt
-				item := sel.Item(option)
-				inkFn := func() s.Color {
-					cur := curTheme()
-					if item.Focused() {
-						return theme.Color(cur.Colors.AccentForeground)
-					}
-					return theme.Color(cur.Colors.Foreground)
-				}
-				item.Label(option).Style(
-					s.Direction(s.Horizontal), s.Align(s.Center),
-					s.Height(mg.RowHeight), s.NoShrink(true),
-					s.PaddingX(mg.PaddingX), s.Gap(mg.Gap),
-					s.Cursor(s.CursorPointer),
-					s.TextColor(inkFn),
-				)
-				item.Style(s.Radius(mg.RowRadius))
-				item.MaterialFunc(func() mygo.Material {
-					if !item.Focused() {
-						return nil
-					}
-					return theme.ContinuousFill(theme.Color(curTheme().Colors.Accent))
-				})
-				item.Children(func() {
-					mygo.Text(option).Style(s.Grow(1), s.SingleLine(true))
-					mygo.Show(func() bool { return value.Get() == option }, func() {
-						icon.Glyph("check", min(14, mg.IconSize), s.Color{}).AccessHidden(true)
-					})
-				})
+			for _, option := range options {
+				optionRow(option, nil, nil)
 			}
 		}, ScrollAreaProps{
 			PaddingWhen: func() float32 { return curTheme().Geo.ResolvedMenu().Padding },
 			RadiusWhen:  func() float32 { return curTheme().Geo.ResolvedMenu().Radius },
 		}).Style(s.Grow(1), s.MinHeight(0)).Role(mygo.RoleNone)
-	}, mygo.Placement{Side: mygo.SideBottom, Align: s.Start, Offset: 4, MatchWidth: true})
+	}, place)
 	return el
 }

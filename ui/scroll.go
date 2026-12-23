@@ -13,6 +13,9 @@ import (
 // Radius keeps the thumb on the straight part of the edge. Padding is the
 // content's inset on all sides. The thumb reserves additional room on overflow.
 type ScrollAreaProps struct {
+	// ContainScroll keeps the wheel inside a nested list at its limits.
+	// A list that fits does not intercept its parent's scroll.
+	ContainScroll   bool
 	Radius, Padding float32
 	RadiusWhen      func() float32
 	PaddingWhen     func() float32
@@ -28,6 +31,21 @@ func ScrollArea(state *mygo.ScrollState, body func(), props ...ScrollAreaProps) 
 		return area
 	}
 	p := controlOption(props)
+	if p.ContainScroll {
+		if state == nil {
+			state = mygo.NewScrollState()
+		}
+		area.OnScroll(func(ev mygo.ScrollEvent) bool {
+			// Let MyGo handle the motion. Only consume outward deltas at
+			// an edge, before they can scroll the surrounding form.
+			height := mygo.Untrack(state.MaxY)
+			if height <= 1 {
+				return false
+			}
+			y := mygo.Untrack(state.Y)
+			return ev.DY < 0 && y <= 0 || ev.DY > 0 && y >= height
+		})
+	}
 	radiusFn := func() float32 {
 		if p.RadiusWhen != nil {
 			return p.RadiusWhen()

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imuxin/mygo-quietui/document"
+
 	"github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/board"
@@ -23,7 +25,7 @@ func (g *gallery) folderHome(id string, paneSize mygo.Reader[mygo.Size]) {
 	root := mygo.Column().Key(id).Style(
 		style.Width(style.Fill), style.MinWidth(0), style.Gap(20), style.Padding(16, 24, 32),
 	).ContextMenu(s.viewMenu)
-	s.order.TrackPage(root)
+	s.orders.Global.TrackPage(root)
 	openItem := func(item folder.Item) { g.openItem(s, item, c.Now()) }
 	isEmpty := func() bool {
 		g.collectionRevSig.Get()
@@ -46,7 +48,7 @@ func (g *gallery) folderHome(id string, paneSize mygo.Reader[mygo.Size]) {
 				Library:        &s.library,
 				FolderID:       id,
 				List:           list,
-				Order:          s.order,
+				Order:          *s.orders.For(id),
 				Width:          initialWidth,
 				OnOpenFolder:   func(childID string) { openItem(folder.Item{ID: childID, IsFolder: true}) },
 				OnOpenDocument: func(docID string) { openItem(folder.Item{ID: docID}) },
@@ -83,7 +85,7 @@ type folderWorkspace struct {
 	// markdown marks the documents made or imported as Markdown files.
 	markdown map[string]bool
 	list     bool
-	order    folder.Order
+	orders   folder.Orders
 	nextID   int
 
 	listSig       *mygo.Signal[bool]
@@ -136,14 +138,19 @@ func (g *gallery) openItem(s *folderWorkspace, item folder.Item, now time.Time) 
 // document without a story opens in the editing dialog over its folder.
 func (g *gallery) openItemAt(s *folderWorkspace, item folder.Item, now time.Time, row string) {
 	if item.ID != "" {
-		s.order.HoldVisit(item, s.library.Visit(item, now))
+		parent, _ := s.parentOf(item)
+		s.orders.For(parent).HoldVisit(item, s.library.Visit(item, now))
 	}
 	if item.IsFolder {
 		g.navigate(galleryRoute{pageID: homeID, folderID: item.ID, row: row})
 		return
 	}
 	if doc := s.library.LookupDocument(item.ID); doc != nil {
-		if story := s.storyID[item.ID]; story != "" {
+		story := s.storyID[item.ID]
+		if story == "" && s.isMarkdown(item.ID) {
+			story = g.markdownStory(doc)
+		}
+		if story != "" {
 			g.navigate(galleryRoute{pageID: story, folderID: doc.FolderID, row: row})
 			return
 		}
@@ -194,7 +201,11 @@ func (s *folderWorkspace) editDialog(openFolder func(string), onMutate func()) {
 						style.MaxHeight(180),
 					).Label(note.Title)
 				}
-				quiet.Textarea(s.draftBodySig, quiet.FieldProps{AriaLabel: "正文", Placeholder: "正文"})
+				if d.markdown || s.isMarkdown(d.item.ID) {
+					document.MarkdownEditor(s.draftBodySig).Style(style.Height(260), style.Grow(0))
+				} else {
+					quiet.Textarea(s.draftBodySig, quiet.FieldProps{AriaLabel: "正文", Placeholder: "正文"})
+				}
 			},
 			Footer: func() {
 				quiet.Button("取消", quiet.ButtonProps{Variant: quiet.ButtonGhost}).OnClick(func() {
@@ -440,3 +451,14 @@ func folderMotionStory(study *folder.Library) {
 		})
 	})
 }
+
+func (s *folderWorkspace) newID(prefix string) string {
+	s.nextID++
+	return fmt.Sprintf("%s-%d", prefix, s.nextID)
+}
+func (s *folderWorkspace) setStory(id, story string)           { s.storyID[id] = story }
+func (s *folderWorkspace) document(id string) *folder.Document { return s.library.LookupDocument(id) }
+func (s *folderWorkspace) isMarkdown(id string) bool           { return s.markdown[id] }
+
+func (s *folderWorkspace) forgetOrder(id string)     { s.orders.Forget(id) }
+func (s *folderWorkspace) storyFor(id string) string { return s.storyID[id] }

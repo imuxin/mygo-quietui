@@ -10,6 +10,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // editor/grid.rs and core::add_column measure the content column, excluding
@@ -82,6 +83,10 @@ func (g Grid) columns(v blockView) {
 	isFolded := func() bool {
 		bRev.Get()
 		return b.Folded
+	}
+	var locked ui.ReadOnly
+	if g.Editor != nil {
+		locked = g.Editor.ReadOnly
 	}
 	checkReadOnly := func() bool {
 		switch cur := b.Content.(type) {
@@ -165,7 +170,7 @@ func (g Grid) columns(v blockView) {
 		).OnHover(gridHovered.Set)
 
 		mygo.Watch(func() bool {
-			return !horizontal() || isReadOnly()
+			return !horizontal() || isReadOnly() || locked.Active()
 		}, func(disable, _ bool) {
 			if disable && s.resizing.Peek() != nil {
 				s.resizing.Set(nil)
@@ -173,7 +178,7 @@ func (g Grid) columns(v blockView) {
 		})
 
 		active := func() bool {
-			return !isReadOnly() && (gridHovered.Get() || grid.FocusWithin())
+			return (gridHovered.Get() || grid.FocusWithin()) && !isReadOnly() && !locked.Active()
 		}
 
 		doInsert := func(at int) {
@@ -186,6 +191,9 @@ func (g Grid) columns(v blockView) {
 			s.rev.Set(s.rev.Peek() + 1)
 			b.bump()
 			v.bumpTree()
+			if g.Editor != nil && g.Editor.Commit != nil {
+				g.Editor.Commit(b.Children)
+			}
 		}
 
 		grid.Children(func() {
@@ -238,8 +246,14 @@ func (g Grid) columns(v blockView) {
 						if child == s.inserted {
 							r.editFocus = s.focusText
 						}
-						one := Blocks{child}
-						r.blocks(&one)
+						if g.Editor != nil && g.Editor.DrawColumn != nil {
+							g.Editor.DrawColumn(child, func() bool { return horizontal() && indexOf() > 0 })
+						} else if g.Editor != nil && g.Editor.Draw != nil {
+							g.Editor.Draw(child)
+						} else {
+							one := Blocks{child}
+							r.blocks(&one)
+						}
 						mygo.Show(active, func() {
 							mygo.Box().Key("column wash").Style(
 								style.Position(style.Absolute), style.Left(-4), style.Right(-4), style.Top(-4), style.Bottom(-4),
@@ -272,6 +286,7 @@ func (g Grid) columns(v blockView) {
 								style.Position(style.Absolute), style.Right(-columnGap), style.Top(0), style.Bottom(0),
 								style.Width(columnGap), style.MinHeight(26),
 							)
+							locked.Hide(strip)
 							s.gap(v, strip, child, indexOf, true, gridWidth.Peek, doInsert)
 						})
 					})
@@ -289,6 +304,7 @@ func (g Grid) columns(v blockView) {
 								return style.Of(style.ColumnStart(int16(2*idx+2)), style.RowStart(1))
 							}),
 						)
+						locked.Hide(strip)
 						s.gap(v, strip, child, indexOf, false, gridWidth.Peek, doInsert)
 					})
 				})
@@ -376,7 +392,7 @@ func (s *columnMotion) gap(v blockView, strip mygo.Element, child *Block, indexO
 				style.Position(style.Absolute), style.Top(-15), style.Left(2),
 				style.Width(16), style.Height(16), style.ZIndex(1), style.Cursor(style.CursorPointer),
 			).Label(func() string {
-				return fmt.Sprintf("在第 %d 栏后新增分栏", indexOf()+1)
+				return locale.AddLayoutAfter(indexOf() + 1)
 			}).OnHover(pinHovered.Set).OnClick(func() {
 				if idx := indexOf(); idx >= 0 {
 					onInsert(idx + 1)
@@ -414,7 +430,7 @@ func (s *columnMotion) gap(v blockView, strip mygo.Element, child *Block, indexO
 					})
 				})
 			})
-			ui.Tooltip(pin, "新增分栏", ui.TooltipProps{Side: ui.TooltipAbove})
+			ui.Tooltip(pin, locale.AddColumn(), ui.TooltipProps{Side: ui.TooltipAbove})
 		})
 
 		if last {
@@ -423,17 +439,53 @@ func (s *columnMotion) gap(v blockView, strip mygo.Element, child *Block, indexO
 
 		edgePressed := mygo.NewSignal(false)
 		var prevWinX, remainder float32
+		var initial []float32
+		commit := func() {
+			if g, ok := b.Content.(Grid); ok && g.Editor != nil && g.Editor.Commit != nil {
+				g.Editor.Commit(b.Children)
+			}
+		}
 		edge := mygo.Box().Key("column resize").Style(
 			style.Position(style.Absolute), style.Left(4), style.Right(4), style.Top(0), style.Bottom(0),
 			style.Cursor(style.CursorResizeColumn),
 		).Label(func() string {
-			return fmt.Sprintf("调整第 %d 栏宽度", indexOf()+1)
+			return locale.ResizeLayoutColumn(indexOf() + 1)
 		})
 
+		cancel := func() {
+			if !edgePressed.Peek() {
+				return
+			}
+			if len(initial) == len(b.Children) {
+				for i, col := range b.Children {
+					setColumnRatio(col, initial[i])
+				}
+				b.bump()
+			}
+			edgePressed.Set(false)
+			remainder = 0
+			s.resizing.Set(nil)
+		}
+		mygo.Watch(mygo.Current().WindowActive().Get, func(on, _ bool) {
+			if !on {
+				cancel()
+			}
+		})
+		edge.Focusable().TabStop(false).FocusRing(false).OnShortcut(0, mygo.KeyEscape, cancel)
 		edge.OnPointer(func(e mygo.PointerEvent) {
 			switch e.Kind {
 			case mygo.PointerPress:
 				if e.Button != 0 {
+					return
+				}
+				edge.Focus(mygo.FocusOptions{PreventScroll: true})
+				initial = columnShares(b.Children)
+				if e.Clicks >= 2 {
+					for _, col := range b.Children {
+						setColumnRatio(col, 1/float32(len(b.Children)))
+					}
+					b.bump()
+					commit()
 					return
 				}
 				edgePressed.Set(true)
@@ -478,6 +530,16 @@ func (s *columnMotion) gap(v blockView, strip mygo.Element, child *Block, indexO
 				s.rev.Set(s.rev.Peek() + 1)
 				b.bump()
 			case mygo.PointerRelease, mygo.PointerCancel:
+				if !edgePressed.Peek() {
+					return
+				}
+				if e.Kind == mygo.PointerCancel {
+					cancel()
+					return
+				}
+				if !slices.Equal(initial, columnShares(b.Children)) {
+					commit()
+				}
 				edgePressed.Set(false)
 				remainder = 0
 				if s.resizing.Peek() == child {

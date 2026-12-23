@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
@@ -240,6 +241,15 @@ type Segment struct {
 
 // Segmented presents a single-choice radio group.
 func Segmented(selected *mygo.Signal[int], segments []Segment, props ...ControlProps) mygo.Element {
+	return segmented(selected, segments, false, props...)
+}
+
+// EqualSegments distributes the available width evenly between choices.
+func EqualSegments(selected *mygo.Signal[int], segments []Segment, props ...ControlProps) mygo.Element {
+	return segmented(selected, segments, true, props...)
+}
+
+func segmented(selected *mygo.Signal[int], segments []Segment, equal bool, props ...ControlProps) mygo.Element {
 	p := controlOption(props)
 	p.Disabled = p.Disabled || selected == nil || len(segments) == 0
 	selected = controlSignal(selected)
@@ -251,8 +261,23 @@ func Segmented(selected *mygo.Signal[int], segments []Segment, props ...ControlP
 	curTheme := theme.Bound()
 	track.Style(
 		s.Direction(s.Horizontal),
-		s.AlignSelf(s.Start), s.Align(s.Center), s.Padding(3),
-		s.Height(func() s.Length { return s.Px(curTheme().Geo.ControlHeight) }),
+		// The selection fills the padded track, even if a parent adjusts its height.
+		s.AlignSelf(s.Start), s.Align(s.Stretch), s.Padding(3.5, 3),
+		s.Dynamic(func() s.Attr {
+			g := curTheme().Geo
+			role := g.Segment
+			a := s.Of(s.Height(cmp.Or(role.Height, g.ControlHeight)), s.FontSize(cmp.Or(role.FontSize, g.Body)))
+			if role.Family != "" {
+				a = s.Of(a, s.Font(role.Family))
+			}
+			if role.FontWeight > 0 {
+				a = s.Of(a, s.FontWeight(s.Weight(role.FontWeight)))
+			}
+			if role.LineHeight > 0 {
+				a = s.Of(a, s.FixedLineHeight(role.LineHeight))
+			}
+			return a
+		}),
 	).Label(p.AriaLabel)
 	if p.Disabled {
 		setControlAvailability(track, true)
@@ -266,6 +291,9 @@ func Segmented(selected *mygo.Signal[int], segments []Segment, props ...ControlP
 			idx := i
 			segCopy := seg
 			el := parts.Segment()
+			if equal {
+				el.Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
+			}
 			el.Label(controlName(segCopy.AriaLabel, controlName(segCopy.Label, string(segCopy.Icon))))
 			disabled := p.Disabled || segCopy.Disabled
 			if !p.Disabled {
@@ -277,10 +305,7 @@ func Segmented(selected *mygo.Signal[int], segments []Segment, props ...ControlP
 				s.Dynamic(func() s.Attr {
 					t := curTheme()
 					fg := theme.Color(t.Colors.Foreground)
-					attrs := []s.Attr{
-						s.Height(t.Geo.ControlHeight - 7),
-						s.FontSize(t.Geo.Body),
-					}
+					var attrs []s.Attr
 					if idx == selected.Get() {
 						attrs = append(attrs,
 							s.TextColor(fg),

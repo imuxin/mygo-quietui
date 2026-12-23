@@ -15,7 +15,7 @@ func (g *gallery) documentStories(week *database.Table, guide *board.State) []st
 			board.Block(guide, board.Props{Label: ref.Name, Height: ref.Height}).Key(ref.Source)
 		},
 		Database: func(ref document.Embed) {
-			database.Block(week, database.Props{View: ref.View, Height: ref.Height}).Key(ref.Source)
+			database.Block(week, database.Props{EditColumns: true, View: ref.View, Height: ref.Height}).Key(ref.Source)
 		},
 	}
 	var pages map[string]*document.Page

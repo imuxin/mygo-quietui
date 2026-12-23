@@ -66,6 +66,7 @@ func (f *editFocus) claim() bool {
 }
 
 type renderer struct {
+	reader          *catalogue
 	getTheme        func() *token.Theme
 	page            *Page
 	ink             func() style.Color
@@ -77,8 +78,10 @@ type renderer struct {
 	numbers         func() map[*Block]string
 	editFocus       *editFocus
 	editTable       *Table
+	cellSelection   *tableSelection
 	editDrag        func(mygo.PointerEvent)
 	editPaneFocused func() bool
+	focusGrid       func()
 	drag            *blockMotion
 	parent          *Block
 	treeRev         *mygo.Signal[uint64]
@@ -164,7 +167,7 @@ func (p *Page) view(opts *mygo.Signal[ViewOptions], vp *readingViewport) mygo.El
 	}
 	page.Children(func() {
 		if p.Cover != nil {
-			p.Cover.drawImage(true)
+			p.Cover.drawImage(true, nil)
 		}
 		mygo.Column().Style(style.Width(style.Fill), style.MaxWidth(820), style.Padding(24, 18, 32, 8)).Children(func() {
 			titleRow := mygo.Row().Style(style.Padding(0, 0, 0, blockGutter), style.Margin(0, 0, 20, 0), style.Gap(10))
@@ -266,7 +269,7 @@ func (r renderer) blocks(listPtr *Blocks) mygo.Element {
 	if r.cell {
 		r.drag = nil // Table cells have their own native range gesture.
 	}
-	root := r.drag == nil && !r.compact && !r.cell
+	root := r.reader == nil && r.drag == nil && !r.compact && !r.cell
 	if root {
 		rootPtr := listPtr
 		if r.page != nil {
@@ -320,6 +323,9 @@ func (r renderer) blocks(listPtr *Blocks) mygo.Element {
 			}
 			number := nums[b]
 			above, below := float32(13), float32(13)
+			if r.reader != nil {
+				above, below = r.reader.Gap, r.reader.Gap
+			}
 			heading, isHeading := blockHeading(b.Content)
 			if isHeading {
 				b.revision().Get()
@@ -327,7 +333,7 @@ func (r renderer) blocks(listPtr *Blocks) mygo.Element {
 				if level <= hideBelow {
 					hideBelow = 0
 				}
-				m := headingStyle(level)
+				m := r.heading(level)
 				above, below = m.above, m.below
 			}
 			if order, ok := b.Content.(interface{ sequenceStart() int }); ok {
@@ -381,7 +387,7 @@ func (r renderer) blocks(listPtr *Blocks) mygo.Element {
 	}
 
 	list.Children(func() {
-		mygo.For(func() []*Block { return flow.Get().visible }, func(b *Block) *Block { return b }, func(b *Block) {
+		draw := func(b *Block) {
 			v := blockView{
 				renderer: r,
 				b:        b,
@@ -407,13 +413,37 @@ func (r renderer) blocks(listPtr *Blocks) mygo.Element {
 				)
 			}
 			row := mygo.Column().Key(b).Style(rowAttrs...)
+			if r.reader != nil {
+				if _, ok := blockHeading(b.Content); ok {
+					r.reader.rows[b] = row
+					mygo.OnCleanup(func() {
+						if r.reader.rows[b] == row {
+							delete(r.reader.rows, b)
+						}
+					})
+				}
+			}
 			paragraphOpacity(row, r.paragraphFocus)
 			if r.paragraphFocus != nil {
 				parentPF := r.paragraphFocus
 				v.paragraphFocus = func() bool { return parentPF() && row.FocusWithin() }
 			}
 			if r.drag == nil {
-				row.Children(func() { v.drawBody() })
+				row.Children(func() {
+					v.drawBody()
+					if r.reader != nil {
+						h, heading := blockHeading(b.Content)
+						if heading || len(b.Children) > 0 && kindForDrag(b) != dragGrid && kindForDrag(b) != dragColumn {
+							hover := mygo.NewSignal(false)
+							row.OnHover(hover.Set)
+							height := r.reader.LineHeight
+							if heading {
+								height = r.heading(h.Level).height
+							}
+							v.foldControl(0, height, func() bool { return true }, hover.Get, func() string { b.revision().Get(); return b.Text.String() }, nil)
+						}
+					}
+				})
 				return
 			}
 
@@ -482,7 +512,12 @@ func (r renderer) blocks(listPtr *Blocks) mygo.Element {
 			})
 			motion.registerRow(part)
 			mygo.OnCleanup(func() { motion.unregisterRow(part) })
-		})
+		}
+		if r.reader != nil && r.reader.Virtualize && r.parent == nil && !r.cell && !r.compact {
+			r.virtualRows(flow, draw)
+		} else {
+			mygo.For(func() []*Block { return flow.Get().visible }, func(b *Block) *Block { return b }, draw)
+		}
 		if root {
 			r.drag.drawOverlays()
 		}

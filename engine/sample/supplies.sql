@@ -1,0 +1,11 @@
+PRAGMA page_size=1024;
+CREATE TABLE _tables(id INTEGER PRIMARY KEY,name TEXT,position INTEGER,next_auto INTEGER);
+CREATE TABLE _fields(id INTEGER PRIMARY KEY,table_id INTEGER,table_name TEXT,name TEXT,position INTEGER,type TEXT,options TEXT,description TEXT);
+CREATE TABLE _views(id INTEGER PRIMARY KEY,table_id INTEGER,table_name TEXT,name TEXT,position INTEGER,type TEXT,config TEXT);
+CREATE TABLE _meta(key TEXT PRIMARY KEY,value TEXT);
+INSERT INTO _meta VALUES ('app','Quiet.md'),('format','2');
+INSERT INTO _tables VALUES (1,'出行物资',0,6);
+INSERT INTO _fields VALUES (2,1,'出行物资','名称',0,'text','{}',''),(3,1,'出行物资','分类',1,'single_select','{"options":[{"name":"露营","color":2},{"name":"摄影","color":5},{"name":"补给","color":3}]}',''),(4,1,'出行物资','数量',2,'number','{}',''),(5,1,'出行物资','已装包',3,'checkbox','{}','');
+INSERT INTO _views VALUES (6,1,'出行物资','表格',0,'grid','{"widths":{"2":212,"3":152}}'),(7,1,'出行物资','按分类',1,'grid','{"groups":[{"field":3}]}');
+CREATE TABLE 出行物资(id INTEGER PRIMARY KEY,_order TEXT,名称 TEXT,分类 TEXT,数量 INTEGER,已装包 INTEGER);
+INSERT INTO 出行物资 VALUES (1,'a0','双人帐篷','露营',1,1),(2,'a1','睡袋','露营',2,1),(3,'a2','相机电池','摄影',3,0),(4,'a3','三脚架','摄影',1,1),(5,'a4','饮用水','补给',4,0);

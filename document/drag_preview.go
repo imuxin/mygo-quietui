@@ -431,7 +431,7 @@ func (m *blockMotion) drawOverlays() {
 	mygo.Show(m.imgLineVisSig, func() {
 		mygo.Box().Key("image insertion").Style(
 			style.Position(style.Absolute),
-			style.Left(func() float32 { return m.imgLineRectSig.Get().X }),
+			style.ZIndex(100), style.Left(func() float32 { return m.imgLineRectSig.Get().X }),
 			style.Top(func() float32 { return m.imgLineRectSig.Get().Y }),
 			style.Width(func() float32 { return m.imgLineRectSig.Get().W }),
 			style.Height(func() float32 { return m.imgLineRectSig.Get().H }),

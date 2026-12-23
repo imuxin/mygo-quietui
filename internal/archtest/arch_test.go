@@ -67,7 +67,7 @@ func packageLayer(path string) (layer, string) {
 		return atoms, root
 	case "folder", "document", "database", "board":
 		return domain, root
-	case "workspace":
+	case "workspace", "engine":
 		return suite, root
 	case "examples":
 		if sub == "gallery" {

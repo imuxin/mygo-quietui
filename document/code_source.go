@@ -10,6 +10,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 type codeSourceLayout struct {
@@ -70,7 +71,7 @@ func (code *Code) sourceView(
 		input.SetTextSelection(0, 0)
 		linesReader := input.TrackLines()
 		input.Lines(1, math.MaxInt).Autocorrect(false).Capitalize(mygo.CapitalizeNone).
-			Label("代码内容").FocusRing(false)
+			Label(locale.Code()).FocusRing(false)
 
 		highlighted := mygo.NewMemoFunc(func() [][]codeSpan {
 			if isFolded() {

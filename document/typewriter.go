@@ -9,6 +9,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // ReadingPreferences can be shared by several pages. Each mounted Viewport
@@ -59,7 +60,7 @@ func (p *Page) Viewport(prefs *ReadingPreferences) mygo.Element {
 		mygostyle.MinWidth(0),
 		mygostyle.MinHeight(0),
 		mygostyle.Background(func() mygostyle.Color { return theme.Color(getTheme().Colors.Background) }),
-	).Label("文档视口").TrackScroll(s.scroll)
+	).Label(locale.DocumentViewport()).TrackScroll(s.scroll)
 	if !view.Valid() {
 		return view
 	}
@@ -205,7 +206,7 @@ func (r renderer) editRun(s *readingViewport, i int, run *Run, st textStyle, foc
 	}
 
 	opts := richtext.EditorOptions{
-		Label:       "编辑文字",
+		Label:       locale.EditText(),
 		NoMarkdown:  true,
 		NoScrollbar: true,
 		FontSize:    st.size,

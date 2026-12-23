@@ -1,7 +1,6 @@
 package folder
 
 import (
-	"fmt"
 	"slices"
 	"time"
 
@@ -9,6 +8,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // CollectionProps binds one level of the caller's library. OnPlace enables
@@ -231,7 +231,7 @@ func (cs *cardState) mount(
 		})
 	} else if item.IsFolder {
 		el.Description(func() string {
-			return fmt.Sprintf("文件夹，%d 项", cs.itemCount.Get())
+			return locale.FolderItems(cs.itemCount.Get())
 		}).Draw(func(p *mygo.Painter, r mygo.Rect) {
 			if isHeldPeek() {
 				return
@@ -611,8 +611,8 @@ func (v *deskView) mount(root mygo.Element, props CollectionProps, player *Playb
 		if props.List {
 			mygo.Row().Key("columns").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(33), style.Padding(0, 12, 0, 12), style.Gap(10), style.Align(style.Center)).Children(func() {
 				ink := func() style.Color { return theme.Color(th().Colors.MutedForeground) }
-				mygo.Text("标题").Style(style.MinWidth(0), style.Grow(1), style.SingleLine(true), style.FontSize(13), style.TextColor(ink))
-				listDates(v.widthSig, func() string { return "修改时间" }, func() string { return "创建时间" }, func() string { return "最近访问" }, ink)
+				mygo.Text(locale.Title()).Style(style.MinWidth(0), style.Grow(1), style.SingleLine(true), style.FontSize(13), style.TextColor(ink))
+				listDates(v.widthSig, func() string { return locale.DateModified() }, func() string { return locale.DateCreated() }, func() string { return locale.RecentlyVisited() }, ink)
 				mygo.Box().Style(style.Width(actionRoom(props.Actions)), style.NoShrink(true))
 			})
 		}

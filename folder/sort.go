@@ -16,6 +16,7 @@ const (
 	SortModified
 	SortCreated
 	SortTitle
+	SortType
 )
 
 // Order applies to the displayed siblings. Its zero value uses the library's
@@ -35,7 +36,7 @@ func (o *Order) SortBy(field SortField) {
 		if o.Field == field {
 			o.Descending = !o.Descending
 		} else {
-			o.Descending = field != SortTitle
+			o.Descending = field != SortTitle && field != SortType
 		}
 	}
 	o.Field = field
@@ -105,6 +106,14 @@ func (o Order) level(manual []entry) []entry {
 			a, b = b, a
 		}
 		switch o.Field {
+		case SortType:
+			kind := func(e entry) int {
+				if e.doc == nil {
+					return -1
+				}
+				return int(e.doc.Kind)
+			}
+			return cmp.Or(cmp.Compare(kind(a), kind(b)), cmp.Compare(a.title, b.title))
 		case SortTitle:
 			return cmp.Compare(a.title, b.title)
 		case SortVisited:

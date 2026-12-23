@@ -13,6 +13,7 @@ import (
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // ToastTone selects the leading glyph. Quiet uses foreground ink for all three.
@@ -341,7 +342,7 @@ func Toaster() {
 					}
 					return s.Of(attrs...)
 				}),
-			).Focusable().FocusRing(false).Role(mygo.RoleGroup).Label("通知")
+			).Focusable().FocusRing(false).Role(mygo.RoleGroup).Label(locale.Notification())
 
 			area.OnHover(func(on bool) {
 				st.setHover(c, c.Now(), on)
@@ -468,7 +469,7 @@ func (l *liveToast) card(card mygo.Element, st *toastStack, curTheme func() *tok
 				s.BorderWidth(1),
 				s.BorderColor(func() s.Color { return theme.Color(curTheme().Colors.Border) }),
 				s.Cursor(s.CursorPointer),
-			).Label(controlName(l.props.CloseLabel, "关闭通知")).
+			).Label(controlName(l.props.CloseLabel, locale.DismissNotification())).
 				Disabled(isClosing).DimDisabled(false).
 				OnClick(func() { DismissToast(l.id) })
 			theme.SurfaceHoverFunc(closeBtn,

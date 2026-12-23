@@ -5,10 +5,12 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/workspace"
+	"github.com/imuxin/mygo-quietui/workspace/settings"
 )
 
 // Export uses the same root, command palette, themes and scenes as the desktop window.
@@ -35,6 +37,9 @@ func exportGallery(dir string) error {
 		pages := []string{homeID}
 		for _, p := range g.stories {
 			pages = append(pages, p.ID)
+		}
+		for _, page := range settings.Pages() {
+			pages = append(pages, "settings-"+string(page))
 		}
 		for _, id := range pages {
 			if err := visitStory(tt, g, id); err != nil {
@@ -68,6 +73,11 @@ func galleryTester(g *gallery, w, h float32) *mygo.Tester {
 }
 
 func visitStory(tt *mygo.Tester, g *gallery, id string) error {
+	if page, ok := strings.CutPrefix(id, "settings-"); ok {
+		g.showSettings(settings.Page(page))
+		tt.Frame()
+		return nil
+	}
 	if g.currentPeek() == id {
 		return nil
 	}

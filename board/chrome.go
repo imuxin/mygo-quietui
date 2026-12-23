@@ -8,6 +8,7 @@ import (
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 type toolSpec struct {
@@ -19,19 +20,19 @@ type toolSpec struct {
 
 func boardTools() [13]toolSpec {
 	return [...]toolSpec{
-		{handTool, "hand", "抓手", "H", mygo.KeyH, 0},
-		{selectTool, "pointer", "选择", "V", mygo.KeyV, mygo.Key1},
-		{Rectangle, "shape-square", "矩形", "R", mygo.KeyR, mygo.Key2},
-		{Diamond, "diamond", "菱形", "D", mygo.KeyD, mygo.Key3},
-		{Ellipse, "shape-circle", "椭圆", "O", mygo.KeyO, mygo.Key4},
-		{Arrow, "arrow-right", "箭头", "A", mygo.KeyA, mygo.Key5},
-		{Line, "shape-line", "线条", "L", mygo.KeyL, mygo.Key6},
-		{Freehand, "pen-line", "自由书写", "P", mygo.KeyP, mygo.Key7},
-		{Text, "type", "文字", "T", mygo.KeyT, mygo.Key8},
-		{Sticky, "sticky-note", "便签", "N", mygo.KeyN, 0},
-		{eraserTool, "eraser", "橡皮", "E", mygo.KeyE, mygo.Key0},
-		{Frame, "frame", "画框", "F", mygo.KeyF, 0},
-		{Image, "image", "插入图像", "9", mygo.Key9, 0},
+		{handTool, "hand", locale.Hand(), "H", mygo.KeyH, 0},
+		{selectTool, "pointer", locale.Selection(), "V", mygo.KeyV, mygo.Key1},
+		{Rectangle, "shape-square", locale.Rectangle(), "R", mygo.KeyR, mygo.Key2},
+		{Diamond, "diamond", locale.Diamond(), "D", mygo.KeyD, mygo.Key3},
+		{Ellipse, "shape-circle", locale.Ellipse(), "O", mygo.KeyO, mygo.Key4},
+		{Arrow, "arrow-right", locale.Arrow(), "A", mygo.KeyA, mygo.Key5},
+		{Line, "shape-line", locale.Line(), "L", mygo.KeyL, mygo.Key6},
+		{Freehand, "pen-line", locale.Draw(), "P", mygo.KeyP, mygo.Key7},
+		{Text, "type", locale.TextLabel(), "T", mygo.KeyT, mygo.Key8},
+		{Sticky, "sticky-note", locale.StickyNote(), "N", mygo.KeyN, 0},
+		{eraserTool, "eraser", locale.Eraser(), "E", mygo.KeyE, mygo.Key0},
+		{Frame, "frame", locale.Frame(), "F", mygo.KeyF, 0},
+		{Image, "image", locale.InsertImage(), "9", mygo.Key9, 0},
 	}
 }
 
@@ -73,9 +74,10 @@ func toolPropsFunc(selected func() bool) ui.ButtonProps {
 }
 
 type propsPanelKey struct {
-	show    bool
-	hasFill bool
-	sticky  bool
+	freehand, pen bool
+	show          bool
+	hasFill       bool
+	sticky        bool
 }
 
 func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
@@ -110,12 +112,14 @@ func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
 	watchPopup(v.menuOpen)
 	watchPopup(v.extraOpen)
 	watchPopup(v.helpOpen)
+	v.findPanel()
 
-	v.bar("board-menu", "画板菜单").Style(s.Top(10), s.Left(margin)).Children(func() {
-		ui.MenuFunc(v.menuOpen, "画板菜单选项", func() []ui.MenuItem {
+	v.bar("board-menu", locale.BoardMenu()).Style(s.Top(10), s.Left(margin)).Children(func() {
+		ui.MenuFunc(v.menuOpen, locale.BoardOptions(), func() []ui.MenuItem {
 			items := []ui.MenuItem{
+				{Label: locale.FindText(), Icon: "search", OnSelect: func() { v.findOpen.Set(true) }},
 				{
-					Label: "适应画板",
+					Label: locale.FitToBoard(),
 					Icon:  "fit-page",
 					OnSelect: func() {
 						v.fit()
@@ -128,7 +132,7 @@ func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
 			}
 			if !v.standalone || v.p.OnClose != nil {
 				items = append(items, ui.MenuItem{
-					Label:    "返回文档",
+					Label:    locale.BackToDocument(),
 					Icon:     "arrow-left",
 					OnSelect: v.close,
 				})
@@ -137,12 +141,12 @@ func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
 		}, ui.MenuProps{
 			Icon:      "menu",
 			IconOnly:  true,
-			AriaLabel: "画板菜单选项",
+			AriaLabel: locale.BoardOptions(),
 			Width:     150,
-		}).Style(s.Width(28), s.Height(30)).Tooltip("画板菜单")
+		}).Style(s.Width(28), s.Height(30)).Tooltip(locale.BoardMenu())
 	})
 
-	v.bar("board-tools", "画板工具").Style(
+	v.bar("board-tools", locale.BoardTools()).Style(
 		s.Top(10),
 		s.Left(func() s.Length { return s.Px(barLeft()) }),
 	).Children(func() {
@@ -151,11 +155,11 @@ func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
 			if locked {
 				lock = "lock"
 			}
-			ui.IconButton(lock, "保持绘图工具", toolProps(locked)).Key("lock").
+			ui.IconButton(lock, locale.KeepToolActive(), toolProps(locked)).Key("lock").
 				Style(s.Width(unit), s.Height(32)).
 				Role(mygo.RoleToggleButton).Checked(locked).
 				KeyShortcuts(0, mygo.KeyQ).
-				Tooltip("绘制后保持当前工具 · Q").
+				Tooltip(locale.KeepToolActiveAfterDrawingQ()).
 				OnClick(func() {
 					v.setLocked(!v.locked)
 					v.focusCanvas()
@@ -194,7 +198,7 @@ func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
 			return "ellipsis"
 		})
 		mygo.DynamicOn(moreGlyph.Get, func(glyph icon.Name) {
-			ui.MenuFunc(v.extraOpen, "更多工具", func() []ui.MenuItem {
+			ui.MenuFunc(v.extraOpen, locale.MoreTools(), func() []ui.MenuItem {
 				vis := visibleMemo.Peek()
 				active := v.toolSig.Peek()
 				items := make([]ui.MenuItem, 0, len(tools)-vis)
@@ -214,10 +218,10 @@ func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
 			}, ui.MenuProps{
 				Icon:      glyph,
 				IconOnly:  true,
-				AriaLabel: "更多工具",
+				AriaLabel: locale.MoreTools(),
 				Width:     166,
 				AlignEnd:  true,
-			}).Key("more").Style(s.Width(unit), s.Height(32)).Tooltip("更多工具")
+			}).Key("more").Style(s.Width(unit), s.Height(32)).Tooltip(locale.MoreTools())
 		})
 	})
 
@@ -236,7 +240,8 @@ func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
 			return propsPanelKey{}
 		}
 		return propsPanelKey{
-			show:    true,
+			show:     true,
+			freehand: inspected.kind == Freehand, pen: inspected.kind != Text && inspected.kind != Sticky && inspected.kind != Frame,
 			hasFill: inspected.kind == Sticky || inspected.kind == Rectangle || inspected.kind == Ellipse || inspected.kind == Diamond,
 			sticky:  inspected.kind == Sticky,
 		}
@@ -256,15 +261,15 @@ func (v *viewState) divider() {
 }
 
 func (v *viewState) mountFooter(margin float32) {
-	v.bar("zoom", "画布缩放").Style(s.Left(margin), s.Bottom(margin)).Children(func() {
-		ui.IconButton("minus", "缩小").
-			Style(s.Width(27), s.Height(28)).Tooltip("缩小").
+	v.bar("zoom", locale.ZoomCanvas()).Style(s.Left(margin), s.Bottom(margin)).Children(func() {
+		ui.IconButton("minus", locale.ZoomOut()).
+			Style(s.Width(27), s.Height(28)).Tooltip(locale.ZoomOut()).
 			OnClick(func() {
 				v.zoom(1 / 1.2)
 				v.focusCanvas()
 			})
-		ui.Button("", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeTool, AriaLabel: "重置缩放"}).
-			Style(s.Width(54), s.Height(28)).Tooltip("重置缩放").
+		ui.Button("", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeTool, AriaLabel: locale.ResetZoom()}).
+			Style(s.Width(54), s.Height(28)).Tooltip(locale.ResetZoom()).
 			OnClick(func() {
 				v.view.zoomAt(1, mul(v.view.size, .5))
 				v.syncZoom()
@@ -276,40 +281,40 @@ func (v *viewState) mountFooter(margin float32) {
 				return fmt.Sprintf("%.0f%%", v.zoomSig.Get()*100)
 			}).Style(s.SingleLine(true))
 		})
-		ui.IconButton("plus", "放大").
-			Style(s.Width(27), s.Height(28)).Tooltip("放大").
+		ui.IconButton("plus", locale.ZoomIn()).
+			Style(s.Width(27), s.Height(28)).Tooltip(locale.ZoomIn()).
 			OnClick(func() {
 				v.zoom(1.2)
 				v.focusCanvas()
 			})
 	})
-	v.bar("history", "画板历史").Style(s.Left(margin+124), s.Bottom(margin)).Children(func() {
+	v.bar("history", locale.BoardHistory()).Style(s.Left(margin+124), s.Bottom(margin)).Children(func() {
 		undo := toolProps(false)
 		undo.DisabledWhen = func() bool { return !v.state.canUndo() }
 		redo := toolProps(false)
 		redo.DisabledWhen = func() bool { return !v.state.canRedo() }
-		ui.IconButton("arrow-undo", "撤销", undo).
-			Style(s.Width(28), s.Height(28)).Tooltip("撤销").
+		ui.IconButton("arrow-undo", locale.Undo(), undo).
+			Style(s.Width(28), s.Height(28)).Tooltip(locale.Undo()).
 			OnClick(func() {
 				v.focusCanvas()
 				v.notify(v.undo())
 			})
-		ui.IconButton("arrow-redo", "重做", redo).
-			Style(s.Width(28), s.Height(28)).Tooltip("重做").
+		ui.IconButton("arrow-redo", locale.Redo(), redo).
+			Style(s.Width(28), s.Height(28)).Tooltip(locale.Redo()).
 			OnClick(func() {
 				v.focusCanvas()
 				v.notify(v.redo())
 			})
 	})
-	v.bar("help", "画板帮助").Style(s.Right(margin), s.Bottom(margin)).Children(func() {
+	v.bar("help", locale.BoardHelp()).Style(s.Right(margin), s.Bottom(margin)).Children(func() {
 		props := toolPropsFunc(v.helpOpen.Get)
 		props.HasPopup = mygo.PopupDialog
-		helpBtn := ui.IconButton("circle-question", "快捷键", props).
-			Style(s.Width(28), s.Height(28)).Tooltip("快捷键")
+		helpBtn := ui.IconButton("circle-question", locale.KeyboardShortcuts(), props).
+			Style(s.Width(28), s.Height(28)).Tooltip(locale.KeyboardShortcuts())
 		ui.Popover(v.helpOpen, helpBtn, v.mountHelpBody, ui.PopoverProps{
 			Width:     224,
 			AlignEnd:  true,
-			AriaLabel: "画板快捷键",
+			AriaLabel: locale.BoardShortcuts(),
 		})
 	})
 }
@@ -318,19 +323,19 @@ func (v *viewState) mountHelpBody() {
 	fg := func() s.Color { return theme.Color(v.theme().Colors.Foreground) }
 	muted := func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }
 	mygo.Column().Key("key-help").Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
-		mygo.Text("快捷键").Style(s.FontSize(13), s.FontWeight(600), s.TextColor(fg))
+		mygo.Text(locale.KeyboardShortcuts()).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(fg))
 		mod := "Ctrl"
 		if mygo.Cmd == mygo.Super {
 			mod = "⌘"
 		}
 		for _, entry := range [][2]string{
-			{"选择 / 抓手", "V / H"},
-			{"矩形 / 菱形 / 椭圆", "R / D / O"},
-			{"箭头 / 线条 / 自由书写", "A / L / P"},
-			{"文字 / 便签 / 画框", "T / N / F"},
-			{"编辑标签", "Enter"},
-			{"撤销 / 重做", mod + " Z / ⇧ Z"},
-			{"适应画板", "⇧ 1"},
+			{locale.SelectHand(), "V / H"},
+			{locale.RectangleDiamondEllipse(), "R / D / O"},
+			{locale.ArrowLineFreehand(), "A / L / P"},
+			{locale.TextNoteFrame(), "T / N / F"},
+			{locale.EditLabel(), "Enter"},
+			{locale.UndoRedo(), mod + " Z / ⇧ Z"},
+			{locale.FitToBoard(), "⇧ 1"},
 		} {
 			mygo.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
 				mygo.Text(entry[0]).Style(s.FontSize(11), s.TextColor(fg))
@@ -348,21 +353,24 @@ type swatch struct {
 // Quiet's five quick picks are scene data, independent of the surrounding chrome.
 func quickPicks(fill, sticky bool) [5]swatch {
 	if !fill {
-		return [5]swatch{{"黑", inkColor(s.Color{})}, {"红", s.Hex("#e03131")}, {"绿", s.Hex("#2f9e44")}, {"蓝", s.Hex("#1971c2")}, {"橙", s.Hex("#f08c00")}}
+		return [5]swatch{{locale.Black(), inkColor(s.Color{})}, {locale.Red(), s.Hex("#e03131")}, {locale.Green(), s.Hex("#2f9e44")}, {locale.Blue(), s.Hex("#1971c2")}, {locale.Orange(), s.Hex("#f08c00")}}
 	}
 	if sticky {
-		return [5]swatch{{"黄", s.Hex("#ffdf6b")}, {"粉", s.Hex("#fcc2d7")}, {"绿", s.Hex("#b2f2bb")}, {"蓝", s.Hex("#a5d8ff")}, {"橙", s.Hex("#ffd8a8")}}
+		return [5]swatch{{locale.Yellow(), s.Hex("#ffdf6b")}, {locale.Pink(), s.Hex("#fcc2d7")}, {locale.Green(), s.Hex("#b2f2bb")}, {locale.Blue(), s.Hex("#a5d8ff")}, {locale.Orange(), s.Hex("#ffd8a8")}}
 	}
-	return [5]swatch{{"透明", s.Transparent}, {"红", s.Hex("#ffc9c9")}, {"绿", s.Hex("#b2f2bb")}, {"蓝", s.Hex("#a5d8ff")}, {"黄", s.Hex("#ffec99")}}
+	return [5]swatch{{locale.Transparent(), s.Transparent}, {locale.Red(), s.Hex("#ffc9c9")}, {locale.Green(), s.Hex("#b2f2bb")}, {locale.Blue(), s.Hex("#a5d8ff")}, {locale.Yellow(), s.Hex("#ffec99")}}
 }
 
 func (v *viewState) mountProperties(k propsPanelKey) {
-	v.plate(mygo.Column().Key("properties").Role(mygo.RoleGroup).Label("图形属性")).Style(
-		s.Position(s.Absolute), s.Top(61), s.Left(12), s.Gap(10), s.Padding(10),
+	v.plate(mygo.Column().Key("properties").Role(mygo.RoleGroup).Label(locale.ShapeProperties())).Style(
+		s.Position(s.Absolute), s.Top(61), s.Left(12), s.MaxHeight(s.Percent(60)), s.Overflow(s.Scroll), s.Gap(10), s.Padding(10),
 	).Children(func() {
-		v.paletteRow("描边", false, k.sticky)
+		v.paletteRow(locale.Stroke(), false, k.sticky)
 		if k.hasFill {
-			v.paletteRow("背景", true, k.sticky)
+			v.paletteRow(locale.Background(), true, k.sticky)
+		}
+		if k.pen {
+			v.penControls(k)
 		}
 	})
 }
@@ -377,7 +385,7 @@ func (v *viewState) paletteRow(label string, fill, sticky bool) {
 			s.FontSize(11),
 			s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
 		)
-		mygo.Row().Role(mygo.RoleRadioGroup).Label(label + "色").FocusGroup(mygo.Horizontal).Style(s.Gap(4)).Children(func() {
+		mygo.Row().Role(mygo.RoleRadioGroup).Label(locale.ShapeColor(label)).FocusGroup(mygo.Horizontal).Style(s.Gap(4)).Children(func() {
 			for _, pick := range quickPicks(fill, sticky) {
 				pick := pick
 				on := func() bool { return sel.Is(pick.color) }

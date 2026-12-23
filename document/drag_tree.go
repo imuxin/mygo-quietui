@@ -154,12 +154,17 @@ func (t *dragTree) accepts(ids Blocks, d blockDrop) bool {
 		}
 	}
 	if d.side() {
-		if len(ids) != 1 || kindForDrag(ids[0]) != dragImage || kindForDrag(d.target) != dragImage {
+		if d.place == dropLeft && (len(ids) != 1 || kindForDrag(ids[0]) != dragImage || kindForDrag(d.target) != dragImage) {
 			return false
 		}
-		source, ok := t.places[ids[0]]
-		if !ok || t.fixedRoot && source.parent == nil {
+		if kindForDrag(d.target) == dragGrid || kindForDrag(d.target) == dragColumn {
 			return false
+		}
+		for _, b := range ids {
+			source, ok := t.places[b]
+			if !ok || t.fixedRoot && source.parent == nil || kindForDrag(b) == dragGrid || kindForDrag(b) == dragColumn {
+				return false
+			}
 		}
 		grid := t.places[at.parent].parent
 		return at.parent == nil || kindForDrag(at.parent) == dragColumn && kindForDrag(grid) == dragGrid && len(grid.Children) < maxColumns
@@ -245,7 +250,7 @@ func (t *dragTree) move(ids Blocks, d blockDrop) bool {
 	parent := t.places[d.target].parent
 	switch {
 	case d.side():
-		col := New(Column{Ratio: .5}, ids[0])
+		col := New(Column{Ratio: .5}, ids...)
 		if parent == nil {
 			old := New(Column{Ratio: .5}, d.target)
 			pair := Blocks{old, col}

@@ -10,6 +10,7 @@ import (
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // Props configures a document slot or a standalone canvas. Height overrides
@@ -17,6 +18,10 @@ import (
 // snapshot per committed gesture, including undo and redo. Image resolves a
 // stored asset key. ChooseImage supplies a key to place and returns "" on cancel.
 type Props struct {
+	// ReadOnly opens a fitted view of the scene without mounting the drawing tools.
+	ReadOnly ui.ReadOnly
+	// Fullscreen opens a block in its document pane instead of expanding the thumbnail in place.
+	Fullscreen      *ui.FullscreenHost
 	Label           string
 	Height          float32
 	OnChange        func(Scene)
@@ -95,10 +100,14 @@ func surface(st *State, standalone bool, props []Props) mygo.Element {
 	})
 
 	root.Children(func() {
+		if !standalone && p.Fullscreen != nil {
+			v.paneEditor()
+			return
+		}
 		mygo.Show(isExpanded, func() {
 			v.mountEditor(chromeWidth)
 		}, func() {
-			v.mountThumbnail()
+			v.mountThumbnail(v.open)
 		})
 	})
 	return root
@@ -154,10 +163,48 @@ func (v *viewState) close() {
 	}
 }
 
-func (v *viewState) mountThumbnail() {
+func (v *viewState) paneEditor() {
+	open := mygo.NewSignal(false)
+	v.mountThumbnail(func() {
+		open.Set(true)
+		if v.p.OnOpen != nil {
+			v.p.OnOpen()
+		}
+	})
+	v.p.Fullscreen.Bind(open, func(_, panel mygo.Element) {
+		panel.Label(v.title(locale.Board())).Style(s.Background(s.Palette.Background))
+		closeBoard := func() { open.Set(false) }
+		mygo.Row().Style(s.Width(s.Fill), s.Padding(6, 12), s.Align(s.Center)).Children(func() {
+			ui.Button(locale.BackToText(), ui.ButtonProps{Variant: ui.ButtonGhost, Icon: "arrow-left"}).OnClick(closeBoard)
+		})
+		props := v.p
+		props.Fullscreen, props.OnOpen, props.OnClose = nil, nil, closeBoard
+		props.Height = 0
+		mygo.Show(props.ReadOnly.Active, func() {
+			v.fitPreview(mygo.Box().Label(v.title(locale.Board())).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)))
+		}, func() { Canvas(v.state, props).Style(s.Grow(1), s.Basis(0), s.MinHeight(0)) })
+		if v.p.OnClose != nil {
+			mygo.OnCleanup(v.p.OnClose)
+		}
+	})
+}
+
+func (v *viewState) fitPreview(preview mygo.Element) {
+	var paintedTheme *token.Theme
+	mygo.Effect(func() {
+		v.state.track()
+		paintedTheme = v.theme()
+		preview.Repaint()
+	})
+	preview.Draw(func(p *mygo.Painter, r mygo.Rect) {
+		v.drawing.fit(p, r, v.state.currentScene(), 16, paintedTheme.BoardFilter, v.p.Image)
+	})
+}
+
+func (v *viewState) mountThumbnail(open func()) {
 	var preview mygo.Element
 	preview = mygo.ButtonBase().Key("preview").Ref(&v.preview).
-		Label(v.title("文档画板")).Tooltip("双击打开画板").KeyShortcuts(0, mygo.KeyEnter).FocusRing(false)
+		Label(v.title(locale.DocumentBoard())).Tooltip(locale.DoubleClickToOpenTheBoard()).KeyShortcuts(0, mygo.KeyEnter).FocusRing(false)
 	if v.pendingPreviewFocus {
 		v.pendingPreviewFocus = false
 		preview.AutoFocus(mygo.FocusOptions{PreventScroll: true})
@@ -169,32 +216,24 @@ func (v *viewState) mountThumbnail() {
 			return s.FocusVisible(theme.FocusRingAttr(v.theme(), false))
 		}),
 	)
-	var paintedTheme *token.Theme
-	mygo.Effect(func() {
-		v.state.track()
-		paintedTheme = v.theme()
-		preview.Repaint()
-	})
-	preview.Draw(func(p *mygo.Painter, r mygo.Rect) {
-		v.drawing.fit(p, r, v.state.currentScene(), 16, paintedTheme.BoardFilter, v.p.Image)
-	})
+	v.fitPreview(preview)
 	preview.OnPointer(func(ev mygo.PointerEvent) {
 		if ev.Kind == mygo.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
-			v.open()
+			open()
 		}
 	})
-	preview.OnShortcut(0, mygo.KeyEnter, v.open)
-	preview.OnShortcut(0, mygo.KeySpace, v.open)
+	preview.OnShortcut(0, mygo.KeyEnter, open)
+	preview.OnShortcut(0, mygo.KeySpace, open)
 	preview.Children(func() {
 		mygo.Show(v.state.isEmpty, func() {
-			mygo.Text("空画板").Style(
+			mygo.Text(locale.EmptyBoard()).Style(
 				s.FontSize(13),
 				s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
 			)
 		})
 	})
 
-	ui.Button("编辑", ui.ButtonProps{
+	edit := ui.Button(locale.Edit(), ui.ButtonProps{
 		Variant: ui.ButtonOutline,
 		Size:    ui.SizeTool,
 		Icon:    "whiteboard",
@@ -203,7 +242,8 @@ func (v *viewState) mountThumbnail() {
 		s.Opacity(0),
 		s.GroupHover(s.Opacity(1)),
 		s.GroupFocusWithin(s.Opacity(1)),
-	).OnClick(v.open)
+	).OnClick(open)
+	v.p.ReadOnly.Hide(edit)
 }
 
 func (v *viewState) mountEditor(chromeWidth *mygo.Memo[float32]) {
@@ -212,7 +252,7 @@ func (v *viewState) mountEditor(chromeWidth *mygo.Memo[float32]) {
 
 	var canvas mygo.Element
 	canvas = mygo.Box().Key("canvas").Ref(&v.canvas).Focusable().
-		Role(mygo.RoleGroup).RoleDescription("可编辑画板").Label(v.title("画板画布")).FocusRing(false)
+		Role(mygo.RoleGroup).RoleDescription(locale.EditableBoard()).Label(v.title(locale.BoardCanvas())).FocusRing(false)
 	if v.pendingCanvasFocus {
 		v.pendingCanvasFocus = false
 		canvas.AutoFocus(mygo.FocusOptions{PreventScroll: true})
@@ -329,7 +369,7 @@ func (v *viewState) mountTextEditor(edit *labelEdit) {
 	}
 
 	field := mygo.TextAreaBufferBase(edit.text)
-	field.Key("label-editor").Label("画板文字").FocusRing(false).AutoFocus(mygo.FocusOptions{PreventScroll: true})
+	field.Key("label-editor").Label(locale.BoardText()).FocusRing(false).AutoFocus(mygo.FocusOptions{PreventScroll: true})
 	if end := edit.text.Len(); end > 0 {
 		field.SetTextSelection(end, end)
 	}
@@ -390,6 +430,12 @@ func (v *viewState) mountTextEditor(edit *labelEdit) {
 }
 
 func (v *viewState) pointer(ev mygo.PointerEvent) {
+	if ev.Kind == mygo.PointerPress {
+		v.pressure = 0
+	}
+	if ev.Pointer == mygo.PointerPen && ev.Pressure > 0 {
+		v.pressure = ev.Pressure
+	}
 	at := point(ev.X, ev.Y)
 	switch ev.Kind {
 	case mygo.PointerPress:
@@ -460,6 +506,8 @@ func (v *viewState) scroll(ev mygo.ScrollEvent) bool {
 func (v *viewState) key(ev mygo.KeyEvent) bool {
 	if ev.Mods&mygo.Cmd != 0 {
 		switch ev.Key {
+		case mygo.KeyF:
+			v.findOpen.Set(!v.findOpen.Peek())
 		case mygo.KeyZ:
 			if ev.Mods&mygo.Shift != 0 {
 				v.notify(v.redo())

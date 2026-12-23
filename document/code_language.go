@@ -1,6 +1,7 @@
 package document
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 type codeLanguage struct{ name, aliases string }
@@ -145,13 +147,13 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 		mg := func() token.MenuGeometry { return getTheme().Geo.ResolvedMenu() }
 		panel.Style(
 			style.Direction(style.Vertical),
-			style.Width(func() float32 { return min(240, max(0, winSize.Get().Width-16)) }),
+			style.Width(func() float32 { return min(cmp.Or(getTheme().Geo.Popover.Width, 240), max(0, winSize.Get().Width-16)) }),
 			style.PaddingY(func() float32 { return mg().Padding }),
 			style.Gap(6),
-			style.FontSize(func() float32 { return mg().FontSize }),
+			style.Dynamic(func() style.Attr { return ui.MenuText(mg()) }),
 			style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.Foreground) }),
 			style.Dynamic(func() style.Attr { return theme.ShadowAttr(getTheme().Shadows.Popover) }),
-		).Role(mygo.RoleDialog).Label("代码语言")
+		).Role(mygo.RoleDialog).Label(locale.CodeLanguage())
 		theme.SurfaceFunc(panel,
 			func() style.Color { return theme.Color(getTheme().Colors.Popover) },
 			func() float32 { return getTheme().Geo.ResolvedMenu().Radius },
@@ -200,51 +202,56 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 			style.Margin(func() style.Edges { p := mg().Padding; return style.Edges{Right: p, Left: p} }),
 			style.NoShrink(true),
 		).Children(func() {
-			field = ui.Field(query, ui.FieldProps{Size: ui.FieldSM, AriaLabel: "搜索语言", Placeholder: "搜索"}).
-				Search().AutoComplete(mygo.AutoCompleteList)
-			field.Style(style.PaddingStart(30)).Role(mygo.RoleComboBox).HasPopup(mygo.PopupListBox).Expanded(true)
-			if trigger.Focused() || block.FocusWithin() {
-				field.AutoFocus(mygo.FocusOptions{PreventScroll: true})
-			}
-			field.OnChange(func() {
-				selected.Set(0)
-				pointing.Set(false)
-				revealRev.Set(revealRev.Peek() + 1)
-			})
-			field.OnShortcut(0, mygo.KeyUp, func() {
-				ms := matches.Peek()
-				if n := len(ms); n > 0 {
-					selected.Set((min(selected.Peek(), n-1) + n - 1) % n)
+			ui.PopoverContent(func() {
+				field = ui.Field(query, ui.FieldProps{Size: ui.FieldSM, AriaLabel: locale.SearchLanguages(), Placeholder: locale.Search()}).
+					Search().AutoComplete(mygo.AutoCompleteList)
+				field.Style(style.PaddingStart(30)).Role(mygo.RoleComboBox).HasPopup(mygo.PopupListBox).Expanded(true)
+				if trigger.Focused() || block.FocusWithin() {
+					field.AutoFocus(mygo.FocusOptions{PreventScroll: true})
+				}
+				field.OnChange(func() {
+					selected.Set(0)
 					pointing.Set(false)
 					revealRev.Set(revealRev.Peek() + 1)
-				}
+				})
+				field.OnShortcut(0, mygo.KeyUp, func() {
+					ms := matches.Peek()
+					if n := len(ms); n > 0 {
+						selected.Set((min(selected.Peek(), n-1) + n - 1) % n)
+						pointing.Set(false)
+						revealRev.Set(revealRev.Peek() + 1)
+					}
+				})
+				field.OnShortcut(0, mygo.KeyDown, func() {
+					ms := matches.Peek()
+					if n := len(ms); n > 0 {
+						selected.Set((min(selected.Peek(), n-1) + 1) % n)
+						pointing.Set(false)
+						revealRev.Set(revealRev.Peek() + 1)
+					}
+				})
+				field.OnSubmit(func() {
+					ms := matches.Peek()
+					if n := len(ms); n > 0 {
+						choose(ms[min(selected.Peek(), n-1)])
+					}
+				})
+				icon.Glyph("search", 14, style.Transparent).Style(
+					style.Position(style.Absolute),
+					style.InsetStart(10),
+					style.Top(func() float32 {
+						geo := getTheme().Geo
+						return (cmp.Or(geo.Popover.SmallHeight, geo.SmallHeight) - 14) / 2
+					}),
+					style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
+				).IgnoreInput(true).AccessHidden(true)
 			})
-			field.OnShortcut(0, mygo.KeyDown, func() {
-				ms := matches.Peek()
-				if n := len(ms); n > 0 {
-					selected.Set((min(selected.Peek(), n-1) + 1) % n)
-					pointing.Set(false)
-					revealRev.Set(revealRev.Peek() + 1)
-				}
-			})
-			field.OnSubmit(func() {
-				ms := matches.Peek()
-				if n := len(ms); n > 0 {
-					choose(ms[min(selected.Peek(), n-1)])
-				}
-			})
-			icon.Glyph("search", 14, style.Transparent).Style(
-				style.Position(style.Absolute),
-				style.InsetStart(10),
-				style.Top(func() float32 { return (getTheme().Geo.SmallHeight - 14) / 2 }),
-				style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
-			).IgnoreInput(true).AccessHidden(true)
 		})
 
 		rowEls := make(map[string]mygo.Element)
 		list := ui.ScrollArea(nil, func() {
 			mygo.Show(func() bool { return len(matches.Get()) == 0 }, func() {
-				mygo.Text("无匹配结果").Role(mygo.RoleStatus).Style(
+				mygo.Text(locale.NoMatches()).Role(mygo.RoleStatus).Style(
 					style.Height(func() float32 { return mg().RowHeight }),
 					style.Padding(func() style.Edges { px := mg().PaddingX; return style.Edges{Right: px, Left: px} }),
 					style.FixedLineHeight(func() float32 { return mg().RowHeight }),
@@ -307,7 +314,7 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 				})
 			})
 		}, ui.ScrollAreaProps{
-			AriaLabel:   "语言列表",
+			AriaLabel:   locale.LanguageList(),
 			PaddingWhen: func() float32 { return mg().Padding },
 			RadiusWhen:  func() float32 { return mg().Radius },
 		})

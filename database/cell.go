@@ -1,7 +1,6 @@
 package database
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 	"unicode/utf8"
@@ -11,6 +10,7 @@ import (
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 func (g *gridView) chipSlot(f *Field, name string) int {
@@ -22,7 +22,10 @@ func (g *gridView) chipSlot(f *Field, name string) int {
 }
 
 func (g *gridView) chipColors(f *Field, name string) (mygostyle.Color, mygostyle.Color) {
-	slot := g.chipSlot(f, name)
+	return g.optionColors(g.chipSlot(f, name))
+}
+func (g *gridView) optionColors(slot int) (mygostyle.Color, mygostyle.Color) {
+	slot = (slot%20 + 20) % 20
 	if slot < 10 {
 		pair := g.theme().Colors.Chips[slot]
 		return theme.Color(pair.Fill), theme.Color(pair.Ink)
@@ -199,7 +202,7 @@ func (g *gridView) cellContent(recordID string, f *Field, interactive bool) {
 					mygostyle.Dynamic(func() mygostyle.Attr {
 						return mygostyle.FocusVisible(theme.FocusRingAttr(g.theme(), false))
 					}),
-				).Label(func() string { return fmt.Sprintf("%s · %s · %d 星", titleFn(), f.label(), star) }).FocusRing(false)
+				).Label(func() string { return locale.FieldRating(titleFn(), f.label(), star) }).FocusRing(false)
 				b.Children(func() {
 					icon.Glyph("star", 15, mygostyle.Color{}).Style(mygostyle.TextColor(starColor))
 				})
@@ -251,8 +254,11 @@ func (g *gridView) cellContent(recordID string, f *Field, interactive bool) {
 
 	textFn := func() string {
 		text := f.display(readVal())
+		if f.dateField() && (g.props.EditColumns || f.DateFormat != "") {
+			text = f.formatDate(text)
+		}
 		if f.Kind == Note && !interactive && text == "" {
-			return "空笔记"
+			return locale.Empty()
 		}
 		return text
 	}
@@ -267,12 +273,17 @@ func (g *gridView) cellContent(recordID string, f *Field, interactive bool) {
 				ink = theme.Color(th.Colors.MutedForeground)
 			}
 			g.t.viewVersion()
-			rh := g.view().RowHeight
+			view := g.viewTracked()
+			rh := view.RowHeight
 			attrs := []mygostyle.Attr{mygostyle.TextColor(ink), mygostyle.FontSize(th.Geo.Body)}
-			if rh <= 44 {
+			if !view.wraps(fieldKey) || !view.FitRows && rh <= 44 {
 				attrs = append(attrs, mygostyle.SingleLine(true))
 			} else {
-				attrs = append(attrs, mygostyle.MaxLines(max(1, int(rh)/20)))
+				limit := 8
+				if !view.FitRows {
+					limit = max(1, int(rh-12)/20)
+				}
+				attrs = append(attrs, mygostyle.NoWrap(false), mygostyle.SingleLine(false), mygostyle.MaxLines(limit), mygostyle.FixedLineHeight(20), mygostyle.AlignSelf(mygostyle.Start), mygostyle.MarginTop(9))
 			}
 			return mygostyle.Of(attrs...)
 		}),

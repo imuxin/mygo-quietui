@@ -9,6 +9,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 type textStyle struct {
@@ -98,12 +99,27 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 		}
 		var editableRuns []editableRun
 		var para mygo.Element
+		var spacing func() []float32
+		if st.align == Justified {
+			spacing = paragraphSpacing(root, func() RichText { state.rev.Get(); return runs }, LineMetrics{Size: st.size, Height: st.height, Weight: max(400, st.weight)})
+		}
 		para = mygo.RichText(func() {
 			if st.prefix != nil {
 				mygo.Text(st.prefix)
 			}
 			for i := 0; i < len(runs); i++ {
 				run := &runs[i]
+				if eq, ok := run.Object.(Equation); ok && r.cell && r.editTable != nil {
+					source := mygo.NewSignal(string(eq))
+					inlineEquation(source, st.height, func(next string) {
+						r.editTable.checkpoint()
+						run.Object = Equation(next)
+						source.Set(next)
+						r.editTable.bump()
+					})
+					v.at += utf8.RuneCountInString(string(eq))
+					continue
+				}
 				if run.Object != nil {
 					v.curObj = run.Object
 					run.Object.inline(&v)
@@ -137,11 +153,18 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 					continue
 				}
 				idx := i
-				part := mygo.Text(func() string {
-					state.rev.Get()
-					return runs[idx].Text
-				}).Style(markedRunAttr(r, &runs[idx], st.size, state.rev))
+				var part mygo.Element
+				if spacing != nil {
+					start := v.at
+					part = mygo.Spans(func() []mygo.Span { state.rev.Get(); return spacedRun(runs[idx].Text, start, spacing()) })
+				} else {
+					part = mygo.Text(func() string { state.rev.Get(); return runs[idx].Text })
+				}
+				part.Style(markedRunAttr(r, &runs[idx], st.size, state.rev))
 				v.at += utf8.RuneCountInString(run.Text)
+				if run.Marks.Comment != "" {
+					ui.Tooltip(part, run.Marks.Comment)
+				}
 				if !r.cell {
 					editableRuns = append(editableRuns, editableRun{idx: idx, el: part})
 				}
@@ -191,7 +214,7 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 			if plain && (reader != nil || runs[0].Text == "") {
 				para.Focusable()
 				if runs[0].Text == "" {
-					para.Label("空段落")
+					para.Label(locale.EmptyParagraph())
 				}
 				para.OnShortcut(0, mygo.KeyEnter, func() {
 					if para.Focused() {
@@ -240,12 +263,50 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 						// prose: no box, border or focus halo, exact same line metrics.
 						textSig := mygo.NewSignal(runs[idx].Text)
 						ta := mygo.TextAreaBase(textSig).Lines(1, 32).OnChange(func() {
+							if r.editTable != nil {
+								r.editTable.beforeTyping()
+							}
 							runs[idx].Text = textSig.Peek()
+							if r.editTable != nil {
+								r.editTable.notifyChange()
+							}
+							if r.reader != nil && r.parent != nil {
+								if _, ok := blockHeading(r.parent.Content); ok {
+									r.parent.bump()
+									r.page.bump()
+								}
+							}
 							state.rev.Set(state.rev.Peek() + 1)
 						})
 						if r.editCell != nil && r.editTable != nil {
 							table := r.editTable
+							ta.ObserveInput(func(ev mygo.InputEvent) {
+								if ev.Kind != mygo.InputCommand || ev.Text != "selectAll" {
+									return
+								}
+								lo, hi := ta.TextSelection()
+								if lo == 0 && hi == utf8.RuneCountInString(textSig.Peek()) {
+									mygo.Current().Post(func() {
+										if ta.Valid() {
+											table.Select(0, 0, table.Rows()-1, table.Columns()-1)
+											if r.focusGrid != nil {
+												r.focusGrid()
+											}
+										}
+									})
+								}
+							})
 							ta.OnTextKey(func(k mygo.TextKey) bool {
+								if k.Key == mygo.KeyA && k.Mods == mygo.Cmd {
+									lo, hi := ta.TextSelection()
+									if lo == 0 && hi == utf8.RuneCountInString(textSig.Peek()) {
+										table.Select(0, 0, table.Rows()-1, table.Columns()-1)
+										if r.focusGrid != nil {
+											r.focusGrid()
+										}
+										return true
+									}
+								}
 								if k.Key == mygo.KeyTab {
 									table.stepCell(k.Mods&mygo.Shift == 0)
 									return true
@@ -264,7 +325,7 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 						if runStyle.weight != 0 {
 							attrs = append(attrs, mygostyle.FontWeight(runStyle.weight))
 						}
-						input = ta.Style(attrs...).FocusRing(false).Label("编辑文字")
+						input = ta.Style(attrs...).FocusRing(false).Label(locale.EditText())
 						if r.editDrag != nil {
 							input.OnPointer(r.editDrag)
 						}
@@ -306,12 +367,12 @@ func (r renderer) rich(runs RichText, st textStyle) mygo.Element {
 				state.rev.Set(state.rev.Peek() + 1)
 			})
 			mygo.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(6)).Children(func() {
-				mygo.DateInput(atSig).Label("提醒日期")
+				mygo.DateInput(atSig).Label(locale.ReminderDate())
 				mygo.Show(func() bool { return !wholeSig.Get() }, func() {
-					mygo.TimeInput(atSig).Label("提醒时间")
+					mygo.TimeInput(atSig).Label(locale.ReminderTime())
 				})
-				ui.Checkbox(wholeSig, "全天")
-				tool("完成").OnClick(func() {
+				ui.Checkbox(wholeSig, locale.AllDay())
+				tool(locale.Done()).OnClick(func() {
 					state.reminder.Set(nil)
 				})
 			})
@@ -344,7 +405,7 @@ func markedRunAttr(r renderer, run *Run, size float32, rev *mygo.Signal[uint64])
 		m := run.Marks
 		attrs := []mygostyle.Attr{
 			mygostyle.Italic(m.Italic),
-			mygostyle.Underline(m.Underline),
+			mygostyle.Underline(m.Underline || m.Comment != ""),
 			mygostyle.Strikethrough(m.Strike),
 		}
 		if m.Color.A > 0 {
@@ -446,11 +507,11 @@ func (b Button) String() string {
 	}
 	switch b.Action {
 	case DuplicatePage:
-		return "创建副本"
+		return locale.Duplicate()
 	case FollowPage:
-		return "关注文档更新"
+		return locale.FollowDocument()
 	default:
-		return "打开链接"
+		return locale.OpenLink()
 	}
 }
 
@@ -513,6 +574,8 @@ func (l DocLink) inline(v *inlineView) {
 	}
 }
 
+// String is also stored in CellRun.Text and determines text offsets. Keep
+// the original format across locale changes and localize only the chip.
 func (d *Reminder) String() string {
 	if d.WholeDay {
 		return d.At.Format("2006年1月2日")
@@ -537,9 +600,12 @@ func (d *Reminder) inline(v *inlineView) {
 	fillFn := func() mygostyle.Color { return inkFn().Alpha(.11) }
 	el := v.chip(func() string {
 		rev.Get()
-		return d.String()
+		if d.WholeDay {
+			return locale.DateFull(d.At)
+		}
+		return locale.DateWithTime(d.At)
 	}, inkFn, fillFn)
-	activateElement(el, mygo.RoleButton, "修改提醒日期", func() {
+	activateElement(el, mygo.RoleButton, locale.ChangeReminderDate(), func() {
 		if d.Edit != nil {
 			d.Edit()
 		} else if v.state.reminder.Peek() == d {

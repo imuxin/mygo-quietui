@@ -5,6 +5,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 type codeToolbarLayout struct {
@@ -165,7 +166,7 @@ func (h codeHeader) tools(open *mygo.Signal[bool], folded func() bool, editing f
 			} else {
 				h.languageAndWrap(open, menuOpen, mode.overflow, mode.iconWidth)
 			}
-			h.action("copy", func() string { return "复制" }, "copy", mode.iconWidth, func() {
+			h.action("copy", func() string { return locale.Copy() }, "copy", mode.iconWidth, func() {
 				mygo.Current().WriteClipboard(h.code.Source)
 			})
 		})
@@ -182,9 +183,9 @@ func (h codeHeader) languageAndWrap(open, menuOpen *mygo.Signal[bool], overflow 
 	wrapLabelFn := func() string {
 		h.codeRev.Get()
 		if h.code.Wrap {
-			return "取消换行"
+			return locale.UnwrapLines()
 		}
-		return "自动换行"
+		return locale.WrapLines()
 	}
 	toggleWrap := func() {
 		h.code.Wrap = !h.code.Wrap
@@ -192,8 +193,9 @@ func (h codeHeader) languageAndWrap(open, menuOpen *mygo.Signal[bool], overflow 
 	}
 
 	trigger := mygo.ButtonBase().Key("select language").Description(nameFn)
+	h.code.ReadOnly.Lock(trigger)
 	if overflow {
-		trigger.Role(mygo.RoleMenuButton).Label("更多代码操作").Style(s.Width(iconWidth))
+		trigger.Role(mygo.RoleMenuButton).Label(locale.MoreCodeActions()).Style(s.Width(iconWidth))
 		h.actionFace(trigger).Children(func() {
 			sizeFn := func() float32 { return min(h.geo().ToolIcon, iconWidth) }
 			icon.Glyph("more", 16, s.Transparent).Style(
@@ -207,13 +209,13 @@ func (h codeHeader) languageAndWrap(open, menuOpen *mygo.Signal[bool], overflow 
 				suppressMenu = false
 				return
 			}
-			m.Item("代码语言").OnClick(func() {
+			m.Item(locale.CodeLanguage()).OnClick(func() {
 				trigger.Focus(mygo.FocusOptions{PreventScroll: true})
 				open.Set(true)
 			})
-			label := "自动换行"
+			label := locale.WrapLines()
 			if h.code.Wrap {
-				label = "取消换行"
+				label = locale.UnwrapLines()
 			}
 			m.Item(label).OnClick(toggleWrap)
 		}, mygo.PopoverMenuButtonOptions{Open: menuOpen})
@@ -225,7 +227,7 @@ func (h codeHeader) languageAndWrap(open, menuOpen *mygo.Signal[bool], overflow 
 			}
 		})
 	} else {
-		trigger.Label("代码语言").Style(s.MinWidth(14), s.Shrink(1))
+		trigger.Label(locale.CodeLanguage()).Style(s.MinWidth(14), s.Shrink(1))
 		h.actionFace(h.onPress(trigger, func() { open.Set(!open.Peek()) })).Children(func() {
 			if iconWidth == 0 {
 				mygo.Text(nameFn).Style(
@@ -241,6 +243,7 @@ func (h codeHeader) languageAndWrap(open, menuOpen *mygo.Signal[bool], overflow 
 		})
 		h.divider(trigger, func() float32 { return -8 }, iconWidth > 0)
 		wrap := h.action("wrap", wrapLabelFn, "wrap-text", iconWidth, toggleWrap)
+		h.code.ReadOnly.Lock(wrap)
 		h.divider(wrap, func() float32 { return h.geo().WrapDivider }, iconWidth > 0)
 	}
 	codeLanguagePicker(h.box, trigger, open, &h.code.Language, func() {

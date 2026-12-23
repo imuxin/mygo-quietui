@@ -1,18 +1,26 @@
 package ui
 
 import (
+	"cmp"
+	"strings"
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // PopoverProps places a form panel under its trigger, aligned to the start or end.
 // The default width is 288 points. AriaLabel names the nonmodal dialog.
 type PopoverProps struct {
-	Width     float32
-	AlignEnd  bool
-	AriaLabel string
+	// Padding defaults to 16. Compact palettes use a smaller inset.
+	Padding     float32
+	Width       float32
+	AlignEnd    bool
+	AlignCenter bool
+	AriaLabel   string
 }
 
 // Popover binds anchor's activation to a padded panel. Pass the button itself
@@ -32,20 +40,20 @@ func Popover(open *mygo.Signal[bool], anchor mygo.Element, body func(), props ..
 	anchor.HasPopup(mygo.PopupDialog)
 	p := controlOption(props)
 	place := mygo.Placement{Side: mygo.SideBottom, Align: s.Start, Offset: 4, EdgeMargin: 8}
-	if p.AlignEnd {
+	if p.AlignCenter {
+		place.Align = s.Center
+	} else if p.AlignEnd {
 		place.Align = s.End
 	}
 	c := mygo.Current()
 	curTheme := theme.Bound()
 	winSize := c.Size()
 	mygo.PopoverBase(anchor, open, func(panel mygo.Element) {
-		preferred := p.Width
-		if preferred <= 0 {
-			preferred = 288
-		}
 		panel.Style(
 			s.Direction(s.Vertical),
-			s.Width(func() s.Length { return s.Px(min(preferred, max(0, winSize.Get().Width-16))) }),
+			s.Width(func() s.Length {
+				return s.Px(min(cmp.Or(p.Width, curTheme().Geo.Popover.FormWidth, 288), max(0, winSize.Get().Width-16)))
+			}),
 			s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.Foreground) }),
 			s.FontSize(func() float32 { return curTheme().Geo.Body }),
 			s.Dynamic(func() s.Attr { return theme.ShadowAttr(curTheme().Shadows.Popover) }),
@@ -55,10 +63,12 @@ func Popover(open *mygo.Signal[bool], anchor mygo.Element, body func(), props ..
 			func() float32 { return curTheme().Geo.ControlRadius },
 		)
 		anchor.Controls(panel)
-		ScrollArea(nil, body, ScrollAreaProps{
-			Padding:    16,
-			RadiusWhen: func() float32 { return curTheme().Geo.ControlRadius },
-		}).Style(s.Gap(16), s.MinHeight(0))
+		PopoverContent(func() {
+			ScrollArea(nil, body, ScrollAreaProps{
+				PaddingWhen: func() float32 { return cmp.Or(p.Padding, curTheme().Geo.Popover.Padding, 16) },
+				RadiusWhen:  func() float32 { return curTheme().Geo.ControlRadius },
+			}).Style(s.Gap(func() float32 { return cmp.Or(curTheme().Geo.Popover.Gap, 16) }), s.MinHeight(0))
+		})
 	}, place)
 }
 
@@ -168,7 +178,7 @@ func populateDialogPanel(panel mygo.Element, curTheme func() *token.Theme, winSi
 		mygo.Row().Style(s.Wrap(true), s.Gap(8), s.Justify(s.End), s.NoShrink(true)).Children(p.Footer)
 	}
 	if closable {
-		label := controlName(p.CloseLabel, "关闭")
+		label := controlName(p.CloseLabel, locale.Close())
 		IconButton("x", label, ButtonProps{Variant: ButtonGhost, Size: SizeSM}).
 			Style(s.Position(s.Absolute), s.Top(16), s.Right(16)).
 			OnClick(onClose)
@@ -199,10 +209,57 @@ func Tooltip(anchor mygo.Element, text string, props ...TooltipProps) {
 // TooltipFunc attaches Quiet's arrow and inverted bubble to anchor with text
 // read reactively from textFn.
 func TooltipFunc(anchor mygo.Element, textFn func() string, props ...TooltipProps) {
+	tooltipContent(anchor, textFn, controlOption(props), nil)
+}
+
+// ShortcutTooltip shows the command above its trigger. The optional second
+// line describes a typing shortcut, separately from the keyboard chord.
+func ShortcutTooltip(anchor mygo.Element, title string, keys []string, hint string) {
+	if !anchor.Valid() || title == "" {
+		return
+	}
+	label := title
+	if len(keys) > 0 {
+		label += " " + strings.Join(keys, " + ")
+	}
+	if hint != "" {
+		label += "\n" + hint
+	}
+	cur := theme.Bound()
+	anchor.TooltipPlacement(mygo.Placement{Side: mygo.SideTop, Align: s.Center, Offset: 4, EdgeMargin: 4})
+	tooltipContent(anchor, func() string { return label }, TooltipProps{Side: TooltipAbove}, func(bubble mygo.Element) {
+		bubble.Style(s.Direction(s.Vertical), s.Align(s.Start), s.FontSize(12), s.FontWeight(400),
+			mygo.Animate(&mygo.Transition{Opacity: true, Pose: true, Animation: mygo.Animation{Duration: 150 * time.Millisecond}}),
+			s.Enter(s.Opacity(0), s.Y(8)))
+		if len(keys) > 0 {
+			bubble.Style(s.PaddingEnd(6))
+		}
+		bubble.Children(func() {
+			mygo.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				mygo.Text(title).Style(s.SingleLine(true), s.FixedLineHeight(16))
+				for i, key := range keys {
+					cap := mygo.Box().Style(s.Height(20), s.MinWidth(20), s.PaddingX(4), s.Align(s.Center), s.Justify(s.Center), s.Dynamic(func() s.Attr {
+						t := cur()
+						ink := theme.Color(t.Colors.Background)
+						return s.Of(s.Radius(t.Geo.RowRadius), s.Background(s.LightDark(ink.Alpha(.20), ink.Alpha(.10))))
+					}))
+					if i == 0 {
+						cap.Style(s.MarginStart(2))
+					}
+					cap.Children(func() { mygo.Text(key).Style(s.FontWeight(500), s.FixedLineHeight(16), s.SingleLine(true)) })
+				}
+			})
+			if hint != "" {
+				mygo.Text(hint).Style(s.FixedLineHeight(16))
+			}
+		})
+	})
+}
+
+func tooltipContent(anchor mygo.Element, textFn func() string, p TooltipProps, content func(mygo.Element)) {
 	if !anchor.Valid() || textFn == nil {
 		return
 	}
-	p := controlOption(props)
 	c := mygo.Current()
 	curTheme := theme.Bound()
 	winSize := c.Size()
@@ -220,7 +277,11 @@ func TooltipFunc(anchor mygo.Element, textFn func() string, props ...TooltipProp
 			fill = theme.Color(curTheme().Colors.Foreground)
 			return fill
 		}, func() float32 { return curTheme().Geo.ControlRadius })
-		bubble.Children(func() { mygo.Text(textFn) })
+		if content != nil {
+			content(bubble)
+		} else {
+			bubble.Children(func() { mygo.Text(textFn) })
+		}
 		bubble.DrawOver(func(pt *mygo.Painter, r mygo.Rect) {
 			a := anchor.Bounds()
 			side := bubble.AttachedPlacement().Side

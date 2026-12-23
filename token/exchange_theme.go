@@ -15,6 +15,8 @@ import (
 const (
 	codeBlockGeometryPath = "geo.codeBlock."
 	menuGeometryPath      = "geo.menu."
+	popoverGeometryPath   = "geo.popover."
+	segmentGeometryPath   = "geo.segment."
 )
 
 // ThemeToDocument exports a theme as a base set with one binding. Colors retain
@@ -26,11 +28,19 @@ func ThemeToDocument(t *Theme) Document {
 	set := Set{Name: "base", Tokens: make(TokenSet)}
 	hasCodeLayout := t.Geo.CodeBlock != (CodeBlockGeometry{})
 	hasMenuLayout := t.Geo.Menu != (MenuGeometry{})
+	hasPopover := t.Geo.Popover != (PopoverGeometry{})
+	hasSegments := t.Geo.Segment != (SegmentGeometry{})
 	for path, field := range themeFields(t) {
 		if !hasCodeLayout && strings.HasPrefix(path, codeBlockGeometryPath) {
 			continue
 		}
 		if !hasMenuLayout && strings.HasPrefix(path, menuGeometryPath) {
+			continue
+		}
+		if !hasPopover && strings.HasPrefix(path, popoverGeometryPath) {
+			continue
+		}
+		if !hasSegments && strings.HasPrefix(path, segmentGeometryPath) {
 			continue
 		}
 		var entry TokenEntry

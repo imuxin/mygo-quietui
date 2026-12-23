@@ -12,6 +12,7 @@ import (
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
 	"github.com/imuxin/mygo-quietui/workspace"
+	"github.com/imuxin/mygo-quietui/workspace/settings"
 )
 
 // Sidebar row IDs. Sections and stories keep their own IDs. Library folders
@@ -124,7 +125,7 @@ func (g *gallery) sidebarTree() []workspace.Entry {
 
 func (g *gallery) libraryRows(parent string) []workspace.Entry {
 	rows := []workspace.Entry{}
-	for _, item := range g.library.library.Items(parent) {
+	for _, item := range g.library.library.OrderedItems(parent, *g.library.orders.For(parent)) {
 		row := workspace.Entry{ID: rowOf(item), Title: g.rowTitle(rowOf(item)), Icon: g.rowGlyph(rowOf(item))}
 		if item.IsFolder {
 			row.Children = g.libraryRows(item.ID)
@@ -144,6 +145,7 @@ func (g *gallery) navigation() mygo.Element {
 	return workspace.SidebarFunc(
 		func() []workspace.Entry {
 			g.treeRevSig.Get()
+			g.library.orderRevSig.Get()
 			return g.sidebarTree()
 		},
 		func() workspace.SidebarProps {
@@ -291,83 +293,32 @@ func (g *gallery) documentMenu(row string, item folder.Item) []ui.MenuItem {
 	}
 }
 
-// sideHeader holds Quiet's two actions at the sidebar's end, clear of the
-// window controls: 添加文件夹, then the toggle that hides the sidebar.
 func (g *gallery) sideHeader() {
-	c := mygo.Current()
-	titleBar := c.TitleBar()
-	mygo.Row().Style(
-		style.Height(workspace.HeaderHeight),
-		style.Width(style.Fill),
-		style.NoShrink(true),
-		style.Padding(func() style.Edges {
-			return style.Pad(0, sidebarInset+4, 0, max(18, titleBar.Get().Left+6))
-		}),
-		style.Margin(0, 0, -4, 0),
-		style.Align(style.Center),
-		style.Justify(style.End),
-		style.Gap(2),
-	).DragWindow().Children(func() {
-		add := ui.IconButton("folder-plus", "添加文件夹").Style(style.Width(32), style.Height(32), style.AlignSelf(style.Center))
-		ui.Tooltip(add, "添加文件夹")
-		add.OnClick(func() { g.askFolder("") })
+	titleBar := mygo.Current().TitleBar()
+	mygo.Row().Style(style.Height(workspace.HeaderHeight), style.Width(style.Fill), style.NoShrink(true),
+		style.Padding(func() style.Edges { return style.Pad(0, sidebarInset+4, 0, max(18, titleBar.Get().Left+4)) }), style.Margin(0, 0, -4, 0), style.Align(style.Center), style.Gap(2)).DragWindow().Children(func() {
 		hide := ui.IconButton("sidebar", "收起侧栏").Style(style.Width(32), style.Height(32), style.AlignSelf(style.Center))
 		ui.Tooltip(hide, "收起侧栏")
 		hide.OnClick(func() { g.setSideHidden(true) })
+		mygo.Box().Style(style.Grow(1))
+		mygo.Show(func() bool { return g.current() == settingsID }, func() {
+			ui.IconButton("arrow-left", "返回").Style(style.AlignSelf(style.Center)).OnClick(func() { g.travel(-1) })
+		}, func() {
+			sort := ui.MenuFunc(nil, "排序", func() []ui.MenuItem { return wrapMenuItems(g.library.orders.MenuItems(""), g.library.bumpOrder) }, ui.MenuProps{Icon: "sort-down", IconOnly: true})
+			sort.Style(style.AlignSelf(style.Center))
+			ui.Tooltip(sort, "排序")
+			add := ui.IconButton("folder-plus", "添加文件夹").Style(style.Width(32), style.Height(32), style.AlignSelf(style.Center))
+			ui.Tooltip(add, "添加文件夹")
+			add.OnClick(func() { g.askFolder("") })
+		})
 	})
 }
 
-// sidebarInset is the sidebar's 14-point side margin, shared with its rows.
 const sidebarInset = 14
 
-// sideFooter is Quiet's single footer row. In 设置 the same spot reads 返回.
 func (g *gallery) sideFooter() {
-	getTheme := theme.Bound()
-	inSettings := func() bool { return g.current() == settingsID }
-	labelFn := func() string {
-		if inSettings() {
-			return "返回"
-		}
-		return "设置"
-	}
 	mygo.Column().Style(style.NoShrink(true), style.Padding(6, sidebarInset, 10)).Children(func() {
-		row := mygo.ButtonBase().Key("footer").Label(labelFn).Style(
-			style.Width(style.Fill),
-			style.Justify(style.Start),
-			style.Height(30),
-			style.PaddingStart(6),
-			style.PaddingEnd(4),
-			style.Radius(9),
-			style.Align(style.Center),
-			style.Background(style.Transparent),
-			style.Dynamic(func() style.Attr {
-				return style.Hover(style.Background(theme.Color(getTheme().Colors.Foreground).Alpha(.045)))
-			}),
-		)
-		row.Children(func() {
-			mygo.Box().Style(style.Width(20), style.Height(20), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.MarginEnd(9)).Children(func() {
-				mygo.Show(inSettings, func() {
-					icon.Glyph("arrow-left", 18, style.Color{}).Style(
-						style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
-					)
-				}, func() {
-					icon.Glyph("settings-gear", 18, style.Color{}).Style(
-						style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
-					)
-				})
-			})
-			mygo.Text(labelFn).Style(
-				style.FontSize(13),
-				style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.Foreground).Alpha(.85) }),
-			)
-		})
-		row.OnClick(func() {
-			if g.currentPeek() == settingsID {
-				g.travel(-1)
-			} else {
-				g.open(settingsID)
-			}
-		})
+		ui.Button("设置", ui.ButtonProps{Variant: ui.ButtonGhost, Icon: "settings-gear"}).Key("footer").Style(style.Width(style.Fill), style.Justify(style.Start), style.Height(30), style.PaddingX(6), style.FontSize(13)).OnClick(func() { g.open(settingsID) })
 	})
 }
 
@@ -425,45 +376,26 @@ func clampSide(w, window float32) float32 {
 	return max(sideMin, min(w, min(sideMax, window-sideMinContent)))
 }
 
-// settings is the page behind the footer row: the gallery's display options.
+func (g *gallery) lookControl(pair bool) {
+	selected := mygo.NewSignal(int(g.lookSig.Peek()))
+	mygo.Watch(g.lookSig.Get, func(v, _ appearance) { selected.Set(int(v)) })
+	labels := []ui.Segment{{Label: "跟随系统"}, {Label: "浅色"}, {Label: "深色"}}
+	if pair {
+		labels = append(labels, ui.Segment{Label: "浅深对照"})
+	}
+	ui.Segmented(selected, labels, ui.ControlProps{AriaLabel: "外观"}).OnChange(func() { g.appearance(appearance(selected.Peek())) })
+}
 func (g *gallery) settings() {
-	getTheme := theme.Bound()
-	mygo.Column().Key(settingsID).Style(style.Width(style.Fill), style.Gap(20), style.Padding(20, 24, 36)).Children(func() {
-		mygo.Text("设置").Style(style.FontSize(26), style.FontWeight(600), style.FixedLineHeight(34)).Role(mygo.RoleHeading).Level(1)
-		option := func(label string, selected *mygo.Signal[int], segments []ui.Segment, onChange func(int)) {
-			mygo.Column().Key(label).Style(style.Gap(8)).Children(func() {
-				mygo.Text(label).Style(
-					style.FontSize(func() float32 { return getTheme().Geo.Caption }),
-					style.TextColor(func() style.Color { return theme.Color(getTheme().Colors.MutedForeground) }),
-				)
-				ui.Segmented(selected, segments, ui.ControlProps{AriaLabel: label}).OnChange(func() {
-					onChange(selected.Peek())
-				})
-			})
-		}
-		lookIndex := func(m appearance) int {
-			return max(0, slices.IndexFunc(looks, func(l look) bool { return l.mode == m }))
-		}
-		lookIdx := mygo.NewSignal(lookIndex(g.lookSig.Peek()))
-		mygo.Watch(g.lookSig.Get, func(m, _ appearance) { lookIdx.Set(lookIndex(m)) })
-		var lookSegments []ui.Segment
-		for _, l := range looks {
-			lookSegments = append(lookSegments, ui.Segment{Label: l.label})
-		}
-		option("外观", lookIdx, lookSegments, func(i int) {
-			g.appearance(looks[i].mode)
-		})
-
-		codeIndex := func(craft bool) int {
-			if craft {
-				return 1
+	g.prefs.View(settings.Host{Appearance: func() { g.lookControl(false) }, Action: func(label string) { g.addNotice(label + " · 仅演示") },
+		CodeStyle: func() {
+			idx := func() int {
+				if g.craftCodeBlocksSig.Get() {
+					return 1
+				}
+				return 0
 			}
-			return 0
-		}
-		codeIdx := mygo.NewSignal(codeIndex(g.craftCodeBlocksSig.Peek()))
-		mygo.Watch(g.craftCodeBlocksSig.Get, func(craft, _ bool) { codeIdx.Set(codeIndex(craft)) })
-		option("代码块样式", codeIdx, []ui.Segment{{Label: "飞书"}, {Label: "Craft"}}, func(i int) {
-			g.setCraftCodeBlocks(i == 1)
-		})
-	})
+			selected := mygo.NewSignal(mygo.Untrack(idx))
+			mygo.Watch(idx, func(i, _ int) { selected.Set(i) })
+			ui.Segmented(selected, []ui.Segment{{Label: "飞书"}, {Label: "Craft"}}, ui.ControlProps{AriaLabel: "代码块样式"}).OnChange(func() { g.setCraftCodeBlocks(selected.Peek() == 1) })
+		}})
 }

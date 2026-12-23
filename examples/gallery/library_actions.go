@@ -185,11 +185,22 @@ func (g *gallery) createItems(parent string) []ui.MenuItem {
 		{Label: "画板", Icon: "kind-board", OnSelect: func() { g.createCanvas(s, parent, c.Now()) }},
 		{Label: "文件夹", Icon: "kind-folder", OnSelect: func() { g.askFolder(parent) }},
 		{Kind: ui.MenuSeparator},
-		{Label: "导入 Markdown 文件…", Icon: "doc-md", Disabled: pick, OnSelect: func() { g.importMarkdown(c, parent) }},
-		{Label: "导入文件夹…", Icon: "folder", Description: "复制一份进来，原文件夹保持原样", Disabled: pick, OnSelect: func() { g.importFolder(c, parent) }},
-		{Label: "从其他应用导入…", Icon: "import", Disabled: true},
-		{Label: "导入 DocxXML…", Icon: "doc", Disabled: true},
-		{Label: "从 CSV 新建数据库…", Icon: "table-import", Disabled: pick, OnSelect: func() { g.importCSV(c, parent) }},
+		{Label: "从模板新建", Icon: "layout", Children: []ui.MenuItem{
+			{Label: "山间行记", Icon: "kind-markdown", OnSelect: func() { g.fromTemplate(c, parent, "notes.md") }},
+			{Label: "溪谷观察", Icon: "kind-doc", OnSelect: func() { g.fromTemplate(c, parent, "field.xml") }},
+			{Label: "出行物资", Icon: "kind-datatable", OnSelect: func() { g.fromTemplate(c, parent, "supplies.sqlite") }},
+			{Label: "路线图", Icon: "kind-board", OnSelect: func() { g.fromTemplate(c, parent, "route.excalidraw") }},
+		}},
+		{Label: "导入", Icon: "import", Children: []ui.MenuItem{
+			{Label: "导入 Markdown 文件…", Icon: "doc-md", Disabled: pick, OnSelect: func() { g.importMarkdown(c, parent) }},
+			{Label: "导入文件夹…", Icon: "folder", Description: "复制一份进来，原文件夹保持原样", Disabled: pick, OnSelect: func() { g.importFolder(c, parent) }},
+			{Label: "从其他应用导入…", Icon: "import", Disabled: true},
+			{Label: "导入 DocxXML…", Icon: "doc", Disabled: pick, OnSelect: func() { g.openQuietFiles(c, parent, "xml") }},
+			{Label: "打开 Quiet 文件…", Icon: "folder-open", Disabled: pick, OnSelect: func() {
+				g.openQuietFiles(c, parent, "xml", "md", "markdown", "mdown", "mdx", "excalidraw", "sqlite", "html", "htm", "base")
+			}},
+			{Label: "从 CSV 新建数据库…", Icon: "table-import", Disabled: pick, OnSelect: func() { g.importCSV(c, parent) }},
+		}},
 	}
 }
 
@@ -301,6 +312,7 @@ func (g *gallery) remove(item folder.Item) {
 		for stack := []string{item.ID}; len(stack) > 0; {
 			id := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
+			s.forgetOrder(id)
 			for _, child := range s.library.Items(id) {
 				gone[rowOf(child)] = true
 				if child.IsFolder {
@@ -348,6 +360,8 @@ func (g *gallery) pruneHistory(gone map[string]bool, parent string) {
 		}
 		return r.pageID == homeID && r.folderID != "" && gone[libFolder+r.folderID]
 	}
+	g.tabs.closed = slices.DeleteFunc(g.tabs.closed, routeGone)
+	g.tabs.pages.Set(slices.DeleteFunc(slices.Clone(g.tabs.pages.Peek()), func(t openTab) bool { return routeGone(t.page) }))
 	currentGone := routeGone(g.history[g.position])
 	kept := make([]galleryRoute, 0, len(g.history))
 	pos := 0
@@ -378,6 +392,7 @@ func (g *gallery) pruneHistory(gone map[string]bool, parent string) {
 	}
 	g.history, g.position = kept, pos
 	g.routeSig.Set(g.history[g.position])
+	g.syncTabs(g.history[g.position], false)
 	if currentGone {
 		if r := g.history[g.position]; r.pageID == homeID && r.folderID == parent {
 			g.activate(r)
@@ -442,7 +457,7 @@ func (g *gallery) appendImportedMarkdown(doc importedMarkdown, parent string, no
 }
 
 func (g *gallery) importMarkdown(c *mygo.Context, parent string) {
-	g.files.open(false, []string{"md", "markdown"}, func(paths []string) {
+	g.files.open(false, []string{"md", "markdown", "mdown", "mdx"}, func(paths []string) {
 		if len(paths) == 0 {
 			return
 		}
@@ -500,7 +515,7 @@ func (g *gallery) importFolder(c *mygo.Context, parent string) {
 					})
 					return nil
 				}
-				if ext := strings.ToLower(filepath.Ext(path)); ext != ".md" && ext != ".markdown" {
+				if ext := strings.ToLower(filepath.Ext(path)); ext != ".md" && ext != ".markdown" && ext != ".mdown" && ext != ".mdx" {
 					return nil
 				}
 				if docs++; docs > importFolderLimit {

@@ -1,7 +1,9 @@
 package database
 
 import (
+	"errors"
 	"fmt"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 	"math"
 	"slices"
 	"strconv"
@@ -12,51 +14,51 @@ import (
 func (k Kind) label() string {
 	switch k {
 	case Number:
-		return "数字"
+		return locale.Number()
 	case Currency:
-		return "货币"
+		return locale.Currency()
 	case Progress:
-		return "进度"
+		return locale.Progress()
 	case Rating:
-		return "评分"
+		return locale.Rating()
 	case Date:
-		return "日期"
+		return locale.FieldDate()
 	case SingleSelect:
-		return "单选"
+		return locale.SingleSelect()
 	case MultiSelect:
-		return "多选"
+		return locale.MultipleSelect()
 	case Person:
-		return "人员"
+		return locale.Person()
 	case Checkbox:
-		return "复选框"
+		return locale.Checkbox()
 	case URL:
-		return "超链接"
+		return locale.URL()
 	case Email:
 		return "Email"
 	case Phone:
-		return "电话号码"
+		return locale.Phone()
 	case Location:
-		return "地理位置"
+		return locale.Location()
 	case Barcode:
-		return "条码"
+		return locale.Barcode()
 	case Attachment:
-		return "附件"
+		return locale.Attachment()
 	case Note:
-		return "笔记"
+		return locale.Notes()
 	case Link:
-		return "关联"
+		return locale.Link()
 	case Formula:
-		return "公式"
+		return locale.Formula()
 	case Lookup:
-		return "查找引用"
+		return locale.Lookup()
 	case AutoNumber:
-		return "自动编号"
+		return locale.AutoNumber()
 	case CreatedTime:
-		return "创建时间"
+		return locale.DateCreated()
 	case ModifiedTime:
-		return "最后更新时间"
+		return locale.LastModifiedTime()
 	default:
-		return "文本"
+		return locale.TextBlock()
 	}
 }
 
@@ -114,7 +116,7 @@ func checked(v any) bool {
 	case bool:
 		return v
 	case string:
-		return v == "是" || v == "已勾选" || v == "1" || strings.EqualFold(v, "true")
+		return v == "是" || v == "已勾选" || v == "1" || strings.EqualFold(v, "checked") || strings.EqualFold(v, "true")
 	}
 	n, ok := number(v)
 	return ok && n != 0
@@ -134,10 +136,7 @@ func rawText(v any) string {
 	case Page:
 		return x.title()
 	case bool:
-		if x {
-			return "已勾选"
-		}
-		return "未勾选"
+		return strconv.FormatBool(x)
 	case time.Time:
 		if x.IsZero() {
 			return ""
@@ -165,10 +164,16 @@ func (f Field) display(v any) string {
 	case Note:
 		return page(v).title()
 	case Checkbox:
-		return rawText(checked(v))
+		if checked(v) {
+			return locale.Checked()
+		}
+		return locale.Unchecked()
 	case Number, Currency, Progress, Rating, AutoNumber:
 		n, ok := number(v)
 		if ok {
+			if f.Kind == AutoNumber {
+				return f.Prefix + f.formatNumber(n)
+			}
 			return f.formatNumber(n)
 		}
 	}
@@ -223,19 +228,19 @@ func (f Field) parse(value any) (any, error) {
 		}
 		n, ok := number(s)
 		if !ok {
-			return nil, fmt.Errorf("请输入有效数字")
+			return nil, errors.New(locale.EnterAValidNumber())
 		}
 		if percent {
 			if f.Kind != Progress && f.Style != "percent" {
-				return nil, fmt.Errorf("请输入有效数字")
+				return nil, errors.New(locale.EnterAValidNumber())
 			}
 			n /= 100
 		}
 		if f.Kind == Progress && (n < 0 || n > 1) {
-			return nil, fmt.Errorf("进度应在 0%% 到 100%% 之间")
+			return nil, errors.New(locale.ProgressMustBeBetween0And100())
 		}
 		if f.Kind == Rating && (n < 0 || n > float64(f.stars()) || math.Trunc(n) != n) {
-			return nil, fmt.Errorf("评分应为 0 到 %d 的整数", f.stars())
+			return nil, errors.New(locale.InvalidRating(f.stars()))
 		}
 		return n, nil
 	}
@@ -247,22 +252,22 @@ func (f Field) parse(value any) (any, error) {
 				return s, nil
 			}
 		}
-		return nil, fmt.Errorf("请输入有效日期（YYYY-MM-DD）")
+		return nil, errors.New(locale.EnterAValidDateYYYYMMDD())
 	case Checkbox:
 		switch strings.ToLower(rawText(value)) {
-		case "true", "false", "0", "1", "是", "否", "已勾选", "未勾选":
+		case "true", "false", "checked", "unchecked", "0", "1", "是", "否", "已勾选", "未勾选":
 			return checked(value), nil
 		}
-		return nil, fmt.Errorf("请选择是否勾选")
+		return nil, errors.New(locale.ChooseWhetherToCheckTheBox())
 	case SingleSelect, MultiSelect, Person, Link:
 		var selected []string
 		for _, s := range names(value) {
 			if f.Kind == Link {
 				if f.Relation.record(s) == nil {
-					return nil, fmt.Errorf("找不到关联记录 %s", s)
+					return nil, errors.New(locale.MissingLinkedRecord(s))
 				}
 			} else if f.optionIndex(s) < 0 {
-				return nil, fmt.Errorf("找不到选项 %s", s)
+				return nil, errors.New(locale.MissingOption(s))
 			}
 			if !slices.Contains(selected, s) {
 				selected = append(selected, s)
@@ -273,7 +278,7 @@ func (f Field) parse(value any) (any, error) {
 		}
 		if f.Kind == SingleSelect {
 			if len(selected) > 1 {
-				return nil, fmt.Errorf("请选择一个选项")
+				return nil, errors.New(locale.ChooseAnOption())
 			}
 			return selected[0], nil
 		}

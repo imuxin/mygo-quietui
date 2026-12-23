@@ -6,6 +6,7 @@ type story struct {
 	Draw             func()
 	documentTitle    func() string
 	userCreated      bool
+	viewport         bool // provides its own scroll surface
 }
 
 func (s story) title() string {

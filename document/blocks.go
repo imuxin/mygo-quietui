@@ -9,13 +9,20 @@ import (
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
-func (Text) draw(v blockView) { v.line(textStyle{}, nil) }
+func (Text) draw(v blockView) {
+	if v.reader != nil && v.b.isTOC() {
+		mygo.Show(func() bool { return len(v.reader.entries.Get()) > 0 }, func() { v.reader.inlineTOC(v) }, func() { v.line(textStyle{}, nil) })
+		return
+	}
+	v.line(textStyle{}, nil)
+}
 
 func (h Heading) draw(v blockView) {
 	level := max(1, min(9, h.Level))
-	m := headingStyle(level)
+	m := v.heading(level)
 	el := v.line(textStyle{size: m.size, height: m.height, weight: m.weight, prefix: v.number}, nil)
 	el.Role(mygo.RoleHeading).Level(level)
 }
@@ -38,7 +45,12 @@ func (Ordered) draw(v blockView) {
 func (todo *Todo) draw(v blockView) {
 	done := mygo.NewSignal(todo.Done)
 	mygo.Watch(done.Get, func(val, _ bool) {
-		todo.Done = val
+		if todo.Done != val {
+			todo.Done = val
+			if v.editTable != nil {
+				v.editTable.notifyChange()
+			}
+		}
 	})
 	baseInk := v.inkColor
 	v.ink = func() s.Color {
@@ -48,13 +60,16 @@ func (todo *Todo) draw(v blockView) {
 		return baseInk()
 	}
 	v.line(textStyle{strike: done.Get}, func() {
-		ui.Checkbox(done, "", ui.ControlProps{AriaLabel: "任务「" + v.b.Text.String() + "」"}).Style(s.Height(22), s.MarginEnd(7))
+		ui.Checkbox(done, "", ui.ControlProps{AriaLabel: locale.ToggleTask(v.b.Text.String())}).Style(s.Height(22), s.MarginEnd(7))
 	})
 }
 
 func (v blockView) line(st textStyle, marker func()) mygo.Element {
 	if st.size == 0 {
 		st.size, st.height = 15, 22
+		if v.reader != nil {
+			st.size, st.height = v.reader.FontSize, v.reader.LineHeight
+		}
 		if v.cell {
 			st.size, st.height = 14, 20
 		}
@@ -68,7 +83,8 @@ func (v blockView) line(st textStyle, marker func()) mygo.Element {
 		if marker != nil {
 			marker()
 		}
-		mygo.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() { v.rich(v.b.Text, st) })
+		box := mygo.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
+		box.Children(func() { v.cellParagraph(box, st) })
 	})
 	b := v.b
 	rev := b.revision()
@@ -87,7 +103,7 @@ func (v blockView) line(st textStyle, marker func()) mygo.Element {
 		}
 		child.nested = true
 		var indent float32
-		if child.compact {
+		if child.compact || child.reader != nil {
 			indent = 25
 		} // A compact list has no gutter of its own.
 		mygo.Column().Style(s.Width(s.Fill), s.PaddingStart(indent), s.Margin(6, 0, 0, 0)).Children(func() {
@@ -161,9 +177,7 @@ func (Divider) draw(v blockView) {
 		}),
 	).Role(mygo.RoleSeparator)
 	box.Draw(func(p *mygo.Painter, r mygo.Rect) {
-		for x := r.X + 1; x < r.X+r.W-1; x += 5 {
-			p.Fill(mygo.Rect{X: x, Y: r.Y + r.H/2, W: 1.5, H: 1.5}, line, .75)
-		}
+		p.Fill(mygo.Rect{X: r.X, Y: r.Y + r.H/2, W: r.W, H: 1}, line, 0)
 	})
 }
 
@@ -246,7 +260,7 @@ func (pages SubPageList) draw(v blockView) {
 		s.Padding(4),
 	).Children(func() {
 		mygo.Show(func() bool { return len(currentPages()) == 0 }, func() {
-			mygo.Text("此文件夹中没有其他文档").Style(
+			mygo.Text(locale.NoOtherDocumentsInThisFolder()).Style(
 				s.Padding(16),
 				s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
 			)
@@ -314,14 +328,20 @@ func (c *Countdown) draw(v blockView) {
 	if !color.IsSet() {
 		color = s.Hex("#ff8800")
 	}
-	units := [4]string{"天", "时", "分", "秒"}
+	units := [4]string{locale.D(), locale.H(), locale.Min(), locale.S()}
 	hovered := mygo.NewSignal(false)
-	row := mygo.Row().Style(s.Gap(3), s.Align(s.Start)).OnHover(func(in bool) { hovered.Set(in) })
+	row := mygo.Row().Style(s.Width(s.Fill), s.PaddingY(18), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Justify(s.Center), s.Gap(3), s.Align(s.Start)).OnHover(func(in bool) { hovered.Set(in) })
+	row.Focusable().FocusRing(false).Label(locale.Countdown()).OnClick(func() { row.Focus() }).Style(s.Dynamic(func() s.Attr {
+		if row.Focused() {
+			return s.BorderColor(theme.Color(v.theme().Colors.Link))
+		}
+		return s.Attr{}
+	}))
 	row.Children(func() {
 		for i := range units {
 			idx := i
 			if i > 0 {
-				mygo.Text(":").Style(s.TextColor(color), s.FontSize(25), s.Padding(7, 0))
+				mygo.Text(":").Style(s.TextColor(color), s.FontSize(25), s.FixedLineHeight(48))
 			}
 			mygo.Column().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 				mygo.Box().Style(s.MinWidth(48), s.Height(48), s.Padding(0, 5, 0, 5), s.Radius(7), s.Background(color), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
@@ -347,12 +367,15 @@ func (c *Countdown) draw(v blockView) {
 				)
 			})
 		}
-		if c.Duration > 0 {
+		if c.Duration > 0 && !c.ByDate {
 			mygo.Show(func() bool {
 				return hovered.Get() || row.FocusWithin() || seconds.Get() == 0
 			}, func() {
-				tool("重新计时").OnClick(func() {
+				tool(locale.RestartCountdown()).Style(s.Position(s.Absolute), s.Right(8), s.Bottom(6)).OnClick(func() {
 					c.End = mygo.Current().Now().Add(c.Duration)
+					if c.Restart != nil {
+						c.Restart(c.End)
+					}
 					schedule()
 				})
 			})
@@ -365,15 +388,19 @@ func (b Board) draw(v blockView) {
 	if v.page != nil && v.page.Embeds != nil {
 		build = v.page.Embeds.Board
 	}
-	v.embed(Embed(b), "board", "画板", build)
+	v.embed(Embed(b), "board", locale.Board(), build)
 }
 
 func (d DataTable) draw(v blockView) {
 	var build func(Embed)
 	if v.page != nil && v.page.Embeds != nil {
 		build = v.page.Embeds.Database
+		if build != nil {
+			build(Embed(d))
+			return
+		}
 	}
-	v.embed(Embed(d), "doc-table", "数据库", build)
+	v.embed(Embed(d), "doc-table", locale.Database(), build)
 }
 
 func (v blockView) embed(ref Embed, glyph icon.Name, label string, build func(Embed)) {
@@ -416,16 +443,16 @@ func (raw Raw) draw(v blockView) {
 	)
 	box.Children(func() {
 		mygo.Row().Style(s.Gap(8)).Children(func() {
-			mygo.Text("<"+raw.Tag+"> · 原始内容已保留").Style(
+			mygo.Text(locale.RawPreserved(raw.Tag)).Style(
 				s.TextColor(func() s.Color { return theme.Color(v.theme().Colors.MutedForeground) }),
 				s.FontSize(13),
 			)
 			if raw.XML != "" {
 				toolFunc(func() string {
 					if open.Get() {
-						return "收起源码"
+						return locale.HideSource()
 					}
-					return "查看源码"
+					return locale.ViewSource()
 				}).OnClick(func() {
 					open.Set(!open.Peek())
 				})

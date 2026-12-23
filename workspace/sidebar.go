@@ -13,12 +13,14 @@ import (
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 	quiet "github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // Entry is a sidebar item. IDs are stable, nonempty and unique within a tree.
 // A non-nil Children slice denotes a folder, including an empty folder.
 // Top-level folders form section headings. Icon defaults to a document or folder.
 type Entry struct {
+	Emoji     string // Optional document emoji in the leading icon slot.
 	ID, Title string
 	Icon      icon.Name
 	Children  []Entry
@@ -140,7 +142,7 @@ func sidebarMount(entriesFn func() []Entry, propsFn func() SidebarProps, reactiv
 		style.Height(style.Fill),
 		style.MinHeight(0),
 		style.TextColor(func() style.Color { return theme.Color(s.getTheme().Colors.MutedForeground) }),
-	).Role(mygo.RoleTree).Label("侧栏导航")
+	).Role(mygo.RoleTree).Label(locale.SidebarNavigation())
 	if !root.Valid() {
 		return root
 	}
@@ -381,7 +383,7 @@ func newSidebarState(c *mygo.Context, entriesFn func() []Entry, propsFn func() S
 func sameSidebarRow(a, b sidebarRow) bool {
 	return a.entry.ID == b.entry.ID &&
 		a.entry.Title == b.entry.Title &&
-		a.entry.Icon == b.entry.Icon && a.entry.Detail == b.entry.Detail && a.entry.Marked == b.entry.Marked &&
+		a.entry.Emoji == b.entry.Emoji && a.entry.Icon == b.entry.Icon && a.entry.Detail == b.entry.Detail && a.entry.Marked == b.entry.Marked &&
 		(a.entry.Children != nil) == (b.entry.Children != nil) &&
 		a.parent == b.parent &&
 		a.depth == b.depth &&
@@ -1354,7 +1356,7 @@ func (s *sidebarState) mountRowActions(rs *sidebarRowSig, actions RowActions) {
 		}
 		mygo.Show(rs.hasMenu.Get, func() {
 			title := rs.row.Peek().entry.label()
-			b := quiet.MenuFunc(rs.moreOpen, "“"+title+"”的菜单", func() []quiet.MenuItem {
+			b := quiet.MenuFunc(rs.moreOpen, locale.FileActions(title), func() []quiet.MenuItem {
 				props := s.propsFn()
 				if props.Menu == nil {
 					return nil
@@ -1368,7 +1370,7 @@ func (s *sidebarState) mountRowActions(rs *sidebarRowSig, actions RowActions) {
 		})
 		mygo.Show(rs.hasCreate.Get, func() {
 			title := rs.row.Peek().entry.label()
-			b := quiet.MenuFunc(rs.addingOpen, "在“"+title+"”中新建", func() []quiet.MenuItem {
+			b := quiet.MenuFunc(rs.addingOpen, locale.CreateHere(title), func() []quiet.MenuItem {
 				props := s.propsFn()
 				if props.New == nil {
 					return nil
@@ -1379,7 +1381,7 @@ func (s *sidebarState) mountRowActions(rs *sidebarRowSig, actions RowActions) {
 				style.Width(24),
 				style.Height(24),
 			).TabStop(false)
-			quiet.Tooltip(b, "新建")
+			quiet.Tooltip(b, locale.NewItem())
 		})
 	})
 }
@@ -1388,13 +1390,24 @@ func (s *sidebarState) mountRowActions(rs *sidebarRowSig, actions RowActions) {
 // folders the disclosure replaces the icon as the pointer comes over it.
 // A closing or lifted face shows only the item's title and glyph.
 type sidebarFace struct {
+	emoji         string
 	title, detail string
 	marked        bool
 	glyph, arrow  icon.Name
 }
 
+func (face sidebarFace) leading(color style.Color) mygo.Element {
+	if face.emoji != "" && face.arrow == "" {
+		// Emoji fonts can advance wider than the icon slot. Center the
+		// natural glyph instead of letting title ellipsis replace it.
+		return mygo.Box().Style(style.Width(18), style.Height(20), style.Align(style.Center), style.Justify(style.Center), style.Overflow(style.Clip)).Children(func() {
+			mygo.Text(face.emoji).Style(style.FontSize(14), style.FixedLineHeight(20), style.NoWrap(true), style.NoShrink(true))
+		})
+	}
+	return icon.Glyph(face.glyph, 18, color)
+}
 func (r sidebarRow) appearance(live, receiving bool) sidebarFace {
-	face := sidebarFace{title: r.entry.label(), detail: r.entry.Detail, marked: r.entry.Marked && r.entry.Children == nil}
+	face := sidebarFace{emoji: r.entry.Emoji, title: r.entry.label(), detail: r.entry.Detail, marked: r.entry.Marked && r.entry.Children == nil}
 	if live && r.entry.Children != nil {
 		face.arrow = "chevron-right"
 		if r.open {
@@ -1420,9 +1433,9 @@ func (r sidebarRow) appearance(live, receiving bool) sidebarFace {
 
 func (r sidebarRow) disclosureLabel() string {
 	if r.open {
-		return "折叠 " + r.entry.label()
+		return locale.CollapsePrefix() + r.entry.label()
 	}
-	return "展开 " + r.entry.label()
+	return locale.ExpandPrefix() + r.entry.label()
 }
 
 func (s *sidebarState) bindDisclosure(el mygo.Element, rs *sidebarRowSig) {
@@ -1449,12 +1462,12 @@ func (s *sidebarState) mountLiveFace(rs *sidebarRowSig) {
 			s.mountMark().Style(style.Margin(0, 7))
 		case face.arrow == "":
 			// A leaf needs no disclosure hit box. Keep its 20-point slot.
-			icon.Glyph(face.glyph, 18, style.Color{}).Style(style.Margin(0, 1), style.NoShrink(true)).IgnoreInput(true)
+			face.leading(style.Color{}).Style(style.Margin(0, 1), style.NoShrink(true)).IgnoreInput(true)
 		case face.glyph != "":
 			box := mygo.Box().Style(style.Width(20), style.Height(20), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
 			s.bindDisclosure(box, rs)
 			box.Children(func() {
-				glyph := icon.Glyph(face.glyph, 18, style.Color{}).IgnoreInput(true)
+				glyph := face.leading(style.Color{}).IgnoreInput(true)
 				chevron := func() float32 {
 					if rs.renaming.Get() {
 						return 0
@@ -1546,7 +1559,7 @@ func (s *sidebarState) mountClosingRow(id string) {
 					s.mountMark()
 					return
 				}
-				icon.Glyph(face.glyph, 18, style.Transparent).Style(
+				face.leading(style.Transparent).Style(
 					style.TextColor(glyphColor),
 				).IgnoreInput(true)
 			})
@@ -1587,7 +1600,7 @@ func (s *sidebarState) mountRenameField(id string) {
 	}
 	in := mygo.TextInputBase(s.renameDraftSig)
 	in.Key("rename").
-		Label(func() string { return "重命名 " + s.renameLabelSig.Get() }).
+		Label(func() string { return locale.Rename() + s.renameLabelSig.Get() }).
 		FocusRing(false).
 		Style(
 			style.Position(style.Absolute),
@@ -1685,7 +1698,7 @@ func (s *sidebarState) mountGhostOverlay() {
 						s.mountMark()
 						return
 					}
-					icon.Glyph(face.glyph, 18, style.Transparent).Style(
+					face.leading(style.Transparent).Style(
 						style.TextColor(glyphColor),
 					).IgnoreInput(true)
 				})

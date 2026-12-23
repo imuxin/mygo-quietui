@@ -1,7 +1,6 @@
 package folder
 
 import (
-	"fmt"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -10,6 +9,7 @@ import (
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // TrackPage binds the padded page inside its scroll area. Each pane starts at
@@ -34,8 +34,8 @@ func (o *Order) MenuItems() []ui.MenuItem {
 		label string
 		field SortField
 	}{
-		{"手动排序", SortManual}, {"最近访问时间", SortVisited}, {"最近修改时间", SortModified},
-		{"创建时间", SortCreated}, {"标题", SortTitle},
+		{locale.SortManual(), SortManual}, {locale.Title(), SortTitle}, {locale.DateCreated(), SortCreated}, {locale.SortModified(), SortModified},
+		{locale.LastVisited(), SortVisited}, {locale.Kind(), SortType},
 	} {
 		rows = append(rows, ui.MenuItem{Label: option.label, Kind: ui.MenuRadio, Checked: option.field == o.Field,
 			OnSelect: func() { o.SortBy(option.field) }})
@@ -43,10 +43,10 @@ func (o *Order) MenuItems() []ui.MenuItem {
 	manual := o.Field == SortManual
 	if !manual {
 		rows = append(rows, ui.MenuItem{Kind: ui.MenuSeparator},
-			ui.MenuItem{Label: "升序", Kind: ui.MenuRadio, Checked: !o.Descending, OnSelect: func() { o.setDirection(false) }},
-			ui.MenuItem{Label: "降序", Kind: ui.MenuRadio, Checked: o.Descending, OnSelect: func() { o.setDirection(true) }})
+			ui.MenuItem{Label: locale.AscendingOrder(), Kind: ui.MenuRadio, Checked: !o.Descending, OnSelect: func() { o.setDirection(false) }},
+			ui.MenuItem{Label: locale.DescendingOrder(), Kind: ui.MenuRadio, Checked: o.Descending, OnSelect: func() { o.setDirection(true) }})
 	}
-	return append(rows, ui.MenuItem{Kind: ui.MenuSeparator}, ui.MenuItem{Label: "文件夹优先", Kind: ui.MenuCheck,
+	return append(rows, ui.MenuItem{Kind: ui.MenuSeparator}, ui.MenuItem{Label: locale.FoldersFirst(), Kind: ui.MenuCheck,
 		Disabled: manual, Checked: !manual && o.FoldersFirst, OnSelect: func() { o.FoldersFirst = !o.FoldersFirst }})
 }
 
@@ -142,8 +142,8 @@ func FolderCard(p FolderProps) mygo.Element {
 	if p.ItemCount != nil {
 		itemCount = max(0, *p.ItemCount)
 	}
-	caption := fmt.Sprintf("%d 项", itemCount)
-	el.Description("文件夹，" + caption).Draw(func(pr *mygo.Painter, r mygo.Rect) {
+	caption := locale.ItemCount(itemCount)
+	el.Description(locale.FolderItems(itemCount)).Draw(func(pr *mygo.Painter, r mygo.Rect) {
 		f.draw(pr, r, pages, materialOf(mygo.Untrack(th)))
 	})
 	el.Children(func() {
@@ -169,7 +169,7 @@ func (cs *cardState) renderFolderFace(actions CardActions, dragging func() bool,
 	folderFaceControls(
 		cs.item,
 		cs.title.Get,
-		func() string { return fmt.Sprintf("%d 项", cs.itemCount.Get()) },
+		func() string { return locale.ItemCount(cs.itemCount.Get()) },
 		cs.lift.Get,
 		cs.reveal.Get,
 		actions,
@@ -338,7 +338,7 @@ func actionButtons(row mygo.Element, item Item, title func() string, actions Car
 	row.Children(func() {
 		if newDoc {
 			b := mygo.ButtonBase().Key("new")
-			button(b, "plus", func() string { return "在“" + title() + "”中新建文档" })
+			button(b, "plus", func() string { return locale.NewInFolder(title()) })
 			b.OnClick(func() {
 				actions.NewDocument(item.ID)
 				if onMutate != nil {
@@ -351,7 +351,7 @@ func actionButtons(row mygo.Element, item Item, title func() string, actions Car
 		}
 		menu := mygo.MenuBase(open)
 		menu.Trigger.Key("more")
-		button(menu.Trigger, "ellipsis", func() string { return "“" + title() + "”的更多操作" })
+		button(menu.Trigger, "ellipsis", func() string { return locale.MoreFolderActions(title()) })
 		menu.Popup(func(panel mygo.Element) {
 			panel.Style(
 				s.Direction(s.Vertical),

@@ -75,3 +75,30 @@ func FocusRingAttr(t *token.Theme, invalid bool) s.Attr {
 func ApplyFocusRing(e mygo.Element, t *token.Theme, invalid bool) mygo.Element {
 	return e.FocusRing(false).Style(FocusRingAttr(t, invalid))
 }
+
+// TableAccent is Quiet's solid B500 for selected tracks and insertion edges.
+// It remains distinct from the darker ink used for links in body text.
+func TableAccent(t *token.Theme) s.Color {
+	if t.Mode == token.Dark {
+		return s.Hex("#3370ff")
+	}
+	return s.Hex("#336df4")
+}
+
+// DatabaseHeader resolves Quiet's neutral header surface and the single
+// rule between the field names and the first record.
+func DatabaseHeader(t *token.Theme) (s.Color, token.Color) {
+	if t.Mode == token.Dark {
+		return s.RGB(255, 255, 255).Alpha(.03).Over(Color(t.Colors.Background)), token.RGBA(255, 255, 255, .16)
+	}
+	return s.Hex("#fafafa"), token.RGB(212, 212, 212)
+}
+
+// CommentMark supplies Quiet's blue underline and its active word wash.
+func CommentMark(t *token.Theme) (line, fill s.Color) {
+	blue := s.Hex("#3a85f7")
+	if t != nil && t.Mode == token.Dark {
+		return blue.Alpha(.8), blue.Alpha(.26)
+	}
+	return blue.Alpha(.9), blue.Alpha(.20)
+}

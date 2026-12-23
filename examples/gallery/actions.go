@@ -13,6 +13,7 @@ import (
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/ui"
 	"github.com/imuxin/mygo-quietui/workspace"
+	"github.com/imuxin/mygo-quietui/workspace/settings"
 )
 
 func wrapMenuItems(items []ui.MenuItem, after func()) []ui.MenuItem {
@@ -73,6 +74,20 @@ func (g *gallery) header(library *folderWorkspace, side, compact bool) {
 			})
 		}
 	}
+	if id == settingsID {
+		mygo.Row().Style(style.Width(style.Fill), style.Height(workspace.HeaderHeight), style.NoShrink(true), style.PaddingStart(max(18, p.LeftInset)), style.Align(style.Center)).DragWindow().Children(func() {
+			if !side {
+				p.Leading()
+				ui.IconButton("arrow-left", "返回").OnClick(func() { g.travel(-1) })
+				var items []ui.MenuItem
+				for _, page := range settings.Pages() {
+					items = append(items, ui.MenuItem{Label: string(page), OnSelect: func() { g.prefs.Page.Set(page) }})
+				}
+				ui.Menu(nil, "设置", items)
+			}
+		})
+		return
+	}
 	p.New = g.createItems(r.folderID)
 	if id == homeID {
 		list := library.listSig.Get()
@@ -87,7 +102,7 @@ func (g *gallery) header(library *folderWorkspace, side, compact bool) {
 			{Label: "列表", Icon: "view-list", Kind: ui.MenuRadio, Checked: list, OnSelect: func() { library.setList(true) }},
 			{Kind: ui.MenuSeparator},
 			{Kind: ui.MenuLabel, Label: "排序"},
-		}, wrapMenuItems(library.order.MenuItems(), library.bumpOrder)...)
+		}, wrapMenuItems(library.orders.MenuItems(r.folderID), library.bumpOrder)...)
 		// The folder page's "…" is its sidebar row's menu.
 		p.More = g.rowMenu(libFolder + r.folderID)
 		workspace.Header(title, p)
@@ -98,6 +113,13 @@ func (g *gallery) header(library *folderWorkspace, side, compact bool) {
 		{Label: "后退", Icon: "arrow-left", Disabled: g.position == 0, OnSelect: func() { g.travel(-1) }},
 		{Label: "前进", Icon: "arrow-right", Disabled: g.position+1 == len(g.history), OnSelect: func() { g.travel(1) }},
 		{Label: "复制标题", Icon: "copy", OnSelect: func() { c.WriteClipboard(title) }},
+	}
+	if item, ok := g.libraryItem(r.row); ok && !item.IsFolder && library.isMarkdown(item.ID) {
+		p.More = append(p.More, ui.MenuItem{Label: "编辑 Markdown 源码", Icon: "pen-line", OnSelect: func() {
+			if d := library.document(item.ID); d != nil {
+				library.openDraft(folderDraft{item: item, title: d.Title, body: strings.Join(d.Lines, "\n")})
+			}
+		}})
 	}
 	if _, exists := g.byID[id]; exists {
 		p.More = append(p.More, g.pinItem(id))
@@ -117,7 +139,7 @@ func (g *gallery) appearanceItems(id string) []ui.MenuItem {
 			OnSelect:    func() { g.appearance(mode) },
 		})
 	}
-	if g.byID[id].Group == "文档" {
+	if g.byID[id].Group == "文档" || id == "engine-markdown" || id == "engine-docxml" {
 		items = append(items, ui.MenuItem{Kind: ui.MenuSeparator}, ui.MenuItem{Kind: ui.MenuLabel, Label: "代码块样式"},
 			ui.MenuItem{Kind: ui.MenuRadio, Label: "飞书", CheckedWhen: func() bool { return !g.craftCodeBlocksSig.Get() }, OnSelect: func() { g.setCraftCodeBlocks(false) }},
 			ui.MenuItem{Kind: ui.MenuRadio, Label: "Craft", CheckedWhen: func() bool { return g.craftCodeBlocksSig.Get() }, OnSelect: func() { g.setCraftCodeBlocks(true) }})
@@ -188,11 +210,11 @@ func (g *gallery) createTable(s *folderWorkspace, parent string, table *database
 	}
 	g.addDocumentStory(s, parent, doc, now, "数据库", func(title string) {
 		table.Name = title
-		database.Block(table, database.Props{Standalone: true})
+		database.Block(table, database.Props{EditColumns: true, Standalone: true})
 	})
 }
 
-func (g *gallery) addDocumentStory(s *folderWorkspace, parent string, doc folder.Document, now time.Time, group string, draw func(string)) {
+func (g *gallery) addDocumentStory(s *folderWorkspace, parent string, doc folder.Document, now time.Time, group string, draw func(string), viewport ...bool) {
 	doc.FolderID = parent
 	doc.Created, doc.Modified, doc.Opened = now, now, now
 	if !s.library.AddDocument(doc) {
@@ -223,7 +245,7 @@ func (g *gallery) addDocumentStory(s *folderWorkspace, parent string, doc folder
 		return fallback
 	}
 	s.storyID[id] = id
-	g.add(story{ID: id, Group: group, documentTitle: title, userCreated: true, Draw: func() { draw(title()) }})
+	g.add(story{ID: id, Group: group, documentTitle: title, viewport: len(viewport) > 0 && viewport[0], userCreated: true, Draw: func() { draw(title()) }})
 	g.bumpLibrary()
 	g.navigate(galleryRoute{pageID: id, folderID: parent, row: libDoc + id})
 }

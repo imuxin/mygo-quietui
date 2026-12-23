@@ -551,3 +551,23 @@ func TestExplicitTransparentColorsCullingAndNativePopups(t *testing.T) {
 		t.Fatal("outside click did not dismiss help popover")
 	}
 }
+
+func TestFindOnCanvas(t *testing.T) {
+	state := board.NewState(board.Scene{
+		{Kind: board.Text, ID: "east", Box: mygo.Rect{X: 620, Y: 40, W: 120, H: 30}, Text: "东门"},
+		{Kind: board.Text, ID: "west", Box: mygo.Rect{X: -620, Y: 40, W: 120, H: 30}, Text: "西门"},
+	})
+	tt := mygo.NewTester(func() { theme.Apply(preset.Light()); board.Canvas(state, board.Props{Height: 560}) }, 900, 600)
+	guardTester(t, tt)
+	click(t, tt, "画板菜单选项")
+	click(t, tt, "查找文本")
+	tt.Type("门")
+	if _, ok := tt.Find("2 个结果"); !ok {
+		t.Fatalf("missing matches: %q", tt.Texts())
+	}
+	click(t, tt, "下一处")
+	click(t, tt, "关闭查找")
+	if _, ok := tt.Find("画板查找"); ok {
+		t.Fatal("panel not dismissed")
+	}
+}

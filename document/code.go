@@ -6,13 +6,22 @@ import (
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
+	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // Code retains the original text, including blank lines. Mermaid has the same source view as Quiet.
 type Code struct {
+	ReadOnly                  ui.ReadOnly
+	OnChange                  func()
+	OnFold                    func(bool)
+	HTML                      bool
 	Language, Caption, Source string
 	Wrap, HideLineNumbers     bool
-	history                   *codeHistory
+	// Preview supplies a theme-aware diagram. Invalid source stays editable.
+	Preview    func(string, *token.Theme) (*Picture, error)
+	ShowSource bool
+	history    *codeHistory
 }
 
 type codeHeader struct {
@@ -32,6 +41,75 @@ func (h codeHeader) colors() token.CodeBlockColors {
 }
 
 func (code *Code) draw(v blockView) {
+	if v.editTable != nil && code.OnChange == nil {
+		code.OnChange = v.editTable.notifyChange
+	}
+	if code.Preview == nil {
+		code.drawSource(v)
+		return
+	}
+	editing := mygo.NewSignal(code.ShowSource)
+	hidden := mygo.NewSignal(code.ShowSource)
+	rev := code.revision()
+	type previewState struct {
+		Theme *token.Theme
+		Rev   uint64
+	}
+	box := mygo.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Background(func() s.Color { return theme.Color(v.theme().Colors.ResolvedCodeBlock().Body) }), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.When(editing, s.BorderColor(s.Palette.Accent)))
+	box.Children(func() {
+		mygo.Show(editing, func() {
+			mygo.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.Padding(4)).Children(func() {
+				toolFunc(func() string {
+					if hidden.Get() {
+						return locale.ShowDiagram()
+					}
+					return locale.HideDiagram()
+				}).OnClick(func() {
+					hidden.Set(!hidden.Peek())
+					if code.ReadOnly.Active() {
+						return
+					}
+					code.ShowSource = hidden.Peek()
+					if code.OnChange != nil {
+						code.OnChange()
+					}
+				})
+				tool(locale.PreviewDiagram()).OnClick(func() {
+					hidden.Set(false)
+					editing.Set(false)
+					if code.ReadOnly.Active() {
+						return
+					}
+					code.ShowSource = false
+					if code.OnChange != nil {
+						code.OnChange()
+					}
+				})
+			})
+		})
+		mygo.Show(editing, func() { code.drawSource(v) }, func() {
+			mygo.Text("Mermaid").Style(s.Padding(10, 26, 0), s.TextColor(s.Palette.TextMuted), s.FontSize(13))
+		})
+		mygo.Show(func() bool { return !hidden.Get() }, func() {
+			mygo.DynamicOn(func() previewState { return previewState{v.theme(), rev.Get()} }, func(state previewState) {
+				pic, err := code.Preview(code.Source, state.Theme)
+				if err != nil || pic == nil {
+					mygo.Text(locale.CouldNotRenderMermaidCheckTheSource()).Role(mygo.RoleAlert).Style(s.Padding(12))
+					mygo.Show(func() bool { return !editing.Get() }, func() { tool(locale.ViewSource()).OnClick(func() { editing.Set(true) }) })
+					return
+				}
+				view := mygo.Box().Label(locale.ViewSource()).Role(mygo.RoleGroup).Style(s.Width(s.Fill), s.MinHeight(88), s.Align(s.Center), s.Justify(s.Center), s.Padding(12), s.Cursor(s.CursorPointer))
+				view.Children(func() {
+					w, h := pic.Bitmap.Size()
+					mygo.Image(pic.Bitmap).Fit(mygo.Contain).Role(mygo.RoleImage).Label("Mermaid").Style(s.Width(pic.Width), s.MaxWidth(s.Percent(100)), s.AspectRatio(float32(w)/float32(h)))
+				})
+				view.OnClick(func() { editing.Set(true) })
+			})
+		})
+
+	})
+}
+func (code *Code) drawSource(v blockView) {
 	getTheme := v.getTheme
 	codeRev := code.revision()
 	block := v.b
@@ -78,7 +156,7 @@ func (code *Code) draw(v blockView) {
 		}),
 	).Role(mygo.RoleGroup).Focusable().TabStop(false).Label(func() string {
 		codeRev.Get()
-		return "代码块 " + code.Caption
+		return locale.CodeBlock() + code.Caption
 	}).OnHover(boxHovered.Set)
 
 	h.box = box
@@ -201,16 +279,19 @@ func (code *Code) draw(v blockView) {
 
 func (h codeHeader) caption(gap func() float32, focusSource func()) *mygo.TextInputElement {
 	field := h.code.captionInput()
-	field.Key("caption").Label("代码块名称").FocusRing(false)
+	field.Key("caption").Label(locale.CodeBlockName()).FocusRing(false)
 	showPrompt := func() bool {
 		h.codeRev.Get()
 		return (h.code.history != nil && h.code.history.current.named) || field.Focused()
 	}
 	field.Placeholder(func() string {
 		if showPrompt() {
-			return "请输入代码块名称"
+			return locale.EnterCodeBlockName()
 		}
-		return "代码块"
+		if h.code.OnChange != nil && h.code.Language != "" {
+			return codeLanguageName(h.code.Language)
+		}
+		return locale.CodeBlockType()
 	})
 	captionHeight := func() float32 { return h.geo().CaptionHeight }
 	field.Style(
@@ -292,13 +373,16 @@ func (h codeHeader) fold(block *Block) {
 		}),
 	).FocusRing(false).Label(func() string {
 		if isFolded() {
-			return "展开代码块"
+			return locale.ExpandCodeBlock()
 		}
-		return "折叠代码块"
+		return locale.CollapseCodeBlock()
 	}).Expanded(func() bool { return !isFolded() })
 
 	h.onPress(button, func() {
 		block.Folded = !block.Folded
+		if h.code.OnFold != nil && !h.code.ReadOnly.Active() {
+			h.code.OnFold(block.Folded)
+		}
 		block.bump()
 	})
 

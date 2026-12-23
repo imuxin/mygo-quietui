@@ -1,7 +1,6 @@
 package document
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -10,15 +9,18 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 const (
-	tableBar       = 10
-	tablePadTop    = 16
-	tablePadRight  = 12
-	tablePadBottom = 12
-	tablePadLeft   = 16
-	tableDragSlop  = 4
+	tableBar           = 10
+	tableCaptionHeight = 20
+	tableCaptionGap    = 6
+	tablePadTop        = 16
+	tablePadRight      = 12
+	tablePadBottom     = 12
+	tablePadLeft       = 16
+	tableDragSlop      = 4
 )
 
 type cellPreview struct {
@@ -27,6 +29,26 @@ type cellPreview struct {
 }
 
 type tableSelection struct {
+	edgeOwner      mygo.Element
+	columnPreview  mygo.Element
+	columnInsert   mygo.Element
+	columnScale    float32
+	editors        map[*Block]*cellTextEditor
+	resize         *mygo.Signal[*tableResize]
+	hoverEdge      *mygo.Signal[tableBoundary]
+	guide          *mygo.Selector[tableBoundary]
+	viewport       mygo.Element
+	stopGesture    func()
+	updateLift     func(mygo.Point)
+	pointer        mygo.Point
+	edgeLoop       *mygo.FrameLoop
+	gap, elevation *mygo.Animated
+	horizontal     *mygo.ScrollState
+
+	sticky        *mygo.Memo[bool]
+	lift          *mygo.Signal[*tableLift]
+	danger        *mygo.Signal[bool]
+	bars          [2]map[int]tableTrack
 	t             *Table
 	grid          mygo.Element
 	previewActive *mygo.Signal[bool]
@@ -102,6 +124,10 @@ func (ts *tableSelection) setPreview(p cellPreview) {
 
 func (ts *tableSelection) cancel() bool {
 	active := ts.dragging || ts.edMulti || ts.previewActive.Peek()
+	if ts.stopGesture != nil {
+		ts.stopGesture()
+		active = true
+	}
 	ts.pressed, ts.dragging = false, false
 	ts.edPressed, ts.edMulti = false, false
 	if ts.previewActive.Peek() {
@@ -260,7 +286,7 @@ func (ts *tableSelection) handleCellPointer(cell *Cell, isEdge bool, markEdited 
 	if ev.Button != 0 {
 		return
 	}
-	if !isEdge && ts.t.editing && ts.t.At(ts.t.cursor.row, ts.t.cursor.col) == cell {
+	if !ts.pressed && (ev.Kind != mygo.PointerPress || !isEdge) && ts.t.editing && ts.t.At(ts.t.cursor.row, ts.t.cursor.col) == cell {
 		ts.handleEditPointer(cell, ev)
 		return
 	}
@@ -288,6 +314,18 @@ func (ts *tableSelection) handleCellPointer(cell *Cell, isEdge bool, markEdited 
 			}
 			ts.dragging = true
 		}
+		if !ts.isEdge && !ts.shift && ts.cells[cell].Bounds().Contains(ev.Window) && slices.ContainsFunc(cell.Blocks, func(b *Block) bool { return b != nil && b.Text.String() != "" }) {
+			if ts.previewActive.Peek() {
+				ts.setPreview(cellPreview{})
+			}
+			if !ts.t.editing || ts.t.At(ts.t.cursor.row, ts.t.cursor.col) != cell {
+				markEdited()
+				ts.t.editAt(cell.row, cell.col)
+				mygo.Flush()
+			}
+			ts.placeText(cell, ts.startWin, ev.Window, false)
+			return
+		}
 		if pt, ok := ts.slotAt(ev.Window, true); ok {
 			ts.last = pt
 		}
@@ -302,6 +340,10 @@ func (ts *tableSelection) handleCellPointer(cell *Cell, isEdge bool, markEdited 
 		shift := ts.shift || ev.Mods&mygo.Shift != 0
 		edge := ts.isEdge
 		ts.pressed, ts.dragging = false, false
+		if dragging && !edge && !shift && ts.cells[cell].Bounds().Contains(ev.Window) && ts.t.editing && ts.t.At(cell.row, cell.col) == cell && len(ts.editors) > 0 {
+			ts.placeText(cell, ts.startWin, ev.Window, true)
+			return
+		}
 		if dragging {
 			if ts.previewActive.Peek() {
 				ts.setPreview(cellPreview{})
@@ -331,6 +373,8 @@ func (ts *tableSelection) handleCellPointer(cell *Cell, isEdge bool, markEdited 
 		}
 		markEdited()
 		ts.t.editAt(r, col)
+		mygo.Flush()
+		ts.placeText(cell, ev.Window, ev.Window, true)
 	case mygo.PointerCancel:
 		ts.cancel()
 	}
@@ -340,8 +384,23 @@ func (t *Table) draw(v blockView) {
 	if t.Rows() == 0 {
 		*t = *NewTable(1, 1)
 	}
+	if t.Tools == nil {
+		t.Tools = NewTableTools()
+	}
 	rev := t.revision()
-	outer := mygo.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(5))
+	outer := mygo.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(tableCaptionGap))
+	if t.ReadOnly != nil {
+		mygo.Watch(t.ReadOnly.Active, func(on, _ bool) {
+			if on && (t.editing || t.selected) {
+				t.ClearSelection()
+			}
+		})
+	}
+	if t.Motion != nil {
+		// The track gutters are outside the text edges. Count their vertical
+		// padding once, including the space reserved by the host row.
+		outer.Style(s.MarginStart(-tablePadLeft-tableBar), s.MarginEnd(-tablePadRight), s.MarginTop(-14), s.MarginBottom(-10), s.Width(s.Auto))
+	}
 	var paneHasFocus bool
 	outer.OnFocusLeave(func() {
 		paneHasFocus = false
@@ -361,18 +420,47 @@ func (t *Table) draw(v blockView) {
 	}
 
 	outer.Children(func() {
+		t.captionView()
 		scroll := mygo.ScrollView().Style(
 			s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
 			s.Width(s.Fill), s.MinWidth(0),
 		)
+
+		available := scroll.Size()
 		scroll.Children(func() {
 			// editor/table.rs BAR is 10pt. Keeping the pin gutters as padding on
 			// grid (rather than scroll) keeps the 16pt left gutter in view when
 			// focusing a wide table calls reveal on grid.
+			// Quiet's all-default columns share the available text width.
+			// Any manual resize freezes their displayed sizes in points.
+			resize := mygo.NewSignal[*tableResize](nil)
+			widths := func() []float32 {
+				if drag := resize.Get(); drag != nil && drag.column {
+					drag.size.Get()
+					return drag.widths
+				}
+				rev.Get()
+				return t.widths
+			}
+			fits := func() bool {
+				if drag := resize.Get(); drag != nil && drag.column {
+					return false
+				}
+				rev.Get()
+				if t.fixedWidths || !t.FitWidth && v.reader == nil {
+					return false
+				}
+				for _, w := range t.widths {
+					if w != 100 {
+						return false
+					}
+				}
+				return true
+			}
 			totalWidth := func() float32 {
 				rev.Get()
 				w := float32(tableBar)
-				for _, cw := range t.widths {
+				for _, cw := range widths() {
 					w += cw
 				}
 				return w
@@ -385,15 +473,26 @@ func (t *Table) draw(v blockView) {
 
 			var grid mygo.Element
 			grid = mygo.Box().Key("cells").Style(
-				s.Width(func() float32 { return totalWidth() + tablePadLeft + tablePadRight }),
+				s.Width(func() float32 {
+					natural := totalWidth() + tablePadLeft + tablePadRight
+					if fits() {
+						return max(natural, available.Get().Width)
+					}
+					return natural
+				}),
 				s.Padding(tablePadTop, tablePadRight, tablePadBottom, tablePadLeft),
 				s.NoShrink(true),
 				s.Columns(func() s.TrackList {
 					rev.Get()
 					tracks := make([]s.Track, 0, len(t.widths)+1)
 					tracks = append(tracks, s.Fixed(tableBar))
-					for _, cw := range t.widths {
-						tracks = append(tracks, s.Fixed(cw))
+					auto := fits()
+					for _, cw := range widths() {
+						if auto {
+							tracks = append(tracks, s.Fr(1))
+						} else {
+							tracks = append(tracks, s.Fixed(cw))
+						}
 					}
 					return s.Tracks(tracks...)
 				}),
@@ -403,9 +502,14 @@ func (t *Table) draw(v blockView) {
 					}
 					return s.Attr{}
 				}),
-			).Role(mygo.RoleGrid).Multiselectable(true).Label("文档表格").
+			).Role(mygo.RoleGrid).Multiselectable(true).Label(locale.DocumentTable()).
 				RowCount(t.Rows()).ColumnCount(t.Columns()).
 				Focusable().FocusRing(false).OnHover(gridHovered.Set)
+			// Keep the horizontal scroll container live when its cells are locked.
+			if t.ReadOnly != nil {
+				// Disabled would restyle every descendant, including every text run.
+				grid.IgnoreInput(t.ReadOnly.Active).AccessDisabled(t.ReadOnly.Active)
+			}
 
 			gridDims := mygo.NewMemo(func() [2]int {
 				rev.Get()
@@ -421,6 +525,11 @@ func (t *Table) draw(v blockView) {
 			})
 
 			selCtl := &tableSelection{
+				editors: make(map[*Block]*cellTextEditor),
+
+				resize: resize, hoverEdge: mygo.NewSignal(tableBoundary{}),
+				viewport: scroll, horizontal: mygo.NewScrollState(),
+				lift: mygo.NewSignal[*tableLift](nil), danger: mygo.NewSignal(false), bars: [2]map[int]tableTrack{{}, {}},
 				t:             t,
 				grid:          grid,
 				previewActive: previewActive,
@@ -428,7 +537,31 @@ func (t *Table) draw(v blockView) {
 				cells:         make(map[*Cell]mygo.Element),
 			}
 
-			gridSize := grid.Size()
+			scroll.TrackScroll(selCtl.horizontal)
+			selCtl.guide = mygo.NewSelector(mygo.NewMemo(func() tableBoundary {
+				if selCtl.lift.Get() != nil {
+					return tableBoundary{}
+				}
+				if drag := resize.Get(); drag != nil {
+					return drag.tableBoundary
+				}
+				return selCtl.hoverEdge.Get()
+			}))
+
+			// A merged header extending into the body must scroll as one cell.
+			selCtl.sticky = mygo.NewMemo(func() bool {
+				rev.Get()
+				if t.HeaderRows == 0 || t.Rows() == 0 {
+					return false
+				}
+				for _, c := range t.grid[0] {
+					if c.rows > 1 {
+						return false
+					}
+				}
+				return true
+			})
+			selCtl.drawColumnInsert(v)
 			active := func() bool {
 				m := selMeta.Get()
 				return m.hasSel || m.editing || gridHovered.Get() || grid.FocusWithin()
@@ -473,12 +606,16 @@ func (t *Table) draw(v blockView) {
 			}
 
 			grid.Children(func() {
+				t.Tools.brushCursor(grid, gridHovered)
+				selCtl.selectionBar(v)
+				selCtl.liftLayer(v)
 				mygo.For(colIndices, func(c int) int { return c }, func(col int) {
 					hotZ := mygo.NewSignal(0)
 					h := mygo.Box().Style(
 						s.ColumnStart(int16(col+2)), s.RowStart(1), s.Height(tableBar),
 						s.ZIndex(hotZ),
 					)
+					h.Style(s.When(selCtl.sticky.Get, s.Position(s.Sticky), s.Top(tablePadTop), s.ZIndex(5), s.Background(s.Palette.Background)))
 					axisEls = append(axisEls, h)
 					mygo.OnCleanup(func() {
 						for i, el := range axisEls {
@@ -493,85 +630,26 @@ func (t *Table) draw(v blockView) {
 						return m.fullCols && col >= m.colLeft && col <= m.colRight
 					}
 					h.Children(func() {
-						var barDragging, pointerHandled bool
-						barAnchor := col
-						btn := axisButton(v, fmt.Sprintf("选择第 %d 列", col+1), active, selected)
-						btn.OnPointer(func(e mygo.PointerEvent) {
-							if e.Button != 0 {
-								return
-							}
-							switch e.Kind {
-							case mygo.PointerPress:
-								barDragging = true
-								pointerHandled = true
-								if e.Mods&mygo.Shift != 0 && t.selected {
-									barAnchor = t.anchor.col
-								} else {
-									barAnchor = col
-								}
-								t.Select(0, barAnchor, t.Rows()-1, col)
-								grid.Focus()
-							case mygo.PointerMove:
-								if !barDragging {
-									return
-								}
-								if target, ok := selCtl.colAt(e.Window.X); ok {
-									t.Select(0, barAnchor, t.Rows()-1, target)
-								}
-							case mygo.PointerRelease:
-								barDragging = false
-								if !btn.Valid() || !btn.Bounds().Contains(e.Window) {
-									pointerHandled = false
-								}
-							case mygo.PointerCancel:
-								barDragging = false
-								pointerHandled = false
-							}
+						// Keep scrolled body text out of the blank space above the pinned
+						// header, behind the insertion pins and their hit zones.
+						mygo.Show(selCtl.sticky.Get, func() {
+							mygo.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(-tablePadTop), s.Height(tablePadTop), s.Background(s.Palette.Background)).IgnoreInput(true).AccessHidden(true)
 						})
-						btn.OnClick(func() {
-							if pointerHandled {
-								pointerHandled = false
-								return
-							}
-							t.Select(0, col, t.Rows()-1, col)
-							grid.Focus()
-						})
-						var dragging bool
-						var startWinX, startW float32
-						edge := mygo.Box().Style(
-							s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0),
-							s.Width(6), s.Cursor(s.CursorResizeEW),
-						).Label(fmt.Sprintf("调整第 %d 列宽度", col+1))
-						edge.OnPointer(func(e mygo.PointerEvent) {
-							switch e.Kind {
-							case mygo.PointerPress:
-								if e.Button != 0 || col >= t.Columns() {
-									return
-								}
-								dragging = true
-								startWinX = e.Window.X
-								startW = t.widths[col]
-							case mygo.PointerMove:
-								if !dragging || col >= t.Columns() {
-									return
-								}
-								t.SetColumnWidth(col, startW+(e.Window.X-startWinX))
-							case mygo.PointerRelease, mygo.PointerCancel:
-								dragging = false
-							}
-						})
-						tablePins(v, hotZ, true, col, func() int { rev.Get(); return t.Columns() }, func() float32 {
-							return max(0, gridSize.Get().Height-tableBar-tablePadTop-tablePadBottom)
-						}, active, doInsert)
+						btn := axisButton(v, locale.SelectTableColumn(col+1), active, selected)
+						selCtl.trackBar(v, h, btn, true, col, selected)
+						selCtl.tablePins(v, hotZ, true, col, func() int { rev.Get(); return t.Columns() }, doInsert)
 					})
 				})
 
 				mygo.For(rowIndices, func(r int) int { return r }, func(r int) {
 					hotZ := mygo.NewSignal(0)
 					h := mygo.Box().Style(
-						s.ColumnStart(1), s.RowStart(int16(r+2)), s.MinHeight(32),
+						s.ColumnStart(1), s.RowStart(int16(r+2)), s.MinHeight(func() float32 { return selCtl.rowHeight(r) }),
 						s.ZIndex(hotZ),
 					)
+					if r == 0 {
+						h.Style(s.When(selCtl.sticky.Get, s.Position(s.Sticky), s.Top(tablePadTop+tableBar), s.ZIndex(5)))
+					}
 					axisEls = append(axisEls, h)
 					mygo.OnCleanup(func() {
 						for i, el := range axisEls {
@@ -586,52 +664,9 @@ func (t *Table) draw(v blockView) {
 						return m.fullRows && r >= m.rowTop && r <= m.rowBottom
 					}
 					h.Children(func() {
-						var barDragging, pointerHandled bool
-						barAnchor := r
-						btn := axisButton(v, fmt.Sprintf("选择第 %d 行", r+1), active, selected)
-						btn.OnPointer(func(e mygo.PointerEvent) {
-							if e.Button != 0 {
-								return
-							}
-							switch e.Kind {
-							case mygo.PointerPress:
-								barDragging = true
-								pointerHandled = true
-								if e.Mods&mygo.Shift != 0 && t.selected {
-									barAnchor = t.anchor.row
-								} else {
-									barAnchor = r
-								}
-								t.Select(barAnchor, 0, r, t.Columns()-1)
-								grid.Focus()
-							case mygo.PointerMove:
-								if !barDragging {
-									return
-								}
-								if target, ok := selCtl.rowAt(e.Window.Y); ok {
-									t.Select(barAnchor, 0, target, t.Columns()-1)
-								}
-							case mygo.PointerRelease:
-								barDragging = false
-								if !btn.Valid() || !btn.Bounds().Contains(e.Window) {
-									pointerHandled = false
-								}
-							case mygo.PointerCancel:
-								barDragging = false
-								pointerHandled = false
-							}
-						})
-						btn.OnClick(func() {
-							if pointerHandled {
-								pointerHandled = false
-								return
-							}
-							t.Select(r, 0, r, t.Columns()-1)
-							grid.Focus()
-						})
-						tablePins(v, hotZ, false, r, func() int { rev.Get(); return t.Rows() }, func() float32 {
-							return max(0, totalWidth()-tableBar)
-						}, active, doInsert)
+						btn := axisButton(v, locale.SelectTableRow(r+1), active, selected)
+						selCtl.trackBar(v, h, btn, false, r, selected)
+						selCtl.tablePins(v, hotZ, false, r, func() int { rev.Get(); return t.Rows() }, doInsert)
 					})
 				})
 
@@ -653,14 +688,17 @@ func (t *Table) draw(v blockView) {
 				}
 			})
 
+			grid.OnPressOutside(func() {
+				if selCtl.stopGesture != nil {
+					selCtl.cancel()
+				}
+				if t.selected {
+					t.ClearSelection()
+				}
+			})
 			t.bindKeys(grid, selCtl, axisFocused)
 		})
 
-		mygo.Show(func() bool {
-			return t.selMeta().Get().hasSel
-		}, func() {
-			t.toolbar(v)
-		})
 	})
 }
 
@@ -674,9 +712,9 @@ func axisButton(v blockView, label string, active, selected func() bool) mygo.El
 			}
 			c := &v.theme().Colors
 			if selected() {
-				return s.Background(theme.Color(c.Link))
+				return s.Background(theme.TableAccent(v.theme()))
 			}
-			selFill := theme.Color(c.Selection)
+			selFill := theme.Color(c.Muted).MixOklab(theme.Color(c.Foreground), .1)
 			return s.Of(
 				s.Background(theme.Color(c.Muted)),
 				s.Hover(s.Background(selFill)),
@@ -686,11 +724,49 @@ func axisButton(v blockView, label string, active, selected func() bool) mygo.El
 	).Label(label)
 }
 
+// The plus straddles two columns. Paint both its preview and its active
+// state above the sticky masks, keeping all hit testing on the original bar.
+func (ts *tableSelection) drawColumnInsert(v blockView) {
+	var color s.Color
+	var enabled bool
+	var plusY float32
+	mygo.Effect(func() {
+		color = theme.TableAccent(v.theme())
+		enabled = ts.lift.Get() == nil && ts.resize.Get() == nil
+		// With a caption the plus fits between its line box and the cells.
+		plusY = -tablePadTop + 9
+		if ts.t.hasCaption() {
+			plusY = (tableBar - tableCaptionGap) / 2
+		}
+		ts.grid.Repaint()
+	})
+	ts.grid.DrawOver(func(p *mygo.Painter, r mygo.Rect) {
+		if !enabled {
+			return
+		}
+		if !ts.columnInsert.Valid() {
+			if ts.columnPreview.Valid() {
+				bar := rectInList(ts.columnPreview.LayoutBounds(), ts.grid.LayoutBounds())
+				drawColumnPlus(p, r.X+bar.X+bar.W, r.Y+bar.Y+plusY, 1, color)
+			}
+			return
+		}
+		zone := rectInList(ts.columnInsert.LayoutBounds(), ts.grid.LayoutBounds())
+		x := r.X + zone.X + zone.W/2
+		top := zone.Y + zone.H
+		drawColumnPlus(p, x, r.Y+top-tableBar+plusY, ts.columnScale, color)
+		if height := r.H - tablePadBottom - top; height > 0 {
+			p.Fill(mygo.Rect{X: x - 1, Y: r.Y + top, W: 2, H: height}, color, 0)
+		}
+	})
+}
+
 // Each track owns its leading boundary. The last track owns its trailing one too.
-func tablePins(v blockView, barZ *mygo.Signal[int], column bool, index int, countFn func() int, reachFn func() float32, active func() bool, onInsert func(column bool, at int)) {
-	axis := "行"
+func (ts *tableSelection) tablePins(v blockView, barZ *mygo.Signal[int], column bool, index int, countFn func() int, onInsert func(column bool, at int)) {
+	active := func() bool { return ts.lift.Get() == nil && ts.resize.Get() == nil }
+	axis := locale.Row()
 	if column {
-		axis = "列"
+		axis = locale.Column()
 	}
 	pinIndices := func() []int {
 		n := countFn()
@@ -705,61 +781,45 @@ func tablePins(v blockView, barZ *mygo.Signal[int], column bool, index int, coun
 		labelFn := func() string {
 			n := countFn()
 			if at == n {
-				return "在末尾插入" + axis
+				return locale.AppendAxis(axis)
 			}
-			return fmt.Sprintf("在第 %d %s前插入%s", at+1, axis, axis)
+			return locale.InsertBefore(axis, at+1)
 		}
 		hovered := mygo.NewSignal(false)
 		var pin mygo.Element
-		hot := func() bool {
-			return hovered.Get() || (pin.Valid() && pin.FocusVisible())
-		}
-
-		// editor/table.rs uses a 15 × 16 / 19 × 15 dot target, growing into
-		// a 22 × 24 column pin or 24 × 22 row pin, with a 2pt insertion line.
-		dims := func() (w, h float32) {
-			if hot() {
-				if column {
-					return 22, 24
-				}
-				return 24, 22
-			}
+		hot := func() bool { return active() && (hovered.Get() || (pin.Valid() && pin.FocusVisible())) }
+		// The entire column bar (10pt) and the 16pt above it form one
+		// continuous target. The plus itself stays centered above the seam.
+		insert := func() { onInsert(column, at) }
+		zone := mygo.Box().Key(at).Style(s.Position(s.Absolute), s.Cursor(s.CursorPointer), s.ZIndex(3), s.Dynamic(func() s.Attr {
 			if column {
-				return 15, 16
-			}
-			return 19, 15
-		}
-
-		pin = mygo.ButtonBase().Key(at).Style(
-			s.Position(s.Absolute), s.Cursor(s.CursorPointer),
-			s.Dynamic(func() s.Attr {
-				w, h := dims()
-				attrs := []s.Attr{s.Width(w), s.Height(h)}
-				if column {
-					top := float32(-14)
-					if hot() {
-						top = -15.4
-					}
-					attrs = append(attrs, s.Top(top))
-					if isLeading {
-						attrs = append(attrs, s.Left(-w/2))
-					} else {
-						attrs = append(attrs, s.Right(-w/2))
-					}
-				} else {
-					attrs = append(attrs, s.Left(-15.5))
-					if isLeading {
-						attrs = append(attrs, s.Top(-h/2))
-					} else {
-						attrs = append(attrs, s.Bottom(-h/2))
-					}
+				w := float32(16)
+				if hot() {
+					w = 22
 				}
-				return s.Of(attrs...)
-			}),
-		).Label(labelFn).OnHover(hovered.Set).OnClick(func() {
-			onInsert(column, at)
+				x := s.Left(-w / 2)
+				if !isLeading {
+					x = s.Right(-w / 2)
+				}
+				return s.Of(s.Width(w), s.Height(tablePadTop+tableBar), s.Top(-tablePadTop), x)
+			}
+			w, h := float32(19), float32(15)
+			if hot() {
+				w, h = 24, 22
+			}
+			y := s.Top(-h / 2)
+			if !isLeading {
+				y = s.Bottom(-h / 2)
+			}
+			return s.Of(s.Width(w), s.Height(h), s.Left(-15.5), y)
+		})).IgnoreInput(func() bool { return !active() })
+		zone.OnHover(hovered.Set).OnClick(insert)
+		zone.Children(func() {
+			pin = mygo.ButtonBase().Label(labelFn).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Cursor(s.CursorPointer)).OnClick(insert)
+			if column {
+				pin.Style(s.Height(24))
+			}
 		})
-
 		k := mygo.NewAnimated(0, mygo.Animation{Duration: 200 * time.Millisecond, Ease: mygo.Linear})
 		wasHot := false
 		mygo.Watch(hot, func(isHot, _ bool) {
@@ -776,7 +836,12 @@ func tablePins(v blockView, barZ *mygo.Signal[int], column bool, index int, coun
 					barZ.Set(0)
 				}
 			}
-			if isHot {
+		})
+		mygo.Watch(hot, func(visible, _ bool) {
+			if visible && column && at > 0 && ts.columnPreview == ts.bars[1][at-1].Element {
+				// Crossing from the header onto its plus must not restart the grow animation.
+				k.Jump(1)
+			} else if visible {
 				k.Set(1)
 			} else {
 				k.Jump(0)
@@ -792,20 +857,26 @@ func tablePins(v blockView, barZ *mygo.Signal[int], column bool, index int, coun
 		})
 
 		mygo.Show(hot, func() {
+			if column {
+				ts.columnInsert = zone
+				mygo.Effect(func() {
+					ts.columnScale = k.Get()
+					ts.grid.Repaint()
+				})
+				mygo.OnCleanup(func() {
+					if ts.columnInsert == zone {
+						ts.columnInsert = mygo.Element{}
+						ts.grid.Repaint()
+					}
+				})
+				return
+			}
+			gridSize := ts.grid.Size()
 			mygo.Box().Style(
 				s.Position(s.Absolute),
-				s.Background(func() s.Color { return theme.Color(v.theme().Colors.Link) }),
+				s.Background(func() s.Color { return theme.TableAccent(v.theme()) }),
 				s.Dynamic(func() s.Attr {
-					reach := reachFn()
-					if column {
-						attrs := []s.Attr{s.Top(tableBar + 1), s.Width(2), s.Height(max(0, reach-1))}
-						if isLeading {
-							attrs = append(attrs, s.Left(-1))
-						} else {
-							attrs = append(attrs, s.Right(-1))
-						}
-						return s.Of(attrs...)
-					}
+					reach := gridSize.Get().Width - tablePadLeft - tablePadRight - tableBar
 					attrs := []s.Attr{s.Left(tableBar + 1), s.Width(max(0, reach-1)), s.Height(2)}
 					if isLeading {
 						attrs = append(attrs, s.Top(-1))
@@ -817,13 +888,17 @@ func tablePins(v blockView, barZ *mygo.Signal[int], column bool, index int, coun
 			).IgnoreInput(true).AccessHidden(true)
 		})
 
+		ui.Tooltip(pin, locale.InsertAxis(axis), ui.TooltipProps{Side: ui.TooltipAbove})
+		if column {
+			return
+		}
 		var drawVisible bool
 		var drawK float32
 		var drawFill, drawDot s.Color
 		mygo.Effect(func() {
-			drawVisible = active() || hot()
+			drawVisible = hot()
 			drawK = k.Get()
-			drawFill = theme.Color(v.theme().Colors.Link)
+			drawFill = theme.TableAccent(v.theme())
 			drawDot = theme.Color(v.theme().Colors.MutedForeground)
 			pin.Repaint()
 		})
@@ -833,8 +908,15 @@ func tablePins(v blockView, barZ *mygo.Signal[int], column bool, index int, coun
 			}
 			drawInsertPin(p, rect, column, drawK, drawFill, drawDot)
 		})
-		ui.Tooltip(pin, "插入"+axis, ui.TooltipProps{Side: ui.TooltipAbove})
 	})
+}
+
+func drawColumnPlus(p *mygo.Painter, x, y, k float32, fill s.Color) {
+	r := 8 * k
+	p.Fill(mygo.Rect{X: x - r, Y: y - r, W: 2 * r, H: 2 * r}, fill, r)
+	white := s.RGB(255, 255, 255)
+	p.Fill(mygo.Rect{X: x - r*.5, Y: y - .5, W: r, H: 1}, white, .5)
+	p.Fill(mygo.Rect{X: x - .5, Y: y - r*.5, W: 1, H: r}, white, .5)
 }
 
 // The reference row-add.svg and column-add.svg use an 11pt circle with a
@@ -900,7 +982,7 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 	})
 
 	el := mygo.Column().Key(cell).Style(
-		s.MinHeight(36), s.MinWidth(0), s.Padding(8, 8),
+		s.MinHeight(minRowHeight), s.MinWidth(0), s.Padding(8, 8, 9, 8),
 		s.BorderColor(func() s.Color { return theme.Color(v.theme().Colors.Border) }),
 		s.Cursor(func() s.CursorShape {
 			if isEditing() {
@@ -918,6 +1000,11 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 			if cell.Background.A > 0 {
 				fill = cell.Background
 			}
+			lift := selCtl.lift.Get()
+			if lift != nil {
+				// Displaced cells can cross other tracks. Keep their contents opaque.
+				fill = fill.Over(theme.Color(v.theme().Colors.Background))
+			}
 			var top, left float32
 			if r == 0 {
 				top = 1
@@ -931,9 +1018,18 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 				s.RowStart(int16(r + 2)),
 				s.ColumnSpan(int16(cell.cols)),
 				s.RowSpan(int16(cell.rows)),
-				s.Justify(cell.Vertical),
+				s.Justify(t.vertical(cell, selCtl.resize.Get())),
 				s.Background(fill),
 				s.BorderWidth(top, 1, 1, left),
+			}
+			if r == 0 && selCtl.sticky.Get() {
+				attrs = append(attrs, s.Position(s.Sticky), s.Top(tablePadTop+tableBar), s.ZIndex(5))
+			}
+			if lift != nil && lift.held(lift.original(lift.track(cell))) {
+				attrs = append(attrs, s.ZIndex(7))
+				if !lift.landing {
+					attrs = append(attrs, s.Cursor(s.CursorGrabbing))
+				}
 			}
 			if rad[0] > 0 || rad[1] > 0 || rad[2] > 0 || rad[3] > 0 {
 				attrs = append(attrs, s.Radius(rad[0], rad[1], rad[2], rad[3]))
@@ -950,7 +1046,7 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 		Focusable().TabStop(false).FocusRing(false).Role(role).
 		Label(func() string {
 			p := cellPos.Get()
-			return fmt.Sprintf("第 %d 行，第 %d 列", p[0]+1, p[1]+1)
+			return locale.CellCoordinate(p[0]+1, p[1]+1)
 		}).
 		AccessSelected(isSelected)
 
@@ -963,6 +1059,8 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 		el.RowIndex(p[0] + 1).ColumnIndex(p[1] + 1)
 	})
 
+	ui.ContextMenuFunc(el, nil, locale.CellActions(), func() []ui.MenuItem { return t.cellMenu(cell, grid) })
+	el.Style(mygo.LivePose(func() s.Transform { return selCtl.cellPose(cell) }))
 	selCtl.register(cell, el)
 	mygo.OnCleanup(func() { selCtl.unregister(cell, el) })
 
@@ -979,6 +1077,13 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 			paintSel = isSelected()
 		}
 		selColor = theme.Color(v.theme().Colors.Selection)
+		if paintSel && selCtl.lift.Get() != nil {
+			// The original selection returns as the floating shadow recedes.
+			selColor = selColor.Alpha(1 - selCtl.elevation.Get())
+		}
+		if selCtl.danger.Get() && paintSel {
+			selColor = theme.Color(v.theme().Colors.Destructive).Alpha(.16)
+		}
 		selRadii = cellRadii.Get()
 		el.Repaint()
 	})
@@ -989,14 +1094,19 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 	})
 
 	el.OnPointer(func(ev mygo.PointerEvent) {
-		selCtl.handleCellPointer(cell, false, markEdited, ev)
+		selCtl.handleCellPointer(cell, ev.X < 8, markEdited, ev)
 	})
 
 	el.Children(func() {
 		// Pressing within Quiet's 8pt left padding (CELL_EDGE) selects that one cell
 		// (or extends with Shift / drags a multi-cell selection without ghost copy).
 		edge := mygo.Box().Style(
-			s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(8), s.Cursor(s.CursorDefault),
+			s.Position(s.Absolute), s.Left(func() float32 {
+				if cellPos.Get()[1] == 0 {
+					return -1
+				}
+				return 0
+			}), s.Top(0), s.Bottom(0), s.Width(8), s.ZIndex(3), s.Cursor(s.CursorText),
 		).AccessHidden(true)
 		edge.OnPointer(func(ev mygo.PointerEvent) {
 			selCtl.handleCellPointer(cell, true, markEdited, ev)
@@ -1006,6 +1116,8 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 		cv.editCell = isEditing
 		cv.editFocus = t.focusState()
 		cv.editTable = t
+		cv.cellSelection = selCtl
+		cv.focusGrid = func() { grid.Focus() }
 		cv.editDrag = func(ev mygo.PointerEvent) {
 			selCtl.handleEditPointer(cell, ev)
 		}
@@ -1013,6 +1125,10 @@ func (t *Table) cellView(v blockView, grid mygo.Element, cell *Cell, selCtl *tab
 		cv.treeRev = rev
 		cv.blocks(&cell.Blocks)
 	})
+	// Mount the handle as a grid sibling so a neighbouring cell cannot
+	// intercept the half of the hit area that extends over the seam.
+	selCtl.resizeHandle(v, cell, true)
+	selCtl.resizeHandle(v, cell, false)
 }
 
 func (t *Table) selectionTSV() string {
@@ -1020,7 +1136,7 @@ func (t *Table) selectionTSV() string {
 	if !ok {
 		return ""
 	}
-	var lines []string
+	var lines [][]string
 	for r := sel.Top; r <= sel.Bottom; r++ {
 		cols := make([]string, 0, sel.Right-sel.Left+1)
 		for col := sel.Left; col <= sel.Right; col++ {
@@ -1032,19 +1148,19 @@ func (t *Table) selectionTSV() string {
 						parts = append(parts, b.Text.String())
 					}
 				}
-				cols = append(cols, strings.Join(parts, " "))
+				cols = append(cols, strings.Join(parts, "\n"))
 			} else {
 				cols = append(cols, "")
 			}
 		}
-		lines = append(lines, strings.Join(cols, "\t"))
+		lines = append(lines, cols)
 	}
-	return strings.Join(lines, "\n")
+	return ui.GridText(lines)
 }
 
 func (t *Table) bindKeys(grid mygo.Element, selCtl *tableSelection, axisFocused func() bool) {
 	grid.OnShortcut(0, mygo.KeyEscape, func() {
-		if selCtl.cancel() {
+		if t.Tools.cancelBrush() || selCtl.cancel() {
 			return
 		}
 		if axisFocused() {
@@ -1077,17 +1193,49 @@ func (t *Table) bindKeys(grid mygo.Element, selCtl *tableSelection, axisFocused 
 		if cell == nil {
 			return
 		}
+		t.beforeTyping()
 		cell.Blocks = Blocks{P(e.Text)}
+		t.bump()
 		t.editAt(cell.row, cell.col)
 	})
 	grid.OnKey(func(ev mygo.KeyEvent) bool {
 		if ev.Key == mygo.KeyEscape && selCtl.cancel() {
 			return true
 		}
-		if t.editing || !t.selected || axisFocused() {
+		if t.editing || axisFocused() {
 			return false
 		}
+		if ev.Mods == mygo.Cmd && ev.Key == mygo.KeyZ {
+			return t.Undo()
+		}
+		if ev.Mods == mygo.Cmd|mygo.Shift && ev.Key == mygo.KeyZ || ev.Mods == mygo.Cmd && ev.Key == mygo.KeyY {
+			return t.Redo()
+		}
+		if !t.selected {
+			return false
+		}
+		if (tableFormat{t: t}).shortcut(ev.Mods, ev.Key) {
+			return true
+		}
 		switch {
+		case ev.Mods == mygo.Cmd && ev.Key == mygo.KeyA:
+			if r, ok := t.Selection(); ok && r.Top == 0 && r.Left == 0 && r.Bottom == t.Rows()-1 && r.Right == t.Columns()-1 && t.SelectParent != nil {
+				t.ClearSelection()
+				t.SelectParent()
+			} else {
+				t.Select(0, 0, t.Rows()-1, t.Columns()-1)
+			}
+			return true
+		case ev.Mods == mygo.Cmd && ev.Key == mygo.KeyX:
+			mygo.Current().WriteClipboard(t.selectionTSV())
+			t.clearSelectionCells()
+			return true
+		case ev.Mods == mygo.Cmd && ev.Key == mygo.KeyV:
+			c := mygo.Current()
+			if err := t.PasteTSV(c.Clipboard().Text()); err != nil {
+				c.Toast(err.Error())
+			}
+			return true
 		case ev.Mods == mygo.Cmd && ev.Key == mygo.KeyC:
 			if c := mygo.Current(); c != nil {
 				c.WriteClipboard(t.selectionTSV())
@@ -1147,90 +1295,5 @@ func (t *Table) bindKeys(grid mygo.Element, selCtl *tableSelection, axisFocused 
 		}
 		t.Select(anchor.row, anchor.col, row, col)
 		return true
-	})
-}
-
-func (t *Table) toolbar(v blockView) {
-	rev := t.revision()
-	selMeta := t.selMeta()
-	bar := mygo.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(3), s.PaddingStart(15)).Role(mygo.RoleToolbar).Label("表格工具")
-	bar.Children(func() {
-		ui.Button("合并", ui.ButtonProps{
-			Variant:      ui.ButtonGhost,
-			Size:         ui.SizeXS,
-			DisabledWhen: func() bool { return !selMeta.Get().canMerge },
-		}).OnClick(func() {
-			if r, ok := t.Selection(); ok {
-				t.Merge(r.Top, r.Left, r.Bottom, r.Right)
-			}
-		})
-		ui.Button("拆分", ui.ButtonProps{
-			Variant:      ui.ButtonGhost,
-			Size:         ui.SizeXS,
-			DisabledWhen: func() bool { return !selMeta.Get().canSplit },
-		}).OnClick(func() {
-			if r, ok := t.Selection(); ok {
-				t.Split(r.Top, r.Left)
-			}
-		})
-		tool("加行").OnClick(func() {
-			if r, ok := t.Selection(); ok {
-				t.InsertRow(r.Bottom + 1)
-			}
-		})
-		tool("加列").OnClick(func() {
-			if r, ok := t.Selection(); ok {
-				t.InsertColumn(r.Right + 1)
-			}
-		})
-		ui.Button("删行", ui.ButtonProps{
-			Variant: ui.ButtonGhost, Size: ui.SizeXS,
-			DisabledWhen: func() bool { rev.Get(); return t.Rows() == 1 },
-		}).OnClick(func() {
-			if r, ok := t.Selection(); ok {
-				for n := r.Bottom - r.Top + 1; n > 0 && t.Rows() > 1; n-- {
-					t.DeleteRow(r.Top)
-				}
-			}
-		})
-		ui.Button("删列", ui.ButtonProps{
-			Variant: ui.ButtonGhost, Size: ui.SizeXS,
-			DisabledWhen: func() bool { rev.Get(); return t.Columns() == 1 },
-		}).OnClick(func() {
-			if r, ok := t.Selection(); ok {
-				for n := r.Right - r.Left + 1; n > 0 && t.Columns() > 1; n-- {
-					t.DeleteColumn(r.Left)
-				}
-			}
-		})
-		tool("底色").OnClick(func() {
-			r, ok := t.Selection()
-			if !ok {
-				return
-			}
-			first := t.grid[r.Top][r.Left]
-			fill := theme.Color(v.theme().Colors.Selection)
-			if first.Background == fill {
-				fill = s.Transparent
-			}
-			for _, cell := range t.origins() {
-				if r.contains(cell.row, cell.col) {
-					cell.Background = fill
-				}
-			}
-			t.bump()
-		})
-		tool("标题行").OnClick(func() {
-			if t.HeaderRows > 0 {
-				t.HeaderRows = 0
-			} else {
-				t.HeaderRows = 1
-			}
-			t.bump()
-		})
-		tool("标题列").OnClick(func() {
-			t.HeaderColumn = !t.HeaderColumn
-			t.bump()
-		})
 	})
 }

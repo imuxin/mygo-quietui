@@ -30,6 +30,9 @@ const (
 // Fill and Stroke store light-mode document colors. A zero Stroke uses Quiet's
 // default ink. ImageKey is a document asset reference resolved by Props.Image.
 type Shape struct {
+	Pen               Pen       `json:",omitzero"`
+	Angle             float32   `json:",omitempty"` // radians around the shape center
+	Pressures         []float32 `json:",omitempty"` // empty for simulated pressure
 	ID                string
 	Kind              Kind
 	Box               mygo.Rect
@@ -48,6 +51,7 @@ func (s Scene) clone() Scene {
 	out := slices.Clone(s)
 	for i := range out {
 		out[i].Points = slices.Clone(out[i].Points)
+		out[i].Pressures = slices.Clone(out[i].Pressures)
 	}
 	return out
 }
@@ -94,7 +98,7 @@ func (k Kind) labelable() bool {
 // actual outline, leaving the little breathing space in Quiet's connectors.
 func (e Shape) dock(toward mygo.Point) mygo.Point {
 	c := center(e.Box)
-	d := sub(toward, c)
+	d := sub(rotateAt(toward, c, -e.Angle), c)
 	if d == (mygo.Point{}) {
 		d.X = 1
 	}
@@ -107,14 +111,14 @@ func (e Shape) dock(toward mygo.Point) mygo.Point {
 	case Ellipse:
 		t = length(point(x, y))
 	}
-	return add(c, mul(d, 1/t+4/length(d)))
+	return rotateAt(add(c, mul(d, 1/t+4/length(d))), c, e.Angle)
 }
 
 func (s Scene) vertices(e Shape) []mygo.Point {
 	base := point(e.Box.X, e.Box.Y)
 	points := make([]mygo.Point, len(e.Points))
 	for i, p := range e.Points {
-		points[i] = add(base, p)
+		points[i] = rotateAt(add(base, p), center(e.Box), e.Angle)
 	}
 	if len(points) == 0 {
 		points = []mygo.Point{base, add(base, point(e.Box.W, e.Box.H))}
@@ -140,12 +144,15 @@ func (s Scene) vertices(e Shape) []mygo.Point {
 
 func (s Scene) bounds(e Shape) mygo.Rect {
 	if !e.Kind.linear() {
-		return e.Box
+		return rotatedRect(e.Box, e.Angle)
 	}
 	v := s.vertices(e)
 	r := rect(v[0], v[0])
 	for _, p := range v[1:] {
 		r = union(r, rect(p, p))
+	}
+	if e.Kind == Freehand {
+		return pad(r, e.Pen.radius())
 	}
 	return r
 }
@@ -198,18 +205,23 @@ func (s Scene) hit(p mygo.Point, tolerance float32, bindOnly bool) int {
 		}
 		if e.Kind.linear() {
 			v := s.vertices(e)
+			reach := tolerance + e.Pen.width()/2
+			if e.Kind == Freehand {
+				reach = tolerance + e.Pen.radius()
+			}
 			for j, b := range v {
-				if segmentDistance(p, v[max(0, j-1)], b) <= tolerance {
+				if segmentDistance(p, v[max(0, j-1)], b) <= reach {
 					return i
 				}
 			}
 			continue
 		}
 		r := pad(e.Box, tolerance)
-		if !contains(r, p) {
+		local := rotateAt(p, center(e.Box), -e.Angle)
+		if !contains(r, local) {
 			continue
 		}
-		v := sub(p, center(r))
+		v := sub(local, center(r))
 		x, y := v.X/max(1, r.W/2), v.Y/max(1, r.H/2)
 		if e.Kind == Ellipse && x*x+y*y > 1 {
 			continue
@@ -229,7 +241,7 @@ func (s Scene) unbind(e *Shape) {
 	for i, p := range v {
 		v[i] = sub(p, point(e.Box.X, e.Box.Y))
 	}
-	e.Points, e.Start, e.End = v, "", ""
+	e.Points, e.Start, e.End, e.Angle = v, "", "", 0
 }
 
 func (s Scene) moved(i int, delta mygo.Point) Scene {

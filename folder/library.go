@@ -246,8 +246,13 @@ func (l *Library) Contents(parent string) []Document {
 
 // Items returns the mixed manual order of one level, including its subfolders.
 func (l *Library) Items(parent string) []Item {
+	return l.OrderedItems(parent, Order{})
+}
+
+// OrderedItems returns siblings in the same order used by the folder page.
+func (l *Library) OrderedItems(parent string, order Order) []Item {
 	var items []Item
-	for _, e := range l.tree()[parent] {
+	for _, e := range order.level(l.tree()[parent]) {
 		items = append(items, e.Item)
 	}
 	return items

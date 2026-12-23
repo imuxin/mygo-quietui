@@ -10,6 +10,7 @@ import (
 	"github.com/imuxin/mygo-quietui/folder"
 	"github.com/imuxin/mygo-quietui/icon"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/workspace/settings"
 )
 
 type section struct {
@@ -27,6 +28,8 @@ type galleryRoute struct {
 func newGallery() *gallery {
 	initialRoute := galleryRoute{pageID: homeID}
 	g := &gallery{
+		tabs:               newTabs(initialRoute),
+		prefs:              settings.New(),
 		history:            []galleryRoute{initialRoute},
 		expanded:           make(map[string]bool),
 		byID:               make(map[string]story),
@@ -51,14 +54,14 @@ func newGallery() *gallery {
 			{id: "motion", name: "动效", glyph: "circle-play"}, {id: "documents", name: "文档", glyph: "doc"},
 			{id: "databases", name: "数据库", glyph: "database"}, {id: "boards", name: "画板", glyph: "board"},
 			{id: "controls", name: "基础控件", glyph: "sliders"}, {id: "overlays", name: "浮层与反馈", glyph: "view-card"},
-			{id: "icons", name: "图标", glyph: "grid"},
+			{id: "icons", name: "图标", glyph: "grid"}, {id: "files", name: "文件渲染", glyph: "folder-open"},
 		},
 	}
 	week := readingWeekTable()
 	guide, trip := board.NewState(boardexample.Guide()), board.NewState(boardexample.Trip())
 	g.library = newFolderHome(guide, trip)
 	for _, family := range [][]story{folderStories(&g.library.library), sidebarStories(), editorMotionStories(), readingMotionStories(), workspaceMotionStories(),
-		g.documentStories(week, guide), databaseStories(week), boardStories(guide, trip), controlStories(), overlayStories(), iconStories()} {
+		g.documentStories(week, guide), databaseStories(week), boardStories(guide, trip), g.fileStories(), controlStories(), overlayStories(), iconStories()} {
 		for _, p := range family {
 			g.add(p)
 		}
@@ -112,7 +115,10 @@ func (g *gallery) title(id string) string {
 
 // activate closes the overlays that led to a page and unfolds the rows
 // above the one that shows it.
+func (g *gallery) showSettings(page settings.Page) { g.open(settingsID); g.prefs.Page.Set(page) }
 func (g *gallery) activate(r galleryRoute) {
+	item := g.byID[r.pageID]
+	g.syncTabs(r, g.prefs.NewTab.Peek() && (item.viewport || item.Group == "文档" || r.pageID == settingsID && len(g.tabs.pages.Peek()) > 1))
 	g.compactNavSig.Set(false)
 	g.searchOpenSig.Set(false)
 	row := strings.TrimPrefix(r.row, pinPrefix)
@@ -175,6 +181,14 @@ func (g *gallery) travel(by int) {
 
 func storyGlyph(id string) icon.Name {
 	switch {
+	case id == "engine-markdown":
+		return "kind-markdown"
+	case id == "engine-docxml":
+		return "kind-doc"
+	case id == "engine-sqlite":
+		return "kind-datatable"
+	case id == "engine-board":
+		return "kind-board"
 	case id == "folder-motion":
 		return "folder"
 	case id == "sidebar-motion":

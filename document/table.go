@@ -1,10 +1,12 @@
 package document
 
 import (
+	"math"
 	"slices"
 
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
+	"github.com/imuxin/mygo-quietui/ui"
 )
 
 // Cell owns its document blocks and its rectangular area. Every covered slot resolves to this cell.
@@ -40,10 +42,27 @@ type tableSelMeta struct {
 
 // Table owns a rectangular grid. Headers and column widths are independent of cell contents.
 type Table struct {
+	ReadOnly    ui.ReadOnly
+	Comments    *CommentLayer
+	Tools       *TableTools
+	Caption     string
+	captionOpen *mygo.Signal[bool]
+	// FitWidth shares unused width between default columns in a standalone
+	// block. Page readers do this automatically. A manual resize pins widths.
+	FitWidth bool
+	// Motion links edge scrolling to the containing editable page.
+	Motion      *EditMotion
+	fixedWidths bool
+	history     tableHistory
+	region      *mygo.Signal[CellRange]
+	// OnChange reports content and layout edits, never selection changes.
+	OnChange func()
+	// SelectParent expands a full table selection to the enclosing document.
+	SelectParent                   func()
 	HeaderRows                     int
 	HeaderColumn                   bool
 	grid                           [][]*Cell
-	widths                         []float32
+	widths, heights                []float32
 	anchor, cursor                 cellPoint
 	selected, editing, focusEditor bool
 	rev                            *mygo.Signal[uint64]
@@ -68,6 +87,7 @@ func (t *Table) computeSelMeta() tableSelMeta {
 		return m
 	}
 	m.hasSel = true
+
 	if first := t.At(sel.Top, sel.Left); first != nil {
 		m.canMerge = first.Bounds() != sel
 		m.canSplit = first.rows*first.cols > 1
@@ -127,13 +147,34 @@ func (t *Table) focusState() *editFocus {
 	return t.focus
 }
 
+func (t *Table) notifyChange() {
+	if t.OnChange != nil {
+		t.OnChange()
+	}
+}
 func (t *Table) bump() {
+	t.notifyChange()
 	if t.rev != nil {
 		t.rev.Set(t.rev.Peek() + 1)
 	}
 }
 
+func (t *Table) selectionRegion() *mygo.Signal[CellRange] {
+	if t.region == nil {
+		area, _ := t.Selection()
+		t.region = mygo.NewSignal(area)
+	}
+	return t.region
+}
+
 func (t *Table) syncSelection() {
+	if !t.editing {
+		t.history.typing = nil
+	}
+	if t.region != nil {
+		area, _ := t.Selection()
+		t.region.Set(area)
+	}
 	var next []*Cell
 	if sel, ok := t.Selection(); ok {
 		for r := sel.Top; r <= sel.Bottom; r++ {
@@ -144,8 +185,15 @@ func (t *Table) syncSelection() {
 			}
 		}
 	}
+	var picked map[*Cell]bool
+	if len(next) > 32 {
+		picked = make(map[*Cell]bool, len(next))
+		for _, cell := range next {
+			picked[cell] = true
+		}
+	}
 	for _, old := range t.prevSelected {
-		if !slices.Contains(next, old) && old.selSig != nil {
+		if old.selSig != nil && !picked[old] && (picked != nil || !slices.Contains(next, old)) {
 			old.selSig.Set(false)
 		}
 	}
@@ -199,12 +247,48 @@ func (t *Table) At(row, col int) *Cell {
 
 func (t *Table) SetColumnWidth(col int, width float32) {
 	if col >= 0 && col < len(t.widths) && width > 0 {
+		t.fixedWidths = true
 		t.widths[col] = max(50, width)
 		t.bump()
 	}
 }
 
+const minRowHeight = 40
+
+// RowHeight returns the requested minimum height in points. Zero means
+// automatic sizing. Text and merged cells may require additional space.
+func (t *Table) RowHeight(row int) float32 {
+	if row < 0 || row >= len(t.heights) {
+		return 0
+	}
+	return t.heights[row]
+}
+
+// SetRowHeight changes the whole row. Pass zero to restore automatic sizing.
+func (t *Table) SetRowHeight(row int, height float32) {
+	if row < 0 || row >= t.Rows() || height < 0 || math.IsNaN(float64(height)) || math.IsInf(float64(height), 0) {
+		return
+	}
+	if height > 0 {
+		height = max(minRowHeight, height)
+	}
+	if t.RowHeight(row) == height {
+		return
+	}
+	t.checkpoint()
+	if len(t.heights) == 0 {
+		t.heights = make([]float32, t.Rows())
+	}
+	t.heights[row] = height
+	t.bump()
+}
+
 func (t *Table) buildGrid(rows int, cells []*Cell) {
+	// PasteTSV may grow the grid in one operation.
+	if len(t.heights) > 0 && len(t.heights) < rows {
+		t.heights = append(t.heights, make([]float32, rows-len(t.heights))...)
+	}
+
 	t.grid = make([][]*Cell, rows)
 	for r := range t.grid {
 		t.grid[r] = make([]*Cell, len(t.widths))
@@ -325,6 +409,7 @@ func (t *Table) clearSelectionCells() {
 	if !ok {
 		return
 	}
+	t.checkpoint()
 	for _, cell := range t.origins() {
 		if sel.contains(cell.row, cell.col) {
 			cell.Blocks = Blocks{P("")}
@@ -350,6 +435,7 @@ func (t *Table) Merge(top, left, bottom, right int) bool {
 	if first.Bounds() == bounds {
 		return false
 	}
+	t.checkpoint()
 	var blocks Blocks
 	for r := bounds.Top; r <= bounds.Bottom; r++ {
 		for col := bounds.Left; col <= bounds.Right; col++ {
@@ -388,6 +474,7 @@ func (t *Table) Split(row, col int) bool {
 	if first == nil || (first.rows == 1 && first.cols == 1) {
 		return false
 	}
+	t.checkpoint()
 	bounds := first.Bounds()
 	first.rows, first.cols = 1, 1
 	for r := bounds.Top; r <= bounds.Bottom; r++ {
@@ -416,10 +503,18 @@ func (t *Table) resize(row bool, at, delta int) bool {
 	if at < 0 || at > count || (delta < 0 && (at == count || count <= 1)) {
 		return false
 	}
+	t.checkpoint()
 	rows := t.Rows()
 	cells := t.origins()
 	if row {
 		rows += delta
+		if len(t.heights) != 0 {
+			if delta > 0 {
+				t.heights = slices.Insert(t.heights, at, 0)
+			} else {
+				t.heights = slices.Delete(t.heights, at, at+1)
+			}
+		}
 	} else if delta > 0 {
 		t.widths = slices.Insert(t.widths, at, float32(100))
 	} else {

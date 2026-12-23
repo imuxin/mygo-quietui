@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	mygo "github.com/egoist/mygo/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 func (v *deskView) bind(el mygo.Element, item Item, peek func() (mygo.Rect, string)) {
@@ -14,11 +15,11 @@ func (v *deskView) bind(el mygo.Element, item Item, peek func() (mygo.Rect, stri
 	if canDrag() {
 		el.KeyShortcuts(0, mygo.KeySpace)
 		if !item.IsFolder {
-			help := "回车打开。空格拿起，方向键选择文件夹，"
+			help := locale.EnterToOpenSpaceToPickUpUse()
 			if v.activeProps().canReorder() {
-				help += "Shift 加方向键调整顺序，"
+				help += locale.ShiftArrowsToReorder()
 			}
-			el.Description(help + "回车放下，Esc 取消。")
+			el.Description(help + locale.EnterToDropEscToCancel())
 		}
 	}
 	if item.IsFolder || v.props.OnPlace != nil || v.props.OnMove != nil || v.player != nil {
@@ -193,7 +194,7 @@ func (v *deskView) key(ev mygo.KeyEvent, item Item, box mygo.Rect, title string)
 			p = v.activeProps()
 			v.keyboard = true
 			v.arm(item, box, pointOn(box, .5, .5), slots, p)
-			v.notice = "已拿起" + title
+			v.notice = locale.PickedUp() + title
 			v.syncAfterInput(true)
 		}
 		return true
@@ -209,7 +210,7 @@ func (v *deskView) key(ev mygo.KeyEvent, item Item, box mygo.Rect, title string)
 		}
 		if ev.Mods == mygo.Shift && d.source >= 0 {
 			v.aim(d.shiftGap(step), target{})
-			v.notice = "已调整位置"
+			v.notice = locale.PositionUpdated()
 			v.syncAfterInput(true)
 			return true
 		}
@@ -238,9 +239,9 @@ func (v *deskView) key(ev mygo.KeyEvent, item Item, box mygo.Rect, title string)
 		if !ev.Repeat {
 			v.release(p)
 			if v.held == nil {
-				v.focus, v.notice = item, "已调整顺序"
+				v.focus, v.notice = item, locale.OrderUpdated()
 				if d.over.id != "" {
-					v.focus, v.notice = Item{ID: d.over.id, IsFolder: true}, "已移入文件夹"
+					v.focus, v.notice = Item{ID: d.over.id, IsFolder: true}, locale.MovedToFolder()
 				}
 			}
 			v.keyboard = false

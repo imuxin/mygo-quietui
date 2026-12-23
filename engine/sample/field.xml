@@ -1,0 +1,21 @@
+<title icon="📓">溪谷观察手记</title>
+<properties><property name="地点">清溪桥</property><property name="标签" type="list"><item>溪谷</item><item>环境声音</item></property></properties>
+<p>[TOC]</p>
+<h1>清溪桥</h1>
+<p>五月的第一周，沿着溪谷记录不同位置的水声。<b>桥洞</b>里的回声最明显，岸边可以听清细小的水滴。</p>
+<callout emoji="💡"><p>在同一位置各录一分钟，保持麦克风和水面之间的距离不变。</p></callout>
+<h2>采样位置</h2>
+<grid>
+ <column width-ratio="0.5"><p><b>上游</b></p><p>水流缓慢，风声清晰。</p></column>
+ <column width-ratio="0.5"><p><b>下游</b></p><p>岩石密集，水声盖过虫鸣。</p></column>
+</grid>
+<h2>录音计划</h2>
+<checkbox done="true">桥头的清晨</checkbox>
+<checkbox done="false">桥洞里的回声</checkbox>
+<h1>样本整理</h1>
+<p>用 <code>地点-时间</code> 命名音频文件，原始录音留在本地。</p>
+<pre lang="mermaid"><code>flowchart LR
+ A[现场采集] --&gt; B[声音分类] --&gt; C[剪辑]</code></pre>
+<h2>归档</h2>
+<blockquote><p>把每次听见的细节写下来。</p></blockquote>
+<comments><comment id="river" quote="水流缓慢"><reply author="小满" at="2026-05-04T10:00:00Z">桥下的水位变化大，下次可以再录一次。</reply></comment></comments>

@@ -3,7 +3,8 @@
 package database
 
 import (
-	"fmt"
+	"errors"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"weak"
 
 	mygo "github.com/egoist/mygo/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // Kind uses the type names stored in Quiet's _fields table.
@@ -61,13 +63,20 @@ type Page struct{ Title, Path, Body string }
 // Link targets a Table by record ID. Lookup follows Via (a Link field in this
 // table) and reads Target (a field ID in the linked table).
 type Field struct {
+	Prefix           string `json:",omitempty"`
+	DateFormat       string `json:",omitempty"`
+	ShowTime         bool   `json:",omitempty"`
+	Default          string `json:",omitempty"`
+	Expression       string `json:",omitempty"`
+	SelfRelation     bool   `json:",omitempty"`
+	program          formulaProgram
 	ID, Name         string
 	Kind             Kind
 	Options          []Option
 	Style, Currency  string
 	Precision, Stars int
-	Compute          func(Record) any
-	Relation         *Table
+	Compute          func(Record) any `json:"-"`
+	Relation         *Table           `json:"-"`
 	Via, Target      string
 }
 
@@ -130,17 +139,20 @@ type cellKey struct {
 // slice order is the initial field, manual record, and view order, respectively.
 // The first field is the primary field. OnChange runs after a data mutation.
 type Table struct {
-	Name      string
-	Fields    []Field
-	Records   []Record
-	Views     []View
-	OnChange  func()
-	nextID    int
-	dataRev   *mygo.Signal[int]
-	structRev *mygo.Signal[int]
-	viewRev   *mygo.Signal[int]
-	cellRevs  map[cellKey]*mygo.Signal[int]
-	blocks    []blockSlot
+	schemaVersion int
+	history       sheetHistory
+	Name          string
+	Fields        []Field
+	Records       []Record
+	Views         []View
+	OnChange      func() `json:"-"`
+	OnViewChange  func() `json:"-"`
+	nextID        int
+	dataRev       *mygo.Signal[int]
+	structRev     *mygo.Signal[int]
+	viewRev       *mygo.Signal[int]
+	cellRevs      map[cellKey]*mygo.Signal[int]
+	blocks        []blockSlot
 }
 
 func (t *Table) field(key string) *Field {
@@ -173,6 +185,15 @@ func (t *Table) newID() string {
 	}
 }
 func (t *Table) prepare() {
+	for i := range t.Fields {
+		f := &t.Fields[i]
+		if f.SelfRelation {
+			f.Relation = t
+		}
+		if f.Kind == Formula && f.Expression != "" && f.program.eval == nil {
+			f.program, _ = t.compileFormula(f.Expression, f.key())
+		}
+	}
 	seen := make(map[string]bool, len(t.Records))
 	for i := range t.Records {
 		id := t.Records[i].ID
@@ -183,7 +204,7 @@ func (t *Table) prepare() {
 		seen[id] = true
 	}
 	if len(t.Views) == 0 {
-		t.Views = []View{{Name: "全部"}}
+		t.Views = []View{{Name: locale.AllItems()}}
 	}
 }
 func (t *Table) dataSig() *mygo.Signal[int] {
@@ -225,6 +246,9 @@ func (t *Table) cellValueVersion(record string, f *Field) int {
 		return t.dataVersion()
 	case Link:
 		v := t.cellSig(record, f.key()).Get()
+		if f.Relation == t {
+			return t.dataVersion()
+		}
 		if f.Relation != nil && f.Relation != t {
 			v += f.Relation.dataVersion()
 		}
@@ -263,7 +287,7 @@ func (t *Table) fieldAffectsRows(field string) bool {
 	}
 	for i := range t.Views {
 		v := &t.Views[i]
-		if v.Group == field || v.ColorField == field {
+		if v.Group == field || v.ColorField == field || v.FitRows || slices.ContainsFunc(v.Groups, func(k mygo.SortOrder) bool { return k.Column == field }) {
 			return true
 		}
 		for _, flt := range v.Filters {
@@ -319,6 +343,9 @@ func (t *Table) changed() {
 	}
 }
 func (t *Table) viewChanged() {
+	if t.OnViewChange != nil {
+		t.OnViewChange()
+	}
 	t.bumpView()
 }
 func (t *Table) acquireState(ctx *mygo.Context, initialView string) *blockState {
@@ -353,7 +380,7 @@ func (t *Table) title(r *Record) string {
 			return title
 		}
 	}
-	return "未命名记录"
+	return locale.UntitledRecord()
 }
 
 // AddRecord appends a blank record and populates its system fields. It returns
@@ -363,26 +390,46 @@ func (t *Table) addRecord(values map[string]any) string {
 	if t == nil {
 		return ""
 	}
+	return t.insertRecord(len(t.Records), values)
+}
+func (t *Table) insertRecord(at int, values map[string]any) string {
+	if t == nil {
+		return ""
+	}
+	r := t.makeRecord(values, 0)
+	t.commitChange(sheetChange{added: []recordChange{{at, r}}})
+	return r.ID
+}
+
+func (t *Table) makeRecord(values map[string]any, offset int) Record {
 	if values == nil {
 		values = map[string]any{}
 	}
 	r := Record{ID: t.newID(), Values: values}
 	now := time.Now().Format(time.DateTime)
 	for _, f := range t.Fields {
+		if _, present := values[f.key()]; !present && f.Default != "" && !f.readOnly() {
+			if f.Kind == Date && f.Default == "now" {
+				values[f.key()] = now[:10]
+				if f.ShowTime {
+					values[f.key()] = now[:16]
+				}
+			} else if value, err := f.clipboardValue(f.Default); err == nil {
+				values[f.key()] = value
+			}
+		}
 		switch f.Kind {
 		case AutoNumber:
 			var last float64
 			for _, existing := range t.Records {
 				last = max(last, existing.Number(f.key()))
 			}
-			r.Values[f.key()] = last + 1
+			r.Values[f.key()] = last + 1 + float64(offset)
 		case CreatedTime, ModifiedTime:
 			r.Values[f.key()] = now
 		}
 	}
-	t.Records = append(t.Records, r)
-	t.changed()
-	return r.ID
+	return r
 }
 
 // SetCell validates and commits a value, updating the modification timestamp.
@@ -390,37 +437,23 @@ func (t *Table) addRecord(values map[string]any) string {
 func (t *Table) SetCell(record, field string, value any) error {
 	r, f := t.record(record), t.field(field)
 	if r == nil || f == nil {
-		return fmt.Errorf("找不到记录或字段")
+		return errors.New(locale.RecordOrFieldNotFound())
 	}
 	if f.readOnly() {
-		return fmt.Errorf("%s是只读字段", f.label())
+		return errors.New(locale.ReadOnlyField(f.label()))
 	}
 	v, err := f.parse(value)
 	if err != nil {
 		return err
 	}
-	if r.Values == nil {
-		r.Values = map[string]any{}
-	}
-	if v == nil {
-		delete(r.Values, field)
-	} else {
-		r.Values[field] = v
-	}
+	op := sheetChange{cells: []cellChange{{record, field, r.Values[field], v}}}
 	for _, system := range t.Fields {
 		if system.Kind == ModifiedTime {
-			r.Values[system.key()] = time.Now().Format(time.DateTime)
-			t.bumpCell(record, system.key())
+			key := system.key()
+			op.cells = append(op.cells, cellChange{record, key, r.Values[key], time.Now().Format(time.DateTime)})
 		}
 	}
-	t.bumpCell(record, field)
-	if t.fieldAffectsRows(field) {
-		t.bumpStruct()
-	}
-	t.bumpData()
-	if t.OnChange != nil {
-		t.OnChange()
-	}
+	t.commitChange(op)
 	return nil
 }
 
@@ -443,12 +476,25 @@ func (t *Table) value(r *Record, f *Field, trail []reference) any {
 	if f.Kind == Formula && f.Compute != nil {
 		return f.Compute(*r)
 	}
+	if f.Kind == Formula && f.Expression != "" {
+		if f.program.eval == nil {
+			if cached, ok := r.Values[f.key()]; ok {
+				return cached
+			}
+			return locale.FORMULA()
+		}
+		value := f.program.eval(*r)
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return locale.ERROR()
+		}
+		return value
+	}
 	if f.Kind != Lookup || f.Via == "" {
 		return r.Values[f.key()]
 	}
 	ref := reference{t, r.ID, f.key()}
 	if slices.Contains(trail, ref) {
-		return "#循环引用"
+		return locale.CYCLE()
 	}
 	via := t.field(f.Via)
 	if via == nil || via.Relation == nil {
@@ -472,25 +518,47 @@ func (t *Table) value(r *Record, f *Field, trail []reference) any {
 
 // MoveBefore moves a record in manual order. An empty before appends it.
 func (t *Table) MoveBefore(record, before string) bool {
-	if t == nil || record == before {
+	return t.moveRecords([]string{record}, before)
+}
+
+// Keep the original positions for undo, including gaps between nonadjacent
+// selected records. Filtered-out rows never become part of the selection.
+func (t *Table) moveRecords(ids []string, before string) bool {
+	if t == nil || len(ids) == 0 {
 		return false
 	}
-	from := slices.IndexFunc(t.Records, func(r Record) bool { return r.ID == record })
-	to := len(t.Records)
-	if before != "" {
-		to = slices.IndexFunc(t.Records, func(r Record) bool { return r.ID == before })
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
 	}
-	if from < 0 || to < 0 || from+1 == to {
+	if selected[before] {
 		return false
 	}
-	r := t.Records[from]
-	t.Records = slices.Delete(t.Records, from, from+1)
-	if to > from {
-		to--
+	var op sheetChange
+	at := -1
+	for i, r := range t.Records {
+		if r.ID == before {
+			at = i - len(op.removed)
+		}
+		if selected[r.ID] {
+			op.removed = append(op.removed, recordChange{i, r})
+		}
 	}
-	t.Records = slices.Insert(t.Records, to, r)
-	t.changed()
-	return true
+	if before == "" {
+		at = len(t.Records) - len(op.removed)
+	}
+	if at < 0 || len(op.removed) != len(ids) {
+		return false
+	}
+	changed := false
+	for i, r := range op.removed {
+		op.added = append(op.added, recordChange{at + i, r.record})
+		changed = changed || r.at != at+i
+	}
+	if changed {
+		t.commitChange(op)
+	}
+	return changed
 }
 
 func (p Page) title() string {

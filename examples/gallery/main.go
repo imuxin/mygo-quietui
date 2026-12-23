@@ -16,6 +16,7 @@ import (
 	"github.com/imuxin/mygo-quietui/token/preset"
 	"github.com/imuxin/mygo-quietui/ui"
 	"github.com/imuxin/mygo-quietui/workspace"
+	"github.com/imuxin/mygo-quietui/workspace/settings"
 )
 
 const (
@@ -111,6 +112,8 @@ const (
 )
 
 type gallery struct {
+	tabs            windowTabs
+	prefs           *settings.State
 	library         folderWorkspace
 	stories         []story
 	byID            map[string]story
@@ -244,6 +247,13 @@ func (g *gallery) view() {
 		}
 	})
 
+	mygo.Shortcut(mygo.Cmd, mygo.KeyO, func() { g.openFileDialog(c) })
+	mygo.Shortcut(mygo.Cmd, mygo.KeySlash, func() { g.showSettings(settings.Shortcuts) })
+	mygo.Shortcut(mygo.Cmd, mygo.KeyComma, func() {
+		if g.currentPeek() != settingsID {
+			g.open(settingsID)
+		}
+	})
 	mygo.Shortcut(mygo.Cmd, mygo.KeyK, g.startSearch)
 	mygo.Shortcut(mygo.Cmd, mygo.KeyJ, g.startSearch)
 	mygo.Shortcut(mygo.Cmd, mygo.KeyBracketLeft, func() { g.travel(-1) })
@@ -252,7 +262,7 @@ func (g *gallery) view() {
 	mygo.Shortcut(mygo.Cmd, mygo.KeyN, func() { g.draftDocument(g.routePeek().folderID, false) })
 
 	c.Root().Style(s.Background(func() s.Color {
-		if vibrancy.Get() && !c.Preferences().ReduceTransparency {
+		if !g.prefs.Opaque.Get() && vibrancy.Get() && !c.Preferences().ReduceTransparency {
 			return s.Transparent
 		}
 		return theme.Color(palette().Colors.Sidebar)
@@ -267,10 +277,20 @@ func (g *gallery) view() {
 						s.NoShrink(true),
 						s.MinHeight(0),
 					)
+					if g.prefs.Motion.Peek() == 1 {
+						side.Style(mygo.Animate(&mygo.Transition{Animation: mygo.Snappy, Width: true, Opacity: true}), s.Enter(s.Collapse(true), s.Opacity(0)), s.Exit(s.Collapse(true), s.Opacity(0)))
+					}
 					side.Children(func() {
 						g.sideHeader()
-						g.navigation()
-						g.sideFooter()
+						mygo.Show(func() bool { return g.current() == settingsID }, func() {
+							theme.WithScope(palette, func() {
+								g.prefs.Navigation()
+								mygo.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.PaddingY(10), s.Gap(6)).Children(func() {
+
+									g.lookControl(true)
+								})
+							})
+						}, func() { theme.WithScope(palette, func() { g.navigation(); g.sideFooter() }) })
 					})
 				})
 			})
@@ -285,6 +305,7 @@ func (g *gallery) view() {
 				}),
 			)
 			pane.Children(func() {
+				g.tabStrip()
 				mygo.Dynamic(func() {
 					theme.WithScope(palette, func() {
 						g.header(library, showSide.Get(), isCompact.Get())
@@ -388,14 +409,20 @@ func (g *gallery) scene(baseFn func() *token.Theme, label string) {
 			mygo.DynamicOn(g.pageKey, func(k pageMountKey) {
 				id := k.id
 				theme.WithScope(sceneThemeFn, func() {
+					if page, ok := g.byID[id]; ok && page.viewport {
+						page.Draw()
+						return
+					}
+					if id == settingsID {
+						g.settings()
+						return
+					}
 					ui.ScrollArea(nil, func() {
 						switch id {
 						case homeID:
 							g.folderHome(k.folderID, scopeSize)
 							return
-						case settingsID:
-							g.settings()
-							return
+
 						}
 						page, ok := g.byID[id]
 						if ok && page.Group == "文档" {

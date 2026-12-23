@@ -209,7 +209,7 @@ func TestGalleryAsyncDiskImportsViaPost(t *testing.T) {
 
 	// 1. Async Markdown import
 	files.openPaths = []string{mdPath}
-	w.click(t, "新建")
+	w.click(t, "新建", "导入")
 	w.clickRole(t, mygo.RoleMenuItem, "导入 Markdown 文件…")
 	waitUntil("imported markdown document", func() bool {
 		_, ok := w.AccessByRole(mygo.RoleButton, "后台导入笔记")
@@ -230,7 +230,7 @@ func TestGalleryAsyncDiskImportsViaPost(t *testing.T) {
 
 	// 2. Async folder tree import
 	files.openPaths = []string{subDir}
-	w.click(t, "新建")
+	w.click(t, "新建", "导入")
 	w.clickRole(t, mygo.RoleMenuItem, "导入文件夹…")
 	waitUntil("imported folder contents", func() bool {
 		_, ok := w.AccessByRole(mygo.RoleButton, "目录内文稿")
@@ -239,7 +239,7 @@ func TestGalleryAsyncDiskImportsViaPost(t *testing.T) {
 
 	// 3. Async CSV database import
 	files.openPaths = []string{csvPath}
-	w.click(t, "新建")
+	w.click(t, "新建", "导入")
 	w.clickRole(t, mygo.RoleMenuItem, "从 CSV 新建数据库…")
 	waitUntil("imported CSV database", func() bool {
 		_, ok := w.AccessByRole(mygo.RoleGrid, "导入书单表格")

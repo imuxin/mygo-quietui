@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/token"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 const (
@@ -38,6 +39,7 @@ type State struct {
 }
 
 type inspectedState struct {
+	pen        Pen
 	active     bool
 	hasSel     bool
 	kind       Kind
@@ -49,6 +51,8 @@ type inspectedState struct {
 // Each mounted surface has its own controls, camera, theme binding and
 // unfinished gesture. Only the active view can write a draft back to State.
 type viewState struct {
+	pen                      Pen
+	pressure                 float32
 	state                    *State
 	c                        *mygo.Context
 	p                        Props
@@ -83,6 +87,7 @@ type viewState struct {
 	menuOpen     *mygo.Signal[bool]
 	extraOpen    *mygo.Signal[bool]
 	helpOpen     *mygo.Signal[bool]
+	findOpen     *mygo.Signal[bool]
 }
 
 // NewState takes an independent copy of scene.
@@ -383,9 +388,9 @@ func (st *State) previewDescription() string {
 
 func (st *State) canvasDescription() string {
 	st.track()
-	description := "按 [ 或 ] 选择图形，方向键移动，回车编辑文字。"
+	description := locale.BoardNavigationHint()
 	if shape, _, ok := st.selectedShape(); ok {
-		description += " 当前选中" + toolLabel(shape.Kind) + " " + shape.Text
+		description += locale.Selected() + toolLabel(shape.Kind) + " " + shape.Text
 	}
 	return description
 }
@@ -466,6 +471,7 @@ func newViewState(st *State, c *mygo.Context, p Props, themeFn func() *token.The
 		menuOpen:   mygo.NewSignal(false),
 		extraOpen:  mygo.NewSignal(false),
 		helpOpen:   mygo.NewSignal(false),
+		findOpen:   mygo.NewSignal(false),
 	}
 	if standalone || st.Expanded {
 		st.claimIfIdle(v)
@@ -551,7 +557,7 @@ func (v *viewState) setLocked(locked bool) {
 }
 
 func (v *viewState) computeInspected() inspectedState {
-	st := inspectedState{
+	st := inspectedState{pen: v.pen,
 		active:     v.state.isActive(v),
 		kind:       v.tool,
 		stroke:     canonicalColor(inkColor(v.stroke)),
@@ -564,6 +570,7 @@ func (v *viewState) computeInspected() inspectedState {
 	if sel, _, ok := v.state.selectedShape(); ok {
 		st.hasSel = true
 		st.kind = sel.Kind
+		st.pen = sel.Pen
 		st.stroke = canonicalColor(inkColor(sel.Stroke))
 		st.fill = canonicalColor(fillColor(sel))
 		if sel.Kind == Sticky {
@@ -581,7 +588,7 @@ func (v *viewState) syncInspected() {
 
 func (v *viewState) closePopups() bool {
 	closed := false
-	for _, sig := range []*mygo.Signal[bool]{v.menuOpen, v.extraOpen, v.helpOpen} {
+	for _, sig := range []*mygo.Signal[bool]{v.menuOpen, v.extraOpen, v.helpOpen, v.findOpen} {
 		if sig != nil && sig.Peek() {
 			sig.Set(false)
 			closed = true
@@ -808,17 +815,23 @@ func (v *viewState) newShape(tool Kind, at mygo.Point) Shape {
 	case Image:
 		w, h = v.assetSize.X, v.assetSize.Y
 	}
-	e := Shape{ID: v.state.newID(), Kind: tool, Box: mygo.Rect{X: at.X, Y: at.Y, W: w, H: h}, Stroke: v.stroke, Fill: v.fill}
+	e := Shape{ID: v.state.newID(), Kind: tool, Pen: v.pen, Box: mygo.Rect{X: at.X, Y: at.Y, W: w, H: h}, Stroke: v.stroke, Fill: v.fill}
 	if tool.linear() {
 		e.Box.W, e.Box.H = 0, 0
 		e.Points = []mygo.Point{{}, {X: 1}}
+		if tool == Freehand {
+			e.Points = e.Points[:1]
+			if v.pressure > 0 {
+				e.Pressures = []float32{v.pressure}
+			}
+		}
 	} else if tool != Text {
 		e.Box.X -= w / 2
 		e.Box.Y -= h / 2
 	}
 	switch tool {
 	case Frame:
-		e.Text = "画框"
+		e.Text = locale.Frame()
 	case Image:
 		e.ImageKey = v.asset
 	case Sticky:
@@ -893,6 +906,9 @@ func (v *viewState) move(at mygo.Point) {
 				last := e.Points[len(e.Points)-1]
 				if length(sub(last, delta))*v.view.scale >= 1 {
 					e.Points = append(e.Points, delta)
+					if len(e.Pressures) > 0 {
+						e.Pressures = append(e.Pressures, v.pressure)
+					}
 				}
 			} else {
 				e.Points[1] = delta

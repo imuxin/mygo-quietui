@@ -23,6 +23,26 @@ func originalGlyphs() map[Name]string {
 		pointer = "M3.25 2.5l11.5 6-5.25 1.25-2.25 5.5Z"
 	)
 	return map[Name]string{
+		"align-justify": outline("M2.5 3.75h13M2.5 7.25h13M2.5 10.75h13M2.5 14.25h13"),
+		// Database toolbar and field types.
+		"field-filter": outline("M3 15 8.5 3 14 15 M5.25 10h6.5 M2 6.5h.2 M13 4h.2 M15.5 8h.2"),
+		"field-groups": outline("M5 5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0 M3.5 9v4 M7.5 3.25h8v3.5h-8z M7.5 10h8 M7.5 14h8"),
+		"field-sort":   outline("M2 4l1.5-1v4 M2 7h3 M2 11q.25-1.5 1.75-1.25 2.5.5-1.75 4.5h3.25 M11.5 3v12 M8 11.5l3.5 3.5 3.5-3.5"),
+		"row-height":   outline("M3.5 3h12 M3.5 15h12 M3.5 9h.1 M7.5 9h.1 M11.5 9h.1 M15.5 9h.1"),
+		"ft-mail":      outline("M2 4h14v10H2z M2.5 4.5 9 10 15.5 4.5"),
+		"ft-phone":     outline("M3 3l3-.5 1.5 4-2 1.5q1.5 3 4.5 4.5l1.5-2 4 1.5-.5 3Q4 17 3 3Z"),
+		"ft-location":  outline("M9 16Q3.5 10 3.5 7.25a5.5 5.5 0 1 1 11 0Q14.5 10 9 16Z M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0"),
+		"ft-barcode":   outline("M2 4v10 M5 4v10 M7 4v10 M11 4v10 M14 4v10 M16 4v10"),
+		"ft-progress":  outline("M9 2.5a6.5 6.5 0 1 0 6.5 6.5 M9 2.5V9h6.5 M12.5 3.5h.1 M14.5 5.5h.1"),
+		"ft-currency":  outline("M4 3l5 6 5-6 M4.5 9h9 M4.5 12h9 M9 9v6"),
+		"ft-clock":     outline("M15.5 9a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0 M9 5v4l3 2"),
+		"ft-id":        outline("M2 6h7 M2 12h7 M5 3l-2 12 M9 3 7 15 M12 6l2-1v8 M12 13h4"),
+		"paint-roller": outline("M3 2.5h11.5v3.75H3z M14.5 4.5H16v4H9V11 M7.75 11h2.5v4.5h-2.5z"),
+		"formula":      outline("M2 14q3 1 4-5l.5-3Q7 2 10 3M4 7h5M10 10q1-1 2.25 1l1 2q1 2 2 1m-6 0 6-5"),
+		"comment":      outline("M3.3 12.5a6.7 6.7 0 1 1 2.6 2.45L2.5 16l.8-3.5ZM6 7.5h6M6 10.5h4"),
+		"clipboard":    outline("M6 3.75H3.5V16h11V3.75H12M6 2h6v3.5H6zM6 9h6M6 12h4"),
+		"web":          outline("M2 9a7 7 0 1 0 14 0a7 7 0 1 0-14 0M2 9h14M9 2c-4 3-4 11 0 14c4-3 4-11 0-14"),
+		"cloud":        outline("M5.25 14.5h7.5a3.75 3.75 0 0 0 .45-7.47A4.9 4.9 0 0 0 3.6 8.1a3.4 3.4 0 0 0 1.65 6.4Z"),
 		// Shell, navigation and playback.
 		"sidebar":       outline(panel + "M7.25 3.5v11M4.75 6h.25M4.75 9h.25"),
 		"layout":        outline(panel + "M3 7.25h12M10.75 7.5v7"),

@@ -18,12 +18,18 @@ const (
 	MenuCheck
 	MenuRadio
 	MenuSwitch
+	MenuGrid
 )
 
 // MenuItem describes one row. Children opens a submenu. Checked reflects the
 // caller's model and OnSelect updates it; CheckedSig or CheckedWhen may also
 // bind check/switch state reactively. Switch rows always keep the menu open.
 type MenuItem struct {
+	panel func(mygo.Element, *mygo.MenuParts)
+	// Subpanel hosts a picker such as a table-size grid. Its callback closes
+	// the entire menu tree once the user confirms a value.
+	Subpanel                         func(close func())
+	SubmenuWidth                     float32 // Zero inherits the parent menu width.
 	ID, Label, Description, Shortcut string
 	Icon                             icon.Name
 	Kind                             MenuItemKind
@@ -33,6 +39,13 @@ type MenuItem struct {
 	Inset, KeepOpen                  bool
 	Children                         []MenuItem
 	OnSelect                         func()
+}
+
+// MenuPanel supplies a complete menu body in place of a list of rows.
+// Use it as the Children of a submenu to keep native keyboard navigation,
+// hover tracking and dismissal while sharing a custom layout with a popover.
+func MenuPanel(build func(panel mygo.Element, parts *mygo.MenuParts)) []MenuItem {
+	return []MenuItem{{panel: build}}
 }
 
 // MenuProps styles the trigger and panel. Width defaults to Quiet's 224-point
@@ -131,10 +144,6 @@ func MenuFunc(open *mygo.Signal[bool], label string, itemsFn func() []MenuItem, 
 
 	buttonContent(trigger, caption, p.Icon, trailing, 16)
 
-	place := mygo.Placement{Side: mygo.SideBottom, Align: s.Start, Offset: 4, EdgeMargin: 8}
-	if p.AlignEnd {
-		place.Align = s.End
-	}
 	m.Popup(func(panel mygo.Element) {
 		var rows []MenuItem
 		if itemsFn != nil {
@@ -143,7 +152,7 @@ func MenuFunc(open *mygo.Signal[bool], label string, itemsFn func() []MenuItem, 
 		panel.Label(controlName(p.AriaLabel, label))
 		qm := quietMenu{parts: m, width: p.Width, curTheme: curTheme}
 		qm.panel(panel, rows)
-	}, place)
+	}, menuPlacement(p))
 	return trigger
 }
 
@@ -175,12 +184,25 @@ func ContextMenuFunc(target mygo.Element, open *mygo.Signal[bool], label string,
 }
 
 type quietMenu struct {
+	root     *mygo.MenuParts
 	parts    *mygo.MenuParts
 	width    float32
 	curTheme func() *token.Theme
 }
 
+// MenuIconGrid lays out the six-column icon section used by block and insert menus.
+func MenuIconGrid(draw func()) {
+	mygo.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(6, s.Fr(1))), s.Gap(2), s.PaddingY(3), s.NoShrink(true)).Children(draw)
+}
+
 func (m quietMenu) panel(panel mygo.Element, rows []MenuItem) {
+	if len(rows) == 1 && rows[0].panel != nil {
+		theme.WithScope(m.curTheme, func() { rows[0].panel(panel, m.parts) })
+		return
+	}
+	if m.root == nil {
+		m.root = m.parts
+	}
 	c := mygo.Current()
 	t := mygo.Untrack(m.curTheme)
 	mg := t.Geo.ResolvedMenu()
@@ -193,7 +215,7 @@ func (m quietMenu) panel(panel mygo.Element, rows []MenuItem) {
 			curMG := cur.Geo.ResolvedMenu()
 			return s.Of(
 				s.Padding(curMG.Padding),
-				s.FontSize(curMG.FontSize),
+				MenuText(curMG),
 				s.TextColor(theme.Color(cur.Colors.Foreground)),
 				theme.ShadowAttr(cur.Shadows.Popover),
 			)
@@ -205,6 +227,24 @@ func (m quietMenu) panel(panel mygo.Element, rows []MenuItem) {
 	)
 	for _, item := range rows {
 		switch item.Kind {
+		case MenuGrid:
+			MenuIconGrid(func() {
+				for _, entry := range item.Children {
+					cell := m.parts.Item().Label(entry.Label).Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+					cell.Children(func() {
+						tile := mygo.Box().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center), s.Radius(mg.RowRadius), s.Dynamic(func() s.Attr {
+							t := m.curTheme()
+							if entry.Checked || cell.Focused() {
+								return s.Background(theme.Color(t.Colors.Accent))
+							}
+							return s.Attr{}
+						})).IgnoreInput(true)
+						tile.Children(func() { icon.Glyph(entry.Icon, 16, s.Color{}).AccessHidden(true) })
+					})
+					cell.OnClick(entry.OnSelect)
+					Tooltip(cell, entry.Label)
+				}
+			})
 		case MenuSeparator:
 			m.parts.Separator().Style(
 				s.NoShrink(true), s.Height(0.5),
@@ -229,14 +269,36 @@ func (m quietMenu) panel(panel mygo.Element, rows []MenuItem) {
 		func() float32 { return m.curTheme().Geo.ResolvedMenu().Radius },
 		func() float32 { return m.curTheme().Geo.ResolvedMenu().Padding },
 	)
+	// Ordinary menus use the host width. Only reserve extra width where
+	// a shortcut and its translated label need to share the same row.
+	width := m.width
+	if width <= 0 {
+		width = menuWidth(rows, mg)
+	}
 	panel.Style(s.Width(func() s.Length {
-		w := winSize.Get().Width
-		width := m.width
-		if width <= 0 {
-			width = m.curTheme().Geo.ResolvedMenu().Width
-		}
-		return s.Px(min(max(w-16, 0), max(128, width)+extra()))
+		return s.Px(min(max(winSize.Get().Width-16, 0), max(128, width)+extra()))
 	}))
+}
+
+func menuWidth(rows []MenuItem, g token.MenuGeometry) float32 {
+	width := g.Width
+	for _, it := range rows {
+		if it.Shortcut == "" {
+			continue
+		}
+		label := MenuText(g)
+		hint := s.Of(label, s.FontSize(g.ShortcutSize), s.LetterSpacing(g.ShortcutSize*.1))
+		w := 2*(g.Padding+g.PaddingX) + g.Gap +
+			mygo.ShapeText(it.Label, label, 0).Width + mygo.ShapeText(it.Shortcut, hint, 0).Width
+		if it.Icon != "" || it.Inset {
+			w += g.IconSize + g.Gap
+		}
+		if it.Kind == MenuCheck || it.Kind == MenuRadio || len(it.Children) > 0 || it.Subpanel != nil {
+			w += g.IconSize + g.Gap
+		}
+		width = max(width, w)
+	}
+	return width
 }
 
 func (m quietMenu) item(it MenuItem, mg token.MenuGeometry) {
@@ -244,11 +306,13 @@ func (m quietMenu) item(it MenuItem, mg token.MenuGeometry) {
 	var (
 		row        mygo.Element
 		sub        *mygo.MenuParts
+		expanded   *mygo.Signal[bool]
 		checkedSig *mygo.Signal[bool]
 	)
 	switch {
-	case len(it.Children) > 0:
+	case len(it.Children) > 0 || it.Subpanel != nil:
 		sub = m.parts.Submenu()
+		expanded = mygo.NewSignal(false)
 		row = sub.Trigger.HasPopup(mygo.PopupMenu)
 	case it.Kind == MenuRadio:
 		if it.CheckedSig != nil {
@@ -294,7 +358,7 @@ func (m quietMenu) item(it MenuItem, mg token.MenuGeometry) {
 		if it.Destructive {
 			ink, fill = theme.Color(t.Colors.Destructive), theme.Color(t.Colors.DestructiveSoft)
 		}
-		hi = row.Focused() && !it.Disabled
+		hi = !it.Disabled && (row.Focused() || expanded != nil && expanded.Get())
 		if hi && !it.Destructive {
 			ink = theme.Color(t.Colors.AccentForeground)
 			caption = ink
@@ -353,7 +417,7 @@ func (m quietMenu) item(it MenuItem, mg token.MenuGeometry) {
 			)
 		}
 		switch {
-		case len(it.Children) > 0:
+		case len(it.Children) > 0 || it.Subpanel != nil:
 			mygo.Show(func() bool { return c.Direction() == mygo.RightToLeft }, func() {
 				icon.Glyph("chevron-left", mg.IconSize, s.Color{}).Style(s.NoShrink(true)).AccessHidden(true)
 			}, func() {
@@ -373,8 +437,26 @@ func (m quietMenu) item(it MenuItem, mg token.MenuGeometry) {
 	if sub != nil {
 		children := it.Children
 		sub.Popup(func(panel mygo.Element) {
+			// Keep the parent row highlighted when keyboard or pointer focus
+			// moves into the submenu. Closing it restores normal row focus.
+			mygo.Watch(panel.FocusWithin, func(inside, _ bool) {
+				if inside {
+					expanded.Set(true)
+				}
+			})
+			mygo.OnCleanup(func() { expanded.Set(false) })
 			panel.Label(it.Label)
-			sm := quietMenu{parts: sub, width: m.width, curTheme: m.curTheme}
+			if it.Subpanel != nil {
+				panel.Style(s.Direction(s.Vertical), s.Dynamic(func() s.Attr { return theme.ShadowAttr(m.curTheme().Shadows.Popover) }))
+				theme.SurfaceFunc(panel, func() s.Color { return theme.Color(m.curTheme().Colors.Popover) }, func() float32 { return m.curTheme().Geo.ControlRadius })
+				theme.WithScope(m.curTheme, func() { it.Subpanel(m.root.Close) })
+				return
+			}
+			width := it.SubmenuWidth
+			if width <= 0 {
+				width = m.width
+			}
+			sm := quietMenu{root: m.root, parts: sub, width: width, curTheme: m.curTheme}
 			sm.panel(panel, children)
 		}, mygo.Placement{Side: mygo.SideRight, Offset: 2, EdgeMargin: 8})
 	} else if !it.Disabled && it.OnSelect != nil {
@@ -442,4 +524,24 @@ func menuSwitch(on *mygo.Signal[bool], curTheme func() *token.Theme) {
 			return thumbFill
 		}, func() float32 { return curTheme().Geo.SwitchThumb / 2 })
 	})
+}
+
+func menuPlacement(p MenuProps) mygo.Placement {
+	place := mygo.Placement{Side: mygo.SideBottom, Align: s.Start, Offset: 4, EdgeMargin: 8}
+	if p.AlignEnd {
+		place.Align = s.End
+	}
+	return place
+}
+
+// MenuOn uses an existing control as the trigger, keeping its geometry and semantics.
+func MenuOn(trigger mygo.Element, open *mygo.Signal[bool], label string, items func() []MenuItem, props ...MenuProps) {
+	p := controlOption(props)
+	cur := theme.Bound()
+	m := trigger.MenuBase(open)
+	m.Popup(func(panel mygo.Element) {
+		panel.Label(label)
+		qm := quietMenu{parts: m, width: p.Width, curTheme: cur}
+		qm.panel(panel, mygo.Untrack(items))
+	}, menuPlacement(p))
 }

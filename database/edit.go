@@ -1,6 +1,7 @@
 package database
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 type cellEdit struct {
@@ -61,7 +63,7 @@ func (g *gridView) startEditMode(r *Record, f *Field, detail bool, replace bool)
 	}
 	switch f.Kind {
 	case Date:
-		d, err := time.Parse(time.DateOnly, display)
+		d, err := time.Parse(time.DateOnly, display[:min(len(display), 10)])
 		if err != nil {
 			d = g.c.Now()
 		}
@@ -170,7 +172,7 @@ func (g *gridView) editCell(anchor mygo.Element, recordID string, f *Field, ed *
 		}
 
 		var el mygo.Element
-		if !ed.inDetail && f.Kind == Text && g.view().RowHeight > 44 {
+		if !ed.inDetail && f.Kind == Text && g.view().wraps(f.key()) && (g.view().FitRows || g.view().RowHeight > 44) {
 			ta := mygo.TextAreaBufferBase(ed.draft)
 			ta.Style(append(commonStyle, mygostyle.Height(mygostyle.Fill), mygostyle.Padding(6, 0, 6, 0))...)
 			ta.OnTextKey(onTextKey)
@@ -197,7 +199,7 @@ func (g *gridView) editCell(anchor mygo.Element, recordID string, f *Field, ed *
 				ed.focus = false
 			}
 		}
-		el.Label("编辑" + f.label()).
+		el.Label(locale.EditCellNamed(f.label())).
 			Invalid(func() bool { return ed.err.Get() != "" }).
 			Tooltip(ed.err).
 			FocusRing(false).
@@ -225,47 +227,53 @@ func (g *gridView) editCell(anchor mygo.Element, recordID string, f *Field, ed *
 	mygo.PopoverBase(anchor, ed.open, func(p mygo.Element) {
 		p.Style(
 			mygostyle.Direction(mygostyle.Vertical),
-			mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(min(292, max(0, winSize.Get().Width-16))) }),
+			mygostyle.Width(func() mygostyle.Length {
+				return mygostyle.Px(min(cmp.Or(g.theme().Geo.Popover.FormWidth, 292), max(0, winSize.Get().Width-16)))
+			}),
 			mygostyle.MaxHeight(func() mygostyle.Length { return mygostyle.Px(max(80, winSize.Get().Height-24)) }),
-			mygostyle.Gap(8),
-		).Role(mygo.RoleDialog).Label("编辑" + f.label())
+		).Role(mygo.RoleDialog).Label(locale.EditCellNamed(f.label()))
 		g.popoverFace(p)
-		p.Style(mygostyle.Padding(10))
+		p.Style(mygostyle.Padding(func() mygostyle.Edges { return mygostyle.Pad(cmp.Or(g.theme().Geo.Popover.Padding, 10)) }))
 		anchor.Controls(p)
-
-		switch f.Kind {
-		case SingleSelect, MultiSelect, Person, Link:
-			g.optionEditor(recordID, f, ed)
-		case Date:
-			in := ui.Field(ed.text, ui.FieldProps{
-				AriaLabel:   "输入日期",
-				Placeholder: "YYYY-MM-DD",
-				InvalidWhen: func() bool { return ed.err.Get() != "" },
-			})
-			if ed.focus {
-				in.Focus()
-				ed.focus = false
+		ui.PopoverContent(func() {
+			switch f.Kind {
+			case SingleSelect, MultiSelect, Person, Link:
+				g.optionEditor(recordID, f, ed)
+			case Date:
+				in := ui.Field(ed.text, ui.FieldProps{
+					AriaLabel:   locale.EnterDate(),
+					Placeholder: "YYYY-MM-DD",
+					InvalidWhen: func() bool { return ed.err.Get() != "" },
+				})
+				if ed.focus {
+					in.Focus()
+					ed.focus = false
+				}
+				in.OnSubmit(func() {
+					g.finish(ed, ed.text.Peek())
+				})
+				cal := mygo.Calendar(ed.date).OnChoose(func(day time.Time) {
+					result := day.Format(time.DateOnly)
+					if old := ed.text.Peek(); f.ShowTime && len(old) >= 16 {
+						result += " " + old[11:16]
+					}
+					g.finish(ed, result)
+				})
+				cal.Label(locale.ChooseDate())
+				g.toolButton(locale.ClearDate(), "x", locale.ClearDate(), false).OnClick(func() {
+					g.finish(ed, nil)
+				})
+			case Attachment:
+				g.fileEditor(recordID, f, ed)
+			case Note:
+				g.notePicker(recordID, f, ed)
 			}
-			in.OnSubmit(func() {
-				g.finish(ed, ed.text.Peek())
+			mygo.Show(func() bool { return ed.err.Get() != "" }, func() {
+				mygo.Text(ed.err).Role(mygo.RoleAlert).Style(mygostyle.TextColor(func() mygostyle.Color {
+					return theme.Color(g.theme().Colors.Destructive)
+				}))
 			})
-			cal := mygo.Calendar(ed.date).OnChoose(func(day time.Time) {
-				g.finish(ed, day.Format(time.DateOnly))
-			})
-			cal.Label("选择日期")
-			g.toolButton("清除日期", "x", "清除日期", false).OnClick(func() {
-				g.finish(ed, nil)
-			})
-		case Attachment:
-			g.fileEditor(recordID, f, ed)
-		case Note:
-			g.notePicker(recordID, f, ed)
-		}
-		mygo.Show(func() bool { return ed.err.Get() != "" }, func() {
-			mygo.Text(ed.err).Role(mygo.RoleAlert).Style(mygostyle.TextColor(func() mygostyle.Color {
-				return theme.Color(g.theme().Colors.Destructive)
-			}))
-		})
+		}).Style(panelGap())
 	}, mygo.Placement{Side: mygo.SideBottom, Align: mygostyle.Start, Offset: 3, EdgeMargin: 8})
 
 	mygo.Watch(ed.open.Get, func(open, _ bool) {
@@ -276,9 +284,9 @@ func (g *gridView) editCell(anchor mygo.Element, recordID string, f *Field, ed *
 }
 
 func (g *gridView) optionEditor(recordID string, f *Field, ed *cellEdit) {
-	prompt := "查找或创建选项"
+	prompt := locale.FindOrCreateAnOption()
 	if f.Kind == Link {
-		prompt = "搜索记录"
+		prompt = locale.SearchRecords()
 	}
 	search := ui.Field(ed.search, ui.FieldProps{AriaLabel: prompt, Placeholder: prompt, Size: ui.FieldSM})
 	if ed.focus {
@@ -371,11 +379,11 @@ func (g *gridView) optionEditor(recordID string, f *Field, ed *cellEdit) {
 			if typed == "" {
 				return
 			}
-			g.toolButton("创建选项 "+typed, "plus", "创建 “"+typed+"”", false).OnClick(createAndPick)
+			g.toolButton(locale.CreateOption()+typed, "plus", locale.CreateNamedOption(typed), false).OnClick(createAndPick)
 		})
 	}
 	if f.Kind != SingleSelect {
-		g.toolButton("完成选择", "check", "完成", false).OnClick(func() {
+		g.toolButton(locale.DoneSelecting(), "check", locale.Done(), false).OnClick(func() {
 			g.endEdit(ed, true)
 		})
 	} else {
@@ -384,7 +392,7 @@ func (g *gridView) optionEditor(recordID string, f *Field, ed *cellEdit) {
 			r := g.t.record(recordID)
 			return r != nil && r.Values[f.key()] != nil
 		}, func() {
-			g.toolButton("清除选项", "x", "清除选项", false).OnClick(func() {
+			g.toolButton(locale.ClearOption(), "x", locale.ClearOption(), false).OnClick(func() {
 				g.finish(ed, nil)
 			})
 		})
@@ -425,13 +433,13 @@ func (g *gridView) fileEditor(recordID string, f *Field, ed *cellEdit) {
 			idx, att := i, a
 			mygo.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4), mygostyle.Align(mygostyle.Center)).Children(func() {
 				if g.props.OpenFile != nil {
-					g.toolButton("打开附件 "+att.title(), "paperclip", att.title(), false).OnClick(func() {
+					g.toolButton(locale.OpenAttachment()+att.title(), "paperclip", att.title(), false).OnClick(func() {
 						g.props.OpenFile(att)
 					})
 				} else {
 					mygo.Text(att.title()).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Grow(1)).Tooltip(att.Path)
 				}
-				g.toolButton("移除附件 "+att.title(), "x", "", false).OnClick(func() {
+				g.toolButton(locale.RemoveAttachment()+att.title(), "x", "", false).OnClick(func() {
 					if cur := g.t.record(recordID); cur != nil {
 						curItems := files(cur.Values[f.key()])
 						if idx < len(curItems) {
@@ -457,13 +465,13 @@ func (g *gridView) fileEditor(recordID string, f *Field, ed *cellEdit) {
 		_ = g.t.SetCell(recordID, f.key(), append(slices.Clone(items), a))
 		ed.search.Set("")
 	}
-	in := ui.Field(ed.search, ui.FieldProps{AriaLabel: "附件路径", Placeholder: "文件路径", Size: ui.FieldSM})
+	in := ui.Field(ed.search, ui.FieldProps{AriaLabel: locale.AttachmentPath(), Placeholder: locale.FilePath(), Size: ui.FieldSM})
 	in.OnSubmit(addFile)
-	g.toolButton("添加附件", "plus", "添加附件", false).OnClick(addFile)
+	g.toolButton(locale.AddAttachment(), "plus", locale.AddAttachment(), false).OnClick(addFile)
 }
 
 func (g *gridView) notePicker(recordID string, f *Field, ed *cellEdit) {
-	field := ui.Field(ed.search, ui.FieldProps{AriaLabel: "搜索笔记", Placeholder: "搜索笔记", Size: ui.FieldSM})
+	field := ui.Field(ed.search, ui.FieldProps{AriaLabel: locale.SearchNotes(), Placeholder: locale.SearchNotes(), Size: ui.FieldSM})
 	if ed.focus {
 		field.Focus()
 		ed.focus = false
@@ -475,7 +483,7 @@ func (g *gridView) notePicker(recordID string, f *Field, ed *cellEdit) {
 			g.s.focusGridNext = false
 		}
 	}
-	g.toolButton("新建笔记", "plus", "新建笔记", false).OnClick(func() {
+	g.toolButton(locale.NewNote(), "plus", locale.NewNote(), false).OnClick(func() {
 		choose(Page{Title: g.t.title(g.t.record(recordID))})
 	})
 	mygo.Dynamic(func() {
@@ -483,7 +491,7 @@ func (g *gridView) notePicker(recordID string, f *Field, ed *cellEdit) {
 		for _, p := range g.props.Pages {
 			pg := p
 			if strings.Contains(strings.ToLower(pg.title()), query) {
-				g.toolButton("关联笔记 "+pg.title(), "doc", pg.title(), false).OnClick(func() {
+				g.toolButton(locale.LinkedNote()+pg.title(), "doc", pg.title(), false).OnClick(func() {
 					choose(pg)
 				})
 			}
@@ -501,13 +509,13 @@ func (g *gridView) noteEditor(recordID string, f *Field) {
 	mygo.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(6)).Children(func() {
 		mygo.Text(p.title()).Style(mygostyle.FontWeight(500))
 		if g.props.OpenPage != nil {
-			g.toolButton("整页打开", "maximize", "整页打开", false).OnClick(func() {
+			g.toolButton(locale.OpenAsAPage(), "maximize", locale.OpenAsAPage(), false).OnClick(func() {
 				cur := p
 				cur.Body = bodySig.Peek()
 				g.props.OpenPage(cur)
 			})
 		}
-		area := ui.Textarea(bodySig, ui.FieldProps{AriaLabel: "笔记正文", Placeholder: "写下笔记…"})
+		area := ui.Textarea(bodySig, ui.FieldProps{AriaLabel: locale.NoteText(), Placeholder: locale.WriteANote()})
 		area.Style(mygostyle.Height(108))
 		area.OnChange(func() {
 			cur := p
@@ -535,7 +543,7 @@ func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(drawerWidth()) }),
 		mygostyle.MinWidth(0), mygostyle.Overflow(mygostyle.Clip),
 		mygostyle.Dynamic(func() mygostyle.Attr { return theme.ShadowAttr(g.theme().Shadows.Sheet) }),
-	).Role(mygo.RoleRegion).Label("记录详情")
+	).Role(mygo.RoleRegion).Label(locale.RecordDetails())
 	theme.SurfaceFunc(p, func() mygostyle.Color { return theme.Color(g.theme().Colors.Popover) }, func() float32 { return 0 })
 
 	closeDrawer := func() {
@@ -553,14 +561,14 @@ func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
 			mygostyle.Height(44), mygostyle.Padding(0, 12, 0, 12), mygostyle.Gap(6),
 			mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true),
 		).Children(func() {
-			mygo.Text("记录详情").Style(
+			mygo.Text(locale.RecordDetails()).Style(
 				mygostyle.Grow(1),
 				mygostyle.Dynamic(func() mygostyle.Attr {
 					th := g.theme()
 					return mygostyle.Of(mygostyle.FontSize(th.Geo.Caption), mygostyle.TextColor(theme.Color(th.Colors.MutedForeground)))
 				}),
 			)
-			g.toolButton("关闭记录详情", "x", "", false).OnClick(closeDrawer)
+			g.toolButton(locale.CloseRecordDetails(), "x", "", false).OnClick(closeDrawer)
 		})
 		mygo.ScrollView().Style(mygostyle.Grow(1), mygostyle.MinHeight(0), mygostyle.Padding(4, 16, 16, 16)).Children(func() {
 			mygo.Text(func() string {
@@ -637,7 +645,7 @@ func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
 									th := g.theme()
 									return mygostyle.Hover(mygostyle.Background(theme.Color(th.Colors.Accent)), mygostyle.Radius(4))
 								}),
-							).Label("编辑详情 " + f.label())
+							).Label(locale.EditDetails() + f.label())
 							b.Children(func() {
 								mygo.Show(func() bool {
 									g.t.cellValueVersion(recordID, f)
@@ -667,7 +675,7 @@ func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
 								if link == "" {
 									return
 								}
-								btn := g.toolButton("打开"+f.label(), "ft-link", "", false).Role(mygo.RoleLink)
+								btn := g.toolButton(locale.OpenFieldNamed(f.label()), "ft-link", "", false).Role(mygo.RoleLink)
 								btn.OnClick(func() {
 									g.c.OpenURL(link)
 								})

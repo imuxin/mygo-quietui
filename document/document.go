@@ -11,11 +11,14 @@ import (
 
 // Page includes the optional file-level decoration and services shared by its blocks.
 type Page struct {
-	Title  RichText
-	Icon   string
-	Cover  *Picture
-	Blocks Blocks
-	Embeds *EmbedViews
+	CommentLayer *CommentLayer
+	Properties   []Property
+	Comments     []Comment
+	Title        RichText
+	Icon         string
+	Cover        *Picture
+	Blocks       Blocks
+	Embeds       *EmbedViews
 	// OpenDocument receives the stable ID of a mention or child page.
 	OpenDocument func(string)
 	rev          *mygo.Signal[uint64]
@@ -39,6 +42,9 @@ func (p *Page) bump() {
 
 // Embed is the reference carried by a board or database block. The host owns the scene or records.
 type Embed struct {
+	// Snapshot contains a portable model when decoded from an embedded file.
+	// It is optional and never consulted to resolve arbitrary paths.
+	Snapshot           string
 	Source, Name, View string
 	Width, Height      float32
 }
@@ -55,6 +61,7 @@ type Blocks []*Block
 type Content interface{ draw(blockView) }
 
 type Block struct {
+	ThreadIDs  string
 	Content    Content
 	Text       RichText
 	Children   Blocks
@@ -110,7 +117,19 @@ type Divider struct{}
 
 // Grid arranges its Column children side by side at widths of 578 points or more.
 // ReadOnly hides the author's insertion and resize controls.
-type Grid struct{ ReadOnly bool }
+type Grid struct {
+	ReadOnly bool
+	Editor   *GridEditor
+}
+
+// GridEditor lets an editable document supply its own children. Changes are
+// committed only when a resize finishes or a new column is inserted.
+type GridEditor struct {
+	ReadOnly   func() bool
+	DrawColumn func(*Block, func() bool)
+	Draw       func(*Block)
+	Commit     func(Blocks)
+}
 type Column struct{ Ratio float32 }
 type Board Embed
 type DataTable Embed
@@ -150,6 +169,8 @@ func (s *SubPageList) Notify() {
 }
 
 type Countdown struct {
+	ByDate, Notify bool
+	Restart        func(time.Time)
 	// End may be an absolute deadline. Duration is the length used by Restart.
 	End      time.Time
 	Duration time.Duration
@@ -167,7 +188,7 @@ type Run struct {
 
 type Marks struct {
 	Bold, Italic, Underline, Strike, Code bool
-	Link                                  string
+	Link, Comment, Threads                string
 	Color, Background                     style.Color
 }
 

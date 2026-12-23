@@ -1,11 +1,13 @@
 package board
 
 import (
+	"math"
 	"slices"
 
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/token"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 const boardFont = "Excalifont, Xiaolai, Kaiti SC, KaiTi, Chalkboard SE, sans-serif"
@@ -98,12 +100,14 @@ type labelCache struct {
 }
 
 type pathCache struct {
-	kind     Kind
-	box      mygo.Rect
-	lod      float32
-	vertices []mygo.Point
-	primary  *mygo.Path
-	second   *mygo.Path
+	pen       Pen
+	pressures []float32
+	kind      Kind
+	box       mygo.Rect
+	lod       float32
+	vertices  []mygo.Point
+	primary   *mygo.Path
+	second    *mygo.Path
 }
 
 type drawing struct {
@@ -151,35 +155,40 @@ func pathLOD(scale float32) float32 {
 
 func (d *drawing) outlinePaths(e Shape, lod float32) (*mygo.Path, *mygo.Path) {
 	cached := d.paths[e.ID]
-	if cached.primary != nil && cached.kind == e.Kind && cached.box == e.Box && cached.lod == lod {
+	if cached.primary != nil && cached.kind == e.Kind && cached.pen == e.Pen && cached.box == e.Box && cached.lod == lod {
 		return cached.primary, cached.second
 	}
 	if d.paths == nil {
 		d.paths = make(map[string]pathCache)
 	}
-	p0 := outline(e, 0, lod)
+	p0 := e.Pen.dash(outline(e, 0, lod), lod)
 	var p1 *mygo.Path
-	if e.Kind != Sticky {
+	if e.Kind != Sticky && !e.Pen.Precise && (e.Pen.Style == "" || e.Pen.Style == "solid") {
 		p1 = outline(e, 1, lod)
 	}
-	d.paths[e.ID] = pathCache{kind: e.Kind, box: e.Box, lod: lod, primary: p0, second: p1}
+	d.paths[e.ID] = pathCache{kind: e.Kind, pen: e.Pen, box: e.Box, lod: lod, primary: p0, second: p1}
 	return p0, p1
 }
 
 func (d *drawing) linearPaths(e Shape, v []mygo.Point, lod float32) (*mygo.Path, *mygo.Path) {
 	cached := d.paths[e.ID]
-	if cached.primary != nil && cached.kind == e.Kind && cached.lod == lod && slices.Equal(cached.vertices, v) {
+	if cached.primary != nil && cached.kind == e.Kind && cached.lod == lod && cached.pen == e.Pen && slices.Equal(cached.pressures, e.Pressures) && slices.Equal(cached.vertices, v) {
 		return cached.primary, cached.second
 	}
 	if d.paths == nil {
 		d.paths = make(map[string]pathCache)
 	}
-	line := buildLinearPath(e.Kind, v, lod)
+	var line *mygo.Path
+	if e.Kind == Freehand {
+		line = inkOutline(v, e, lod)
+	} else {
+		line = e.Pen.dash(buildLinearPath(e, v, lod), lod)
+	}
 	var head *mygo.Path
 	if e.Kind == Arrow && len(v) > 1 {
 		head = buildArrowhead(v[len(v)-2], v[len(v)-1], lod)
 	}
-	d.paths[e.ID] = pathCache{kind: e.Kind, lod: lod, vertices: v, primary: line, second: head}
+	d.paths[e.ID] = pathCache{kind: e.Kind, pen: e.Pen, pressures: slices.Clone(e.Pressures), lod: lod, vertices: v, primary: line, second: head}
 	return line, head
 }
 
@@ -189,14 +198,14 @@ func (d *drawing) paintBounds(e Shape, vertices []mygo.Point) mygo.Rect {
 		for _, pt := range vertices[1:] {
 			b = union(b, rect(pt, pt))
 		}
-		b = pad(b, 20)
+		b = pad(b, max(20, e.Pen.radius()))
 		if e.Kind == Arrow && e.Text != "" {
 			mid := mul(add(vertices[0], vertices[len(vertices)-1]), .5)
 			b = union(b, mygo.Rect{X: mid.X - 70, Y: mid.Y - 40, W: 140, H: 44})
 		}
 		return b
 	}
-	b := pad(e.Box, 8)
+	b := pad(e.Box, max(8, e.Pen.width()))
 	if e.Kind == Frame && e.Text != "" {
 		top := max(float32(32), labelSize(e)*2.5)
 		if cached, ok := d.labels[e.ID]; ok && cached.height+10 > top {
@@ -211,7 +220,7 @@ func (d *drawing) paintBounds(e Shape, vertices []mygo.Point) mygo.Rect {
 			b.H += 2 * extra
 		}
 	}
-	return b
+	return rotatedRect(b, e.Angle)
 }
 
 func screenRect(wb mygo.Rect, origin mygo.Point, scale float32) mygo.Rect {
@@ -239,7 +248,12 @@ func (d *drawing) paint(p *mygo.Painter, r mygo.Rect, scene Scene, view camera, 
 		if !rectsIntersect(screenRect(d.paintBounds(e, vertices), origin, view.scale), r) {
 			return
 		}
-		d.shape(p, e, vertices, filter, image, editing, lod)
+		if e.Angle != 0 && !e.Kind.linear() {
+			mid := center(e.Box)
+			p.Transform(mygo.Rotation(e.Angle*180/math.Pi).Around(mid.X, mid.Y), func() { d.shape(p, e, vertices, filter, image, editing, lod) })
+		} else {
+			d.shape(p, e, vertices, filter, image, editing, lod)
+		}
 	}
 	p.Clip(r, 0, func() {
 		p.Transform(transform, func() {
@@ -302,13 +316,18 @@ func (d *drawing) shape(p *mygo.Painter, e Shape, vertices []mygo.Point, filter 
 				p.Transform(mygo.Translation(2*lod, 3*lod), func() { p.FillPath(path0, s.RGBA(0, 0, 0, .14)) })
 			}
 			if fill.A != 0 {
-				p.FillPath(path0, fill)
+				paintFill(p, path0, e, fill, lod)
 			}
 			if e.Kind == Sticky {
 				p.StrokePath(path0, .55*lod, s.RGBA(0, 0, 0, .14))
 			} else if ink.A != 0 {
-				p.StrokePath(path0, 1.65*lod, ink)
-				p.StrokePath(path1, .95*lod, ink.Alpha(.8))
+				width := e.Pen.width() * lod
+				if path1 != nil {
+					p.StrokePath(path0, width*.825, ink)
+					p.StrokePath(path1, width*.475, ink.Alpha(float32(ink.A)/255*.8))
+				} else {
+					p.StrokePath(path0, width, ink)
+				}
 			}
 		})
 	case Frame:
@@ -325,7 +344,7 @@ func (d *drawing) shape(p *mygo.Painter, e Shape, vertices []mygo.Point, filter 
 		} else {
 			p.Fill(r, ink.Alpha(.045), 4)
 			p.StrokeDashed(r, ink.Alpha(.4), 4, 1)
-			l := p.ShapeText("图像未载入", s.FontSize(13), max(1, r.W-12))
+			l := p.ShapeText(locale.ImageNotLoaded(), s.FontSize(13), max(1, r.W-12))
 			p.Text(l, r.X+6, r.Y+6, ink)
 		}
 		return
@@ -333,9 +352,13 @@ func (d *drawing) shape(p *mygo.Painter, e Shape, vertices []mygo.Point, filter 
 		if ink.A != 0 {
 			line, head := d.linearPaths(e, vertices, lod)
 			withLOD(func() {
-				p.StrokePath(line, 2.1*lod, ink)
+				if e.Kind == Freehand {
+					p.FillPath(line, ink)
+				} else {
+					p.StrokePath(line, e.Pen.width()*lod, ink)
+				}
 				if head != nil {
-					p.StrokePath(head, 2.1*lod, ink)
+					p.StrokePath(head, e.Pen.width()*lod, ink)
 				}
 			})
 		}
@@ -360,24 +383,21 @@ func (d *drawing) shape(p *mygo.Painter, e Shape, vertices []mygo.Point, filter 
 	lbl.draw(p, x, y, ink)
 }
 
-func buildLinearPath(kind Kind, v []mygo.Point, lod float32) *mygo.Path {
+func buildLinearPath(e Shape, v []mygo.Point, lod float32) *mygo.Path {
 	line := new(mygo.Path).MoveTo(v[0].X*lod, v[0].Y*lod)
 	if len(v) == 1 {
 		line.LineTo((v[0].X+.25)*lod, v[0].Y*lod)
 	}
 	for i := 1; i < len(v); i++ {
 		prev, curr := v[i-1], v[i]
-		if kind == Freehand && i < len(v)-1 {
-			mid := mul(add(curr, v[i+1]), .5)
-			line.QuadTo(curr.X*lod, curr.Y*lod, mid.X*lod, mid.Y*lod)
-		} else if kind != Freehand {
-			mid := mul(add(prev, curr), .5)
-			delta := sub(curr, prev)
-			bend := min(.013, 1.8/max(1, length(delta)))
-			line.QuadTo((mid.X-delta.Y*bend)*lod, (mid.Y+delta.X*bend)*lod, curr.X*lod, curr.Y*lod)
-		} else {
+		if e.Pen.Precise {
 			line.LineTo(curr.X*lod, curr.Y*lod)
+			continue
 		}
+		mid := mul(add(prev, curr), .5)
+		delta := sub(curr, prev)
+		bend := min(.013, 1.8/max(1, length(delta))) * e.Pen.rough()
+		line.QuadTo((mid.X-delta.Y*bend)*lod, (mid.Y+delta.X*bend)*lod, curr.X*lod, curr.Y*lod)
 	}
 	return line
 }
@@ -407,7 +427,7 @@ func outline(e Shape, pass uint32, lod float32) *mygo.Path {
 		seed = seed*1664525 + 1013904223
 		return (float32(seed>>16)/32768 - 1) * amplitude
 	}
-	amp := min(float32(1.6)*lod, min(r.W, r.H)*.017)
+	amp := min(float32(1.6)*lod, min(r.W, r.H)*.017) * e.Pen.rough()
 	path := new(mygo.Path)
 	if e.Kind == Ellipse {
 		cx, cy := r.X+r.W/2+jitter(amp), r.Y+r.H/2+jitter(amp)
@@ -425,6 +445,9 @@ func outline(e Shape, pass uint32, lod float32) *mygo.Path {
 		radius *= .55
 	} else if e.Kind == Sticky {
 		radius = min(float32(16)*lod, min(r.W, r.H)*.04)
+	}
+	if e.Pen.Square && e.Kind != Sticky {
+		radius = 0
 	}
 	for i := range corners {
 		corners[i] = add(corners[i], point(jitter(amp), jitter(amp)))

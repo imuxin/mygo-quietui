@@ -57,6 +57,9 @@ func (code *Code) revision() *mygo.Signal[uint64] {
 }
 
 func (h *codeHistory) notify() {
+	if h.model != nil && h.model.OnChange != nil {
+		h.model.OnChange()
+	}
 	if h.sig != nil {
 		h.sig.Set(h.revision)
 	}
@@ -81,6 +84,9 @@ func (h *codeHistory) record(edit codeEdit, join bool) {
 }
 
 func (code *Code) replay(redo bool) (*string, codeSelection) {
+	if code.ReadOnly.Active() {
+		return nil, codeSelection{}
+	}
 	h := code.syncHistory()
 	var edit codeEdit
 	var selection codeSelection
@@ -162,6 +168,9 @@ func (code *Code) newTextView(value *string) *codeTextView {
 func (code *Code) captionInput() *mygo.TextInputElement {
 	v := code.newTextView(&code.Caption)
 	field := mygo.TextInputBufferBase(v.buffer)
+	if code.ReadOnly != nil {
+		field.ReadOnly(code.ReadOnly.Active)
+	}
 	v.getSelection = field.TextSelection
 	v.setSelection = func(a, b int) { field.SetTextSelection(a, b) }
 	v.isComposing = field.Composing
@@ -173,6 +182,9 @@ func (code *Code) captionInput() *mygo.TextInputElement {
 func (code *Code) sourceInput() *mygo.TextAreaElement {
 	v := code.newTextView(&code.Source)
 	field := mygo.TextAreaBufferBase(v.buffer)
+	if code.ReadOnly != nil {
+		field.ReadOnly(code.ReadOnly.Active)
+	}
 	v.getSelection = field.TextSelection
 	v.setSelection = func(a, b int) { field.SetTextSelection(a, b) }
 	v.isComposing = field.Composing

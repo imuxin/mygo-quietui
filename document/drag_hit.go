@@ -78,6 +78,9 @@ func pictureDropBounds(b *Block, pic *Picture, span mygo.Rect) mygo.Rect {
 	if pic.Height > 0 {
 		ratio = w / pic.Height
 	}
+	if pic.Share > 0 {
+		w = span.W * pic.Share
+	}
 	w = min(span.W, w)
 	switch b.Align {
 	case s.Center:
@@ -250,4 +253,41 @@ func (d *blockDrag) slotRect(t *dragTree, hit blockDrop) mygo.Rect {
 		y += gap
 	}
 	return mygo.Rect{X: x - chipPad, Y: y, W: max(2*dragIndent, right-x) + 2*chipPad, H: d.origin.H}
+}
+
+// Right-edge column creation follows the pointer, independently of the
+// clipped card midpoint used for vertical moves.
+func (d *blockDrag) sideDrop(t *dragTree, p mygo.Point) (blockDrop, mygo.Rect) {
+	if t.fixedRoot {
+		return blockDrop{}, mygo.Rect{}
+	}
+	check := func(b *Block) (blockDrop, mygo.Rect) {
+		r := d.layout.own(b)
+		right := r.X + r.W
+		inset := float32(0)
+		if r.H > 48 {
+			inset = r.H * .2
+		}
+		if r.W > 0 && p.X >= right-min(96, max(24, r.W*.12)) && p.X <= right+32 && p.Y >= r.Y+inset && p.Y <= r.Y+r.H-inset {
+			hit := blockDrop{b, dropRight}
+			if t.accepts(d.ids, hit) {
+				return hit, mygo.Rect{X: right + 2, Y: r.Y, W: 2, H: r.H}
+			}
+		}
+		return blockDrop{}, mygo.Rect{}
+	}
+	for _, b := range *t.root {
+		if kindForDrag(b) == dragGrid {
+			for _, col := range b.Children {
+				for _, child := range col.Children {
+					if hit, r := check(child); hit.target != nil {
+						return hit, r
+					}
+				}
+			}
+		} else if hit, r := check(b); hit.target != nil {
+			return hit, r
+		}
+	}
+	return blockDrop{}, mygo.Rect{}
 }

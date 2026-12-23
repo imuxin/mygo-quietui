@@ -108,11 +108,32 @@ type Geometry struct {
 	SwitchWidth, SwitchHeight, SwitchThumb, SegmentBorderWidth                          float32
 	CodeBlock                                                                           CodeBlockGeometry
 	Menu                                                                                MenuGeometry
+	Popover                                                                             PopoverGeometry
+	Segment                                                                             SegmentGeometry
+}
+
+// SegmentGeometry lets a host size segmented controls independently of
+// text fields and buttons. Omitted values use the normal control height,
+// body size and inherited typography.
+type SegmentGeometry struct {
+	Height, FontSize, LineHeight float32
+	FontWeight                   Number
+	Family                       string
+}
+
+// PopoverGeometry lets hosts opt into menu-sized controls inside floating
+// forms without changing the surrounding window or document typography.
+// Width is for simple pickers, FormWidth for forms with editable fields.
+type PopoverGeometry struct {
+	Width, FormWidth, Padding, Gap float32
+	ControlHeight, SmallHeight     float32
 }
 
 // MenuGeometry sizes popup menus, context menus, and select lists. Unset
 // fields resolve to Quiet's defaults via ResolvedMenu.
 type MenuGeometry struct {
+	Family                                                    string
+	FontWeight                                                Number
 	Width, RowHeight, LabelHeight, Padding, Radius, RowRadius float32
 	FontSize, LineHeight, ShortcutSize, IconSize              float32
 	Gap, PaddingX, SeparatorMargin                            float32
@@ -123,6 +144,7 @@ type MenuGeometry struct {
 func (g Geometry) ResolvedMenu() MenuGeometry {
 	fontSize := cmp.Or(g.Menu.FontSize, g.Body, 14)
 	return MenuGeometry{
+		Family: g.Menu.Family, FontWeight: g.Menu.FontWeight,
 		Width:           cmp.Or(g.Menu.Width, 224),
 		RowHeight:       cmp.Or(g.Menu.RowHeight, g.MenuRow, 32),
 		LabelHeight:     cmp.Or(g.Menu.LabelHeight, 28),

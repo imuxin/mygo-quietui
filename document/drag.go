@@ -105,6 +105,8 @@ func (a *dragLayoutState) equal(b *dragLayoutState) bool {
 }
 
 type blockMotion struct {
+	commit    func(Blocks)
+	edge      func(float32) bool
 	rootPtr   *Blocks
 	fixedRoot bool
 	treeRev   *mygo.Signal[uint64]
@@ -247,6 +249,9 @@ func (m *blockMotion) attachRoot(list mygo.Element) {
 func (m *blockMotion) bumpLayout() { m.layoutRev.Set(m.layoutRev.Peek() + 1) }
 func (m *blockMotion) bumpSel()    { m.selRev.Set(m.selRev.Peek() + 1) }
 func (m *blockMotion) bumpTree() {
+	if m.commit != nil {
+		m.commit(*m.rootPtr)
+	}
 	if m.treeRev != nil {
 		m.treeRev.Set(m.treeRev.Peek() + 1)
 	}
@@ -383,6 +388,14 @@ func (m *blockMotion) onGripPointer(b *Block, grip mygo.Element, e mygo.PointerE
 		m.pointerWin = e.Window
 		m.pointerDown = true
 		m.prepare(d, grip)
+		// Align the right edge of narrow grips with the carried full handle.
+		// Image surface presses have no grip under the pointer.
+		w := grip.Bounds().W
+		if w < 42 {
+			d.local.X += 42 - w
+		} else if w > 42 && kindForDrag(b) == dragImage {
+			d.local.X += 48
+		}
 		if d.extend {
 			m.bumpSel()
 		}
@@ -500,21 +513,7 @@ func (m *blockMotion) updateDragPointer(d *blockDrag, win mygo.Point) {
 	if !d.started || d.canceled {
 		return
 	}
-	x, y, _ := m.list.WindowToLocal(win.X, win.Y)
-	lb := m.list.LayoutBounds()
-	inside := x >= 0 && y >= 0 && x <= lb.W && y <= lb.H
-	d.card = mygo.Point{X: x - d.grab.X, Y: y - d.grab.Y}
-	probe := mygo.Point{X: d.card.X + chipPad, Y: d.card.Y + min(d.origin.H, chipMaxH)/2}
-	sticky := d.zone
-	if m.spacer != nil && d.spacerAt.W > 0 {
-		sticky = d.spacerAt
-	}
-	tree := m.newTree()
-	if !inside {
-		d.drop, d.zone = blockDrop{}, mygo.Rect{}
-	} else if d.drop.target == nil || d.drop.side() || !sticky.Contains(probe) || !tree.accepts(d.ids, d.drop) {
-		d.drop, d.zone = d.findDrop(&tree, probe)
-	}
+	m.positionCard(d, win)
 	// Apply card position and target immediately with dt=0 so the carried chip tracks
 	// the pointer synchronously without stepping neighbor springs prematurely.
 	m.applyFrame(dragTick{seconds: 0, reduced: mygo.Current().Preferences().ReduceMotion})
@@ -537,26 +536,9 @@ func (m *blockMotion) finishDrag(win mygo.Point, canceled bool) {
 
 	dx, dy := win.X-d.press.X, win.Y-d.press.Y
 	distance2 := dx*dx + dy*dy
-	x, y, _ := m.list.WindowToLocal(win.X, win.Y)
-	lb := m.list.LayoutBounds()
-	inside := x >= 0 && y >= 0 && x <= lb.W && y <= lb.H
-
 	const commitDistance = 10
 	if d.started {
-		if !d.canceled && inside {
-			d.card = mygo.Point{X: x - d.grab.X, Y: y - d.grab.Y}
-			probe := mygo.Point{X: d.card.X + chipPad, Y: d.card.Y + min(d.origin.H, chipMaxH)/2}
-			sticky := d.zone
-			if m.spacer != nil && d.spacerAt.W > 0 {
-				sticky = d.spacerAt
-			}
-			tree := m.newTree()
-			if d.drop.target == nil || d.drop.side() || !sticky.Contains(probe) || !tree.accepts(d.ids, d.drop) {
-				d.drop, d.zone = d.findDrop(&tree, probe)
-			}
-		} else {
-			d.drop, d.zone = blockDrop{}, mygo.Rect{}
-		}
+		inside := !d.canceled && m.positionCard(d, win)
 		tree := m.newTree()
 		committed := inside && !d.canceled && distance2 > commitDistance*commitDistance && tree.move(d.ids, d.drop)
 		var by mygo.Point
@@ -618,7 +600,8 @@ func (m *blockMotion) stepFrame() bool {
 	c := mygo.Current()
 	now := c.Now()
 	tick := dragTick{seconds: dragFrameSeconds(m.last, now), reduced: c.Preferences().ReduceMotion}
-	moving := m.applyFrame(tick)
+	scrolling := m.held() && m.edge != nil && m.edge(tick.seconds)
+	moving := m.applyFrame(tick) || scrolling
 	if m.held() || moving {
 		m.last = now
 	} else {
@@ -739,4 +722,26 @@ func (m *blockMotion) updateFlash() bool {
 		return false
 	}
 	return true
+}
+
+func (m *blockMotion) positionCard(d *blockDrag, win mygo.Point) bool {
+	x, y, _ := m.list.WindowToLocal(win.X, win.Y)
+	lb := m.list.LayoutBounds()
+	inside := x >= 0 && y >= 0 && x <= lb.W && y <= lb.H
+	d.card = mygo.Point{X: x - d.grab.X, Y: y - d.grab.Y}
+	probe := mygo.Point{X: d.card.X + chipPad, Y: d.card.Y + min(d.origin.H, chipMaxH)/2}
+	sticky := d.zone
+	if m.spacer != nil && d.spacerAt.W > 0 {
+		sticky = d.spacerAt
+	}
+	tree := m.newTree()
+	if hit, line := d.sideDrop(&tree, mygo.Point{X: x, Y: y}); hit.target != nil {
+		d.drop, d.zone = hit, line
+		inside = true
+	} else if !inside {
+		d.drop, d.zone = blockDrop{}, mygo.Rect{}
+	} else if d.drop.target == nil || d.drop.side() || !sticky.Contains(probe) || !tree.accepts(d.ids, d.drop) {
+		d.drop, d.zone = d.findDrop(&tree, probe)
+	}
+	return inside
 }

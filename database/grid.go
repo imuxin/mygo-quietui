@@ -1,7 +1,6 @@
 package database
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -13,15 +12,11 @@ import (
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/token"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 const gutterID = "\x00gutter"
 const addFieldID = "\x00add-field"
-
-type rowDrag struct {
-	table *Table
-	id    string
-}
 
 // sheetRow is a comparable row identity for mygo.Table so value mutations
 // update cells in place without tearing down mounted rows or active editors.
@@ -30,7 +25,6 @@ type sheetRow struct {
 	recordID string
 	group    string
 	title    string
-	addRow   bool
 }
 
 type computedRows struct {
@@ -49,7 +43,7 @@ func sameComputedRows(a, b computedRows) bool {
 		return false
 	}
 	for i := range a.rows {
-		if a.rows[i].number != b.rows[i].number || a.rows[i].count != b.rows[i].count || a.rows[i].group != b.rows[i].group {
+		if a.rows[i].number != b.rows[i].number || a.rows[i].count != b.rows[i].count || a.rows[i].group != b.rows[i].group || a.rows[i].sample != b.rows[i].sample || a.rows[i].depth != b.rows[i].depth {
 			return false
 		}
 	}
@@ -62,13 +56,13 @@ func (g *gridView) newRowsMemo() *mygo.Memo[computedRows] {
 		g.t.structVersion()
 		g.t.viewVersion()
 		v := g.viewTracked()
-		s.foldedRev.Get()
+
 		search := s.search.Get()
 		if search != "" {
 			g.t.dataVersion()
 		}
-		rows, count := g.t.rows(v, s.folded, search)
-		items := make([]sheetRow, len(rows)+1)
+		rows, count := g.t.rows(v, search)
+		items := make([]sheetRow, len(rows))
 		byKey := make(map[string]viewRow, len(rows))
 		indexByKey := make(map[string]int, len(rows))
 		for i, row := range rows {
@@ -83,7 +77,6 @@ func (g *gridView) newRowsMemo() *mygo.Memo[computedRows] {
 			byKey[k] = row
 			indexByKey[k] = i
 		}
-		items[len(rows)] = sheetRow{key: "add:", addRow: true}
 		return computedRows{items: items, rows: rows, byKey: byKey, indexByKey: indexByKey, count: count}
 	}, sameComputedRows)
 }
@@ -97,14 +90,17 @@ func (g *gridView) sheet() {
 			return lastDerived
 		}
 		tokens := *th
-		tokens.Geo.Spacing = tokens.Geo.TableHeader / 8 // Table's header is eight native spacing units.
+		// MyGo already inserts a one-point rule under the header.
+		tokens.Geo.Spacing = (tokens.Geo.TableHeader - 1) / 8
+
 		lastBase, lastDerived = th, &tokens
 		return lastDerived
 	}
 	host.Children(func() {
 		theme.ScopedFunc(derivedTheme, func() {
-			g.sheetTable()
-		}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.MinHeight(0), mygostyle.MinWidth(0))
+			g.sheetTable(host)
+		}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinHeight(0), mygostyle.MinWidth(0))
+		g.batchActions()
 	})
 }
 
@@ -115,9 +111,14 @@ func (g *gridView) colSchemaKey() string {
 	v := &g.t.Views[idx]
 	fields := v.ordered(g.t, true)
 	var b strings.Builder
+	b.WriteString(strconv.Itoa(g.t.schemaVersion))
+	b.WriteByte('|')
 	b.WriteString(strconv.Itoa(idx))
 	b.WriteByte('|')
 	b.WriteString(strconv.Itoa(v.Frozen))
+	if v.FitRows {
+		b.WriteString("fit")
+	}
 	for _, f := range fields {
 		b.WriteByte('|')
 		b.WriteString(f.key())
@@ -134,32 +135,40 @@ type cellCoord struct {
 }
 
 type tableSelectors struct {
-	edit   *mygo.Selector[cellCoord]
-	single *mygo.Selector[cellCoord]
+	menuOpen    *mygo.Signal[bool]
+	customMenus bool
+	edit        *mygo.Selector[cellCoord]
+	single      *mygo.Selector[cellCoord]
 }
 
-func (g *gridView) sheetTable() {
+func (g *gridView) sheetTable(host mygo.Element) {
 	s := g.s
 	rowsMemo := g.rowsMemo
 	rowsSig := g.rowsSig
+	var columns *columnMotion
+	if g.props.EditColumns || !g.props.Standalone {
+		columns = newColumnMotion(g)
+	}
 
 	mygo.DynamicOn(g.colSchemaKey, func(string) {
 		v := g.view()
 		fields := v.ordered(g.t, true)
 		cols := make([]mygo.TableColumn, 0, len(fields)+2)
-		cols = append(cols, mygo.TableColumn{ID: gutterID, Width: 56, Fixed: true, Frozen: true, RowHeader: true})
+		cols = append(cols, mygo.TableColumn{ID: gutterID, Width: numberWidth, Fixed: true, Frozen: true, RowHeader: true})
 		for i, f := range fields {
-			w := float32(180)
-			if i == 0 {
-				w = 240
+			w := defaultFieldWidth(i)
+			title := ""
+			if columns == nil {
+				title = f.label()
 			}
 			cols = append(cols, mygo.TableColumn{
-				ID: f.key(), Title: f.label(), Width: w, MinWidth: 60, Sortable: true, Frozen: i < v.Frozen,
+				ID: f.key(), Title: title, Width: w, MinWidth: 60, Sortable: columns == nil, Frozen: i < v.Frozen,
 			})
 		}
-		cols = append(cols, mygo.TableColumn{ID: addFieldID, Width: 145, Fixed: true, RowHeader: true})
+		cols = append(cols, mygo.TableColumn{ID: addFieldID, Width: addFieldWidth - thumbTrack, Fixed: true})
 
 		var table *mygo.TableElement[sheetRow, string]
+		motion := newRecordMotion(g, fields)
 		editCoord := mygo.NewMemo(func() cellCoord {
 			ed := s.edit.Get()
 			if ed == nil || ed.inDetail {
@@ -179,8 +188,10 @@ func (g *gridView) sheetTable() {
 			return cellCoord{row: cur, col: cells.Cursor}
 		})
 		sel := tableSelectors{
-			edit:   mygo.NewSelector(editCoord),
-			single: mygo.NewSelector(singleCoord),
+			customMenus: columns != nil,
+			menuOpen:    mygo.NewSignal(false).OwnedWrite(),
+			edit:        mygo.NewSelector(editCoord),
+			single:      mygo.NewSelector(singleCoord),
 		}
 
 		table = mygo.Table(
@@ -188,7 +199,7 @@ func (g *gridView) sheetTable() {
 			func(item sheetRow) string { return item.key },
 			cols,
 			func(item sheetRow, col int) {
-				g.drawCell(table, rowsSig, sel, fields, item, col)
+				g.drawCell(table, rowsSig, sel, fields, item, col, motion)
 			},
 		).
 			Select(s.cursor).
@@ -197,26 +208,14 @@ func (g *gridView) sheetTable() {
 			SortBy(s.sorts).
 			Columns(s.layout).
 			VirtualColumns().
-			Header(func(item sheetRow) bool { return item.addRow || item.recordID == "" }).
-			RowLabel(func(item sheetRow) string {
-				if item.addRow {
-					return "添加一条记录"
-				}
-				return item.title
-			}).
+			Header(func(item sheetRow) bool { return item.recordID == "" }).
+			RowLabel(func(item sheetRow) string { return item.title }).
 			HeaderCell(func(head mygo.Element, col int) {
-				g.headerCell(head, col, fields)
+				g.headerCell(head, col, fields, columns, motion)
 			}).
 			HeaderMenu(func(m *mygo.Menu, col int) {
-				if col > 0 && col <= len(fields) {
+				if col > 0 && col <= len(fields) && !g.props.ReadOnly.Active() {
 					populateNativeMenu(m, g.fieldMenuItems(fields[col-1], col))
-				}
-			}).
-			CellMenu(func(m *mygo.Menu, item sheetRow, col int) {
-				if !item.addRow && item.recordID != "" && col > 0 && col <= len(fields) {
-					if r := g.t.record(item.recordID); r != nil {
-						g.cellMenu(table, m, *r, fields[col-1])
-					}
 				}
 			}).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
@@ -226,9 +225,12 @@ func (g *gridView) sheetTable() {
 			CellText: mygostyle.Palette.Text,
 			Row:      mygostyle.Palette.Background,
 		})
-		table.Role(mygo.RoleGrid).Label(g.title() + "表格").FocusRing(false)
+		table.TypeToEdit()
+		table.Role(mygo.RoleGrid).Label(locale.TableNameLabel(g.title())).FocusRing(false)
 
 		s.table = table
+		motion.mount(table)
+		g.sheetViewport(table, host)
 		mygo.OnCleanup(func() {
 			if s.table == table {
 				s.table = nil
@@ -240,12 +242,10 @@ func (g *gridView) sheetTable() {
 		})
 
 		mygo.Effect(func() {
-			g.t.viewVersion()
-			curH := g.viewTracked().RowHeight
-			if curH <= 0 {
-				curH = g.theme().Geo.TableRow
+			table.RowHeight(g.rowHeight())
+			if g.viewTracked().FitRows {
+				table.Rows.RowHeight(0)
 			}
-			table.RowHeight(curH)
 		})
 
 		mygo.WatchFunc(s.layout.Get, func(lay, _ mygo.TableLayout) {
@@ -276,6 +276,7 @@ func (g *gridView) sheetTable() {
 		table.Rows.ObserveInput(func(ev mygo.InputEvent) {
 			switch ev.Kind {
 			case mygo.InputPointerDown:
+				s.picked.Clear()
 				if ev.Button == 0 {
 					focused := table.Rows.FocusWithin()
 					s.prevSingle = s.edit.Peek() == nil && focused && !s.cells.Peek().All &&
@@ -283,11 +284,11 @@ func (g *gridView) sheetTable() {
 						s.cursor.Peek() != "" && ev.Mods == 0
 					s.prevRowKey, s.prevCol = s.cursor.Peek(), s.cells.Peek().Cursor
 				}
-			case mygo.InputText:
-				if s.edit.Peek() != nil || !table.Rows.Focused() {
+			case mygo.InputText, mygo.InputCompose:
+				if g.props.ReadOnly.Active() || s.edit.Peek() != nil || !table.Rows.Focused() || s.picked.PeekLen() > 0 || s.cells.Peek().All {
 					return
 				}
-				g.gridTextInput(table, ev.Text)
+				g.gridTextInput(table, ev)
 			}
 		})
 
@@ -300,6 +301,10 @@ func (g *gridView) sheetTable() {
 	})
 }
 
+// Record checkboxes and rectangular cell selection use different washes.
+func (g *gridView) recordFill(th *token.Theme) mygostyle.Color {
+	return theme.Color(th.Colors.Background).MixOklab(theme.Color(th.Colors.Foreground), .03)
+}
 func (g *gridView) selectionFill(th *token.Theme, focused bool) mygostyle.Color {
 	bg := theme.Color(th.Colors.Background)
 	if focused {
@@ -314,11 +319,22 @@ func (g *gridView) selectedRecordsAndFields(table *mygo.TableElement[sheetRow, s
 	}
 	rows, _ := g.currentRows()
 	var recs []*Record
+	var index map[string]*Record
+	if g.s.selection.PeekLen() > 4 {
+		index = make(map[string]*Record, len(g.t.Records))
+		for i := range g.t.Records {
+			index[g.t.Records[i].ID] = &g.t.Records[i]
+		}
+	}
 	for _, row := range rows {
 		if row.record.ID == "" || !g.s.selection.PeekHas(row.key()) {
 			continue
 		}
-		if rec := g.t.record(row.record.ID); rec != nil {
+		rec := index[row.record.ID]
+		if index == nil {
+			rec = g.t.record(row.record.ID)
+		}
+		if rec != nil {
 			recs = append(recs, rec)
 		}
 	}
@@ -336,131 +352,105 @@ func (g *gridView) selectionTSV(table *mygo.TableElement[sheetRow, string]) stri
 	if len(recs) == 0 || len(fields) == 0 {
 		return ""
 	}
-	lines := make([]string, len(recs))
-	for i, rec := range recs {
+	lines := make([][]string, 0, len(recs))
+	for _, rec := range recs {
 		cols := make([]string, len(fields))
 		for j, f := range fields {
 			cols[j] = f.display(g.t.value(rec, f, nil))
 		}
-		lines[i] = strings.Join(cols, "\t")
+		lines = append(lines, cols)
 	}
-	return strings.Join(lines, "\n")
+	return ui.GridText(lines)
 }
 
 func (g *gridView) clearSelectedCells(table *mygo.TableElement[sheetRow, string]) {
 	recs, fields := g.selectedRecordsAndFields(table)
-	for _, rec := range recs {
-		for _, f := range fields {
-			if !f.readOnly() {
-				_ = g.t.SetCell(rec.ID, f.key(), nil)
-			}
-		}
+	if err := g.t.fillValue(recs, fields, ""); err != nil {
+		g.c.Toast(err.Error())
 	}
 }
 
-func (g *gridView) headerCell(head mygo.Element, col int, fields []*Field) {
+func (g *gridView) headerCell(head mygo.Element, col int, fields []*Field, columns *columnMotion, rows *recordMotion) {
+	g.props.ReadOnly.Lock(head)
 	head.Group().Style(
-		mygostyle.Gap(6),
-		mygostyle.BorderWidth(0, 1, 1, 0),
+		mygostyle.Align(mygostyle.Center), mygostyle.Gap(6),
+
 		mygostyle.Dynamic(func() mygostyle.Attr {
 			th := g.theme()
-			bg := theme.Color(th.Colors.Background).MixOklab(theme.Color(th.Colors.Foreground), .03)
-			line := theme.Color(th.Colors.Border)
+			bg := g.headerColor()
 			return mygostyle.Of(
 				mygostyle.PaddingX(th.Geo.CellPadding),
 				mygostyle.Background(bg),
-				mygostyle.BorderColor(line),
 			)
 		}),
 	)
+	// Paint the rule inside the cell. A layout border would displace
+	// MyGo's native resize grip by one point and leave a second short line.
+	if col <= len(fields) {
+		mygo.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(0), mygostyle.Top(0), mygostyle.Bottom(0), mygostyle.Width(1),
+			mygostyle.Background(func() mygostyle.Color { return theme.Color(g.theme().Colors.Border) })).IgnoreInput(true)
+	}
 	switch {
 	case col == 0:
-		head.Label("选择所有记录")
-		icon.Glyph("ft-check", 14, mygostyle.Transparent).Style(
-			mygostyle.TextColor(func() mygostyle.Color { return theme.Color(g.theme().Colors.MutedForeground) }),
-		).AccessHidden(true)
-	case col > len(fields):
-		mygo.Row().Style(
-			mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Top(0), mygostyle.Bottom(0),
-			mygostyle.Align(mygostyle.Center),
-			mygostyle.PaddingX(func() float32 { return g.theme().Geo.CellPadding }),
-		).OnPointer(func(mygo.PointerEvent) {}).Children(func() {
-			b := g.toolButton("新增字段", "plus", "", false)
-			b.OnClick(func() {
-				g.newField()
-			})
+		all := func() bool {
+			n := g.rowsSig.Get().count
+			return n > 0 && g.s.cells.Get().All && g.s.selection.Len() == n
+		}
+		head.Label(locale.SelectAllRecords()).Style(mygostyle.Cursor(mygostyle.CursorPointer))
+		mygo.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Top(0), mygostyle.Bottom(0), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center)).IgnoreInput(true).Children(func() {
+			g.checkMarkFunc(all)
 		})
+		head.OnClick(func() {
+			if mygo.Untrack(all) {
+				g.s.selection.Clear()
+				g.s.cursor.Set("")
+				g.s.cells.Set(mygo.ColumnRange{})
+			} else {
+				var keys []string
+				for _, row := range g.rowsSig.Peek().items {
+					if row.recordID != "" {
+						keys = append(keys, row.key)
+					}
+				}
+				g.s.cells.Set(mygo.ColumnRange{All: true})
+				g.s.selection.Replace(keys...)
+				if len(keys) > 0 {
+					g.s.cursor.Set(keys[0])
+				}
+			}
+			g.focusGrid()
+		})
+	case col > len(fields):
+		// The trailing surface is shared with the space mygo.Table reserves
+		// for its scroll bar. sheetViewport mounts one button over both.
+		head.Style(mygostyle.BorderWidth(0), mygostyle.Padding(0)).AccessHidden(true)
+
 	default:
 		f := fields[col-1]
-		mygo.Text(f.Kind.label()).Style(
+		if columns != nil {
+			head.Label(f.label())
+			columns.header(head, f, col, rows)
+			return
+		}
+		label := mygo.Text(f.Kind.label()).Style(mygostyle.AlignSelf(mygostyle.Center),
 			mygostyle.SingleLine(true), mygostyle.Shrink(1),
 			mygostyle.Dynamic(func() mygostyle.Attr {
 				th := g.theme()
 				return mygostyle.Of(mygostyle.FontSize(th.Geo.Caption), mygostyle.TextColor(theme.Color(th.Colors.MutedForeground)))
 			}),
 		)
+		size := head.Size()
+		label.Hidden(func() bool { return size.Get().Width < 134 })
 		mygo.Box().Style(mygostyle.Grow(1))
-		ui.MenuFunc(nil, f.label()+"列菜单", func() []ui.MenuItem {
+		ui.MenuFunc(nil, locale.ColumnNameMenu(f.label()), func() []ui.MenuItem {
 			return g.fieldMenuItems(f, col)
-		}, ui.MenuProps{Icon: "chevron-down", IconOnly: true, AriaLabel: f.label() + "列菜单"}).Style(
+		}, ui.MenuProps{Icon: "chevron-down", IconOnly: true, AriaLabel: locale.ColumnNameMenu(f.label())}).Style(
 			mygostyle.AlignSelf(mygostyle.Center),
 			mygostyle.Width(18), mygostyle.Height(20), mygostyle.MarginEnd(3),
 			mygostyle.Opacity(0),
 			mygostyle.GroupHover(mygostyle.Opacity(1)),
 			mygostyle.GroupFocusWithin(mygostyle.Opacity(1)),
 		)
-	}
-}
-
-func (g *gridView) fieldMenuItems(f *Field, col int) []ui.MenuItem {
-	id := f.key()
-	v := g.view()
-	freezeLabel := "冻结至此字段/列"
-	if col == v.Frozen {
-		freezeLabel = "取消冻结"
-	}
-	return []ui.MenuItem{
-		{Label: "修改字段/列", OnSelect: func() {
-			g.openFieldForm(id, f.Name, f.Kind)
-		}},
-		{Kind: ui.MenuSeparator},
-		{Label: "按此字段筛选", OnSelect: func() {
-			v.Filters = append(v.Filters, Filter{Field: id, Op: Contains})
-			g.s.filterStruct.Set(g.s.filterStruct.Peek() + 1)
-			g.t.viewChanged()
-			g.s.openTool("筛选")
-		}},
-		{Label: "按 A 到 Z 排序", OnSelect: func() {
-			v.Sorts = []mygo.SortOrder{{Column: id}}
-			g.s.sorts.Set(slices.Clone(v.Sorts))
-			g.s.sortStruct.Set(g.s.sortStruct.Peek() + 1)
-			g.t.viewChanged()
-		}},
-		{Label: "按 Z 到 A 排序", OnSelect: func() {
-			v.Sorts = []mygo.SortOrder{{Column: id, Descending: true}}
-			g.s.sorts.Set(slices.Clone(v.Sorts))
-			g.s.sortStruct.Set(g.s.sortStruct.Peek() + 1)
-			g.t.viewChanged()
-		}},
-		{Label: "按此字段分组", OnSelect: func() {
-			v.Group = id
-			g.s.folded = map[string]bool{}
-			g.s.foldedRev.Set(g.s.foldedRev.Peek() + 1)
-			g.t.viewChanged()
-		}},
-		{Kind: ui.MenuSeparator},
-		{Label: freezeLabel, OnSelect: func() {
-			if col == v.Frozen {
-				v.Frozen = 0
-			} else {
-				v.Frozen = col
-			}
-			g.t.viewChanged()
-		}},
-		{Label: "隐藏字段/列", Disabled: col == 1, OnSelect: func() {
-			v.showField(id, false)
-			g.t.viewChanged()
-		}},
 	}
 }
 
@@ -481,84 +471,9 @@ func populateNativeMenu(m *mygo.Menu, items []ui.MenuItem) {
 	}
 }
 
-func (g *gridView) cellMenu(table *mygo.TableElement[sheetRow, string], m *mygo.Menu, r Record, f *Field) {
-	recs, fields := g.selectedRecordsAndFields(table)
-	inRec := slices.ContainsFunc(recs, func(rec *Record) bool { return rec.ID == r.ID })
-	inCol := slices.ContainsFunc(fields, func(fld *Field) bool { return fld.key() == f.key() })
-	multi := inRec && inCol && len(recs)*len(fields) > 1
-	hasWritable := !f.readOnly()
-	if multi {
-		hasWritable = slices.ContainsFunc(fields, func(fld *Field) bool { return !fld.readOnly() })
-	}
-
-	m.Item("查看详情").OnClick(func() {
-		g.s.detail.Set(r.ID)
-		g.s.edit.Set(nil)
-	})
-	m.Item("编辑单元格").Disabled(f.readOnly()).OnClick(func() {
-		if cur := g.t.record(r.ID); cur != nil {
-			g.startEdit(cur, f, false)
-		}
-	})
-	m.Item("复制单元格").OnClick(func() {
-		if multi {
-			g.c.WriteClipboard(g.selectionTSV(table))
-			return
-		}
-		if cur := g.t.record(r.ID); cur != nil {
-			g.c.WriteClipboard(f.display(g.t.value(cur, f, nil)))
-		}
-	})
-	m.Item("清空单元格").Disabled(!hasWritable).OnClick(func() {
-		if multi {
-			g.clearSelectedCells(table)
-			return
-		}
-		_ = g.t.SetCell(r.ID, f.key(), nil)
-	})
-}
-
-func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig *mygo.Signal[computedRows], sel tableSelectors, fields []*Field, item sheetRow, col int) {
-	if item.addRow {
-		if col == 0 {
-			b := g.toolButton("添加一条记录", "plus", "", false)
-			b.OnClick(func() {
-				g.addRecord()
-			})
-			mygo.Show(func() bool { return rowsSig.Get().count == 0 }, func() {
-				mygo.Text(func() string {
-					g.t.structVersion()
-					if len(g.t.Records) > 0 {
-						return "没有符合筛选条件的记录"
-					}
-					return "暂无记录"
-				}).Style(mygostyle.Dynamic(func() mygostyle.Attr {
-					th := g.theme()
-					return mygostyle.Of(mygostyle.FontSize(th.Geo.Caption), mygostyle.TextColor(theme.Color(th.Colors.MutedForeground)))
-				}))
-			})
-			g.dropRow(b, "")
-		}
-		return
-	}
+func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig *mygo.Signal[computedRows], sel tableSelectors, fields []*Field, item sheetRow, col int, motion *recordMotion) {
 	if item.recordID == "" {
-		label := item.group
-		if label == "" {
-			label = "（空）"
-		}
-		mygo.Dynamic(func() {
-			g.s.foldedRev.Get()
-			vr := rowsSig.Get().byKey[item.key]
-			folded := g.s.folded[item.group]
-			glyph := icon.Name("chevron-down")
-			if folded {
-				glyph = "chevron-right"
-			}
-			g.toolButton("展开或折叠 "+label, glyph, fmt.Sprintf("%s   %d", label, vr.count), folded).OnClick(func() {
-				g.s.folded[item.group] = !g.s.folded[item.group]
-				g.s.foldedRev.Set(g.s.foldedRev.Peek() + 1)
-			})
-		})
+		g.groupRow(item)
 		return
 	}
 	if col > len(fields) {
@@ -568,25 +483,31 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig 
 		).OnPointer(func(mygo.PointerEvent) {})
 		return
 	}
-	dragOver := mygo.NewSignal(false)
+
+	if col == 0 && g.view().FitRows {
+		// A measured child of the pinned gutter remains mounted as columns
+		// scroll sideways. Other cells keep their normal zero-inset overlays.
+		mygo.Box().Style(mygostyle.Width(1), mygostyle.Height(func() float32 { return g.geometry.Get().height(rowsSig.Get().indexByKey[item.key]) })).IgnoreInput(true).AccessHidden(true)
+	}
 	box := mygo.Row().Style(
 		mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Top(0), mygostyle.Bottom(0),
 		mygostyle.MinWidth(0), mygostyle.Align(mygostyle.Center), mygostyle.Overflow(mygostyle.Clip),
 	)
+	// Lock the interactive content, leaving native scrolling and selection on the table.
+	g.props.ReadOnly.Lock(box)
+	motion.register(item.key, col, box)
 	if col == 0 {
 		box.Group().Style(mygostyle.Dynamic(func() mygostyle.Attr {
 			th := g.theme()
 			bg := theme.Color(th.Colors.Background)
 			if g.s.selection.Has(item.key) && g.s.cells.Get().All {
-				bg = g.selectionFill(th, table.Rows.FocusWithin())
+				bg = g.recordFill(th)
 			}
-			if dragOver.Get() {
-				return mygostyle.Of(mygostyle.Background(bg), mygostyle.BorderColor(theme.Color(th.Colors.Link)), mygostyle.BorderWidth(2, 0, 0, 0))
-			}
+
 			return mygostyle.Of(mygostyle.Background(bg), mygostyle.BorderColor(theme.Color(th.Colors.Border)), mygostyle.BorderWidth(0, 1, 1, 0))
 		}))
-		box.Children(func() { g.gutter(table, rowsSig, box, item) })
-		g.dropRowSignal(box, item.recordID, dragOver)
+		box.Children(func() { g.gutter(table, rowsSig, box, item, motion) })
+
 		return
 	}
 
@@ -595,6 +516,7 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig 
 	recordID := item.recordID
 	editKey := cellCoord{row: recordID, col: key}
 	cursorKey := cellCoord{row: item.key, col: key}
+	g.attachCellMenu(box, table, sel, item, col, f)
 
 	isEditing := func() *cellEdit {
 		if !sel.edit.Is(editKey) {
@@ -607,36 +529,28 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig 
 		th := g.theme()
 		ed := isEditing()
 		editing := ed != nil
-		selected := table.CellSelected(item.key, col)
+		selected := table.CellSelected(item.key, col) && !g.s.cells.Get().All
 		singleCursor := selected && sel.single.Is(cursorKey)
 		focused := false
 		if selected || editing {
-			focused = table.Rows.FocusWithin()
+			focused = table.Rows.FocusWithin() || sel.menuOpen.Get()
 		}
 		framed := editing || (singleCursor && focused)
 		pad := th.Geo.CellPadding
 
 		bg := theme.Color(th.Colors.Background)
-		if selected && !editing && !singleCursor {
+		if g.s.picked.Has(key) || g.s.cells.Get().All && g.s.selection.Has(item.key) {
+			bg = g.recordFill(th)
+		} else if selected && !editing && !singleCursor {
 			bg = g.selectionFill(th, focused)
 		} else if !selected || (singleCursor && !editing) {
-			g.t.viewVersion()
-			if tint := g.t.field(g.viewTracked().ColorField); tint != nil {
-				g.t.cellValueVersion(recordID, tint)
-				if r := g.t.record(recordID); r != nil {
-					opts := names(r.Values[tint.key()])
-					if len(opts) > 0 {
-						chipBG, _ := g.chipColors(tint, opts[0])
-						bg = chipBG.Alpha(.55).Over(bg)
-					}
-				}
-			}
+			bg = g.recordBackground(recordID, bg)
 		}
 
 		var attrs []mygostyle.Attr
 		if framed {
 			// Keep text at the exact same x as resting cells while framed by the 2pt ring.
-			ring := theme.Color(th.Colors.Link)
+			ring := theme.TableAccent(th)
 			if editing && ed.err.Get() != "" {
 				ring = theme.Color(th.Colors.Destructive)
 			}
@@ -652,9 +566,6 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig 
 				mygostyle.BorderWidth(0, 1, 1, 0), mygostyle.BorderColor(theme.Color(th.Colors.Border)),
 			)
 		}
-		if dragOver.Get() {
-			attrs = append(attrs, mygostyle.BorderColor(theme.Color(th.Colors.Link)), mygostyle.BorderWidth(2, 0, 0, 0))
-		}
 		return mygostyle.Of(attrs...)
 	}))
 
@@ -664,7 +575,7 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig 
 	}
 	var edges selEdges
 	mygo.Effect(func() {
-		selected := table.CellSelected(item.key, col)
+		selected := table.CellSelected(item.key, col) && !g.s.cells.Get().All
 		editing := sel.edit.Is(editKey)
 		if !selected || editing || sel.single.Is(cursorKey) {
 			if edges != (selEdges{}) {
@@ -682,14 +593,14 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig 
 				return false
 			}
 			it := cr.items[i]
-			if it.addRow || it.recordID == "" {
+			if it.recordID == "" {
 				return false
 			}
 			return g.s.selection.Has(it.key)
 		}
 		ring := theme.Color(th.Colors.Ring)
-		if table.Rows.FocusWithin() {
-			ring = theme.Color(th.Colors.Link)
+		if table.Rows.FocusWithin() || sel.menuOpen.Get() {
+			ring = theme.TableAccent(th)
 		}
 		next := selEdges{
 			top:    !ok || !rowSel(idx-1),
@@ -762,6 +673,7 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig 
 	})
 
 	box.Children(func() {
+		g.fillHandle(table, item, col, key, box, sel.menuOpen)
 		mygo.DynamicOn(isEditing, func(ed *cellEdit) {
 			if ed != nil {
 				g.editCell(box, recordID, f, ed)
@@ -770,15 +682,15 @@ func (g *gridView) drawCell(table *mygo.TableElement[sheetRow, string], rowsSig 
 			g.cellContent(recordID, f, true)
 		})
 	})
-	g.dropRowSignal(box, recordID, dragOver)
+
 }
 
-func (g *gridView) gutter(table *mygo.TableElement[sheetRow, string], rowsSig *mygo.Signal[computedRows], box mygo.Element, item sheetRow) {
+func (g *gridView) gutter(table *mygo.TableElement[sheetRow, string], rowsSig *mygo.Signal[computedRows], box mygo.Element, item sheetRow, motion *recordMotion) {
 	id := item.recordID
 	isManual := func() bool {
 		g.t.viewVersion()
 		v := g.viewTracked()
-		return len(v.Sorts) == 0 && v.Group == ""
+		return len(v.Sorts) == 0 && len(v.groups()) == 0
 	}
 	titleFn := func() string {
 		if len(g.t.Fields) > 0 {
@@ -787,8 +699,8 @@ func (g *gridView) gutter(table *mygo.TableElement[sheetRow, string], rowsSig *m
 		return g.t.title(g.t.record(id))
 	}
 
-	icon.Glyph("grip-vertical", 14, mygostyle.Color{}).
-		Label(func() string { return "拖动记录 " + titleFn() }).
+	grip := icon.Glyph("grip-vertical", 14, mygostyle.Color{}).
+		Label(func() string { return locale.DragRecord() + titleFn() }).
 		Style(
 			mygostyle.TextColor(func() mygostyle.Color { return theme.Color(g.theme().Colors.MutedForeground) }),
 			mygostyle.Dynamic(func() mygostyle.Attr {
@@ -801,14 +713,8 @@ func (g *gridView) gutter(table *mygo.TableElement[sheetRow, string], rowsSig *m
 					mygostyle.GroupFocusWithin(mygostyle.Opacity(1)),
 				)
 			}),
-		).
-		DragFrom(func() any {
-			v := g.view()
-			if len(v.Sorts) > 0 || v.Group != "" {
-				return nil
-			}
-			return rowDrag{g.t, id}
-		})
+		).Style(mygostyle.Cursor(mygostyle.CursorGrab)).IgnoreInput(func() bool { return !isManual() })
+	motion.bind(grip, item)
 
 	isChecked := func() bool {
 		return g.s.selection.Has(item.key) && g.s.cells.Get().All
@@ -821,9 +727,9 @@ func (g *gridView) gutter(table *mygo.TableElement[sheetRow, string], rowsSig *m
 	})
 
 	cb := mygo.CheckboxBase(cbSig).Style(
-		mygostyle.Width(23), mygostyle.Height(22),
+		mygostyle.Width(23), mygostyle.Height(22), mygostyle.AlignSelf(mygostyle.Center),
 		mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
-	).Label(func() string { return "选择记录 " + titleFn() })
+	).Label(func() string { return locale.SelectRecord() + titleFn() })
 	cb.Children(func() {
 		// Keep both the row number and checkmark mounted and swap visibility
 		// via zero-binding GroupHover/GroupFocusWithin (Made == 0 on hover).
@@ -845,7 +751,7 @@ func (g *gridView) gutter(table *mygo.TableElement[sheetRow, string], rowsSig *m
 			}),
 		)
 		g.checkMarkFunc(isChecked).Style(
-			mygostyle.Position(mygostyle.Absolute),
+			mygostyle.Position(mygostyle.Absolute), mygostyle.Left(3.5), mygostyle.Top(3),
 			mygostyle.Dynamic(func() mygostyle.Attr {
 				if isChecked() {
 					return mygostyle.Opacity(1)
@@ -874,9 +780,9 @@ func (g *gridView) gutter(table *mygo.TableElement[sheetRow, string], rowsSig *m
 		}
 	})
 
-	detailBtn := g.toolButton("查看记录 "+g.t.title(g.t.record(id)), "maximize", "", false).
-		Label(func() string { return "查看记录 " + titleFn() }).
-		Tooltip(func() string { return "查看记录 " + titleFn() }).
+	detailBtn := g.toolButton(locale.ViewRecord()+g.t.title(g.t.record(id)), "maximize", "", false).
+		Label(func() string { return locale.ViewRecord() + titleFn() }).
+		Tooltip(func() string { return locale.ViewRecord() + titleFn() }).
 		Style(
 			mygostyle.Width(16), mygostyle.Height(20),
 			mygostyle.Opacity(0),
@@ -888,32 +794,6 @@ func (g *gridView) gutter(table *mygo.TableElement[sheetRow, string], rowsSig *m
 		g.s.edit.Set(nil)
 	})
 	_ = table
-}
-
-func (g *gridView) dropRow(e mygo.Element, before string) {
-	dragOver := mygo.NewSignal(false)
-	e.Style(mygostyle.Dynamic(func() mygostyle.Attr {
-		if dragOver.Get() {
-			return mygostyle.Of(mygostyle.BorderColor(theme.Color(g.theme().Colors.Link)), mygostyle.BorderWidth(2, 0, 0, 0))
-		}
-		return mygostyle.Attr{}
-	}))
-	g.dropRowSignal(e, before, dragOver)
-}
-
-func (g *gridView) dropRowSignal(e mygo.Element, before string, dragOver *mygo.Signal[bool]) {
-	e.OnDragOver(func(payload rowDrag, over bool) {
-		v := g.view()
-		ok := over && len(v.Sorts) == 0 && v.Group == "" && payload.table == g.t && payload.id != before
-		dragOver.Set(ok)
-	})
-	e.OnDrop(func(payload rowDrag, _ mygo.Point) {
-		dragOver.Set(false)
-		v := g.view()
-		if len(v.Sorts) == 0 && v.Group == "" && payload.table == g.t {
-			g.t.MoveBefore(payload.id, before)
-		}
-	})
 }
 
 func (g *gridView) currentRowIndex() (int, []viewRow) {
@@ -997,8 +877,9 @@ func (g *gridView) stepRow(delta int) bool {
 	return true
 }
 
-func (g *gridView) gridTextInput(table *mygo.TableElement[sheetRow, string], text string) {
-	if text == "" || strings.TrimSpace(text) == "" {
+func (g *gridView) gridTextInput(table *mygo.TableElement[sheetRow, string], ev mygo.InputEvent) {
+	text := ev.Text
+	if text == "" {
 		return
 	}
 	r, f := g.current()
@@ -1015,33 +896,62 @@ func (g *gridView) gridTextInput(table *mygo.TableElement[sheetRow, string], tex
 		return
 	}
 	g.startEditMode(r, f, false, true)
-	if ed := g.s.edit.Peek(); ed != nil {
-		if ed.draft != nil {
-			// startEditMode scrolled and flushed synchronously: when the row is
-			// mounted in the viewport, editCell has already focused the editor
-			// (ed.focus == false) so native textEvent inserts text once without
-			// breaking IME composition. Only defer seeding when the virtual row
-			// was offscreen and awaits its next layout frame to materialize.
-			if ed.focus {
-				g.c.Post(func() {
-					if g.s.edit.Peek() == ed && ed.focus {
-						ed.draft.Set(text)
-						if idx, _ := g.currentRowIndex(); idx >= 0 && table != nil {
-							table.Rows.ScrollTo(idx, 0)
-						}
-					}
-				})
-			}
-		} else if f.Kind == Date {
+	// The input that takes focus during this event receives the original
+	// text (including composition) from MyGo. Only seed committed text if
+	// virtualization left the editor unmounted through the entire event.
+	ed := g.s.edit.Peek()
+	if ed == nil || !ed.focus || ev.Kind != mygo.InputText {
+		return
+	}
+	g.c.Post(func() {
+		if g.s.edit.Peek() != ed || !ed.focus {
+			return
+		}
+		switch {
+		case ed.draft != nil:
+			ed.draft.Set(text)
+		case f.Kind == Date:
 			ed.text.Set(text)
-		} else {
+		default:
 			ed.search.Set(text)
 		}
-	}
+		if idx, _ := g.currentRowIndex(); idx >= 0 && table != nil {
+			table.Rows.ScrollTo(idx, 0)
+		}
+	})
 }
 
 func (g *gridView) gridKey(table *mygo.TableElement[sheetRow, string], k mygo.KeyEvent, rowsFocused bool) bool {
+	if g.props.ReadOnly.Active() && k.Key != mygo.KeyEscape && !(k.Mods == mygo.Cmd && (k.Key == mygo.KeyA || k.Key == mygo.KeyC || k.Key == mygo.KeyF)) {
+		return false
+	}
 	hasSel := g.s.selection.PeekLen() > 0 || g.s.cursor.Peek() != ""
+	if k.Mods == mygo.Cmd {
+		switch k.Key {
+		case mygo.KeyA:
+			g.selectAll()
+			return true
+		case mygo.KeyX:
+			if text := g.selectionTSV(table); text != "" {
+				g.c.WriteClipboard(text)
+				g.clearSelectedCells(table)
+			}
+			return true
+		case mygo.KeyV:
+			g.paste(table)
+			return true
+		case mygo.KeyZ:
+			return g.t.Undo()
+		case mygo.KeyY:
+			return g.t.Redo()
+		case mygo.KeyF:
+			g.s.openTool("searchRecords")
+			return true
+		}
+	}
+	if k.Mods == mygo.Cmd|mygo.Shift && k.Key == mygo.KeyZ {
+		return g.t.Redo()
+	}
 	switch k.Key {
 	case mygo.KeyEscape:
 		if hasSel || g.s.detail.Peek() != "" {

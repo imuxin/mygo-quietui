@@ -324,6 +324,7 @@ func Toolbar(children func()) mygo.Element {
 }
 
 type BlockHandleProps struct {
+	Narrow         bool
 	Open, Disabled bool
 	OpenWhen       func() bool
 	GlyphColor     s.Color
@@ -346,6 +347,9 @@ func BlockHandle(glyph icon.Name, label string, props ...BlockHandleProps) mygo.
 	width := float32(42)
 	if glyph == "" {
 		width = 28
+	}
+	if p.Narrow {
+		width = 20
 	}
 	group := activeButtonGroup()
 	curTheme := theme.Bound()
@@ -409,9 +413,11 @@ func BlockHandle(glyph icon.Name, label string, props ...BlockHandleProps) mygo.
 			}
 			return theme.Color(curTheme().Colors.Foreground)
 		}
-		mygo.Box().Style(s.Width(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			icon.Glyph(glyph, 12, s.Transparent).Style(s.TextColor(inkFn)).AccessHidden(true)
-		})
+		if !p.Narrow {
+			mygo.Box().Style(s.Width(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				icon.Glyph(glyph, 12, s.Transparent).Style(s.TextColor(inkFn)).AccessHidden(true)
+			})
+		}
 		mygo.Box().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			icon.Glyph("grip-vertical", 12, s.Transparent).
 				Style(s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.MutedForeground) })).

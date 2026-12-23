@@ -1,6 +1,7 @@
 package document
 
 import (
+	"cmp"
 	"runtime"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	mygo "github.com/egoist/mygo/ui"
 	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
+	"github.com/imuxin/mygo-quietui/ui/locale"
 )
 
 // editor/link.rs uses the same dwell for arrival and departure. Crossing the
@@ -149,7 +151,9 @@ func (v *inlineView) link(runs RichText, start int, cardsEnabled func() bool) {
 
 	openURL := func() {
 		if url := runs[0].Marks.Link; url != "" {
-			mygo.Current().OpenURL(url)
+			if v.reader == nil || !v.reader.follow(url) {
+				mygo.Current().OpenURL(url)
+			}
 		}
 	}
 	anchor.OnClick(openURL)
@@ -339,7 +343,7 @@ func (s *linkCard) mountCard(r renderer, anchor mygo.Element, runs RichText, rev
 			style.Align(style.Center),
 			mygo.LiveOpacity(s.alpha),
 			style.Dynamic(func() style.Attr { return theme.ShadowAttr(r.theme().Shadows.Popover) }),
-		).Role(mygo.RoleDialog).Label("链接预览")
+		).Role(mygo.RoleDialog).Label(locale.LinkPreview())
 		theme.SurfaceFunc(card,
 			func() style.Color { return theme.Color(r.theme().Colors.Popover) },
 			func() float32 { return r.theme().Geo.ControlRadius },
@@ -354,10 +358,14 @@ func (s *linkCard) mountCard(r renderer, anchor mygo.Element, runs RichText, rev
 			style.TextColor(func() style.Color { return theme.Color(r.theme().Colors.MutedForeground) }),
 		)
 		button := ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS}
-		ui.IconButton("pen-line", "编辑链接", button).OnClick(func() {
+		ui.IconButton("pen-line", locale.EditLink(), button).OnClick(func() {
 			s.edit(runs)
 		})
-		ui.IconButton("unlink", "移除链接", button).OnClick(func() {
+		ui.IconButton("unlink", locale.RemoveLink(), button).OnClick(func() {
+			if r.editTable != nil {
+				r.editTable.checkpoint()
+				defer r.editTable.notifyChange()
+			}
 			for i := range runs {
 				runs[i].Marks.Link = ""
 			}
@@ -368,7 +376,7 @@ func (s *linkCard) mountCard(r renderer, anchor mygo.Element, runs RichText, rev
 			style.Width(1), style.Height(18),
 			style.Background(func() style.Color { return theme.Color(r.theme().Colors.Border) }),
 		).AccessHidden(true)
-		more := ui.IconButton("grid", "更多链接操作", ui.ButtonProps{
+		more := ui.IconButton("grid", locale.MoreLinkActions(), ui.ButtonProps{
 			Variant:  ui.ButtonGhost,
 			Size:     ui.SizeXS,
 			HasPopup: mygo.PopupMenu,
@@ -393,19 +401,21 @@ func (s *linkCard) mountCard(r renderer, anchor mygo.Element, runs RichText, rev
 			})
 			menu.Style(
 				style.Direction(style.Vertical),
-				style.Width(func() float32 { return min(200, max(0, winSize.Get().Width-16)) }),
-				style.Padding(4),
+				style.Width(func() float32 { return min(r.theme().Geo.ResolvedMenu().Width, max(0, winSize.Get().Width-16)) }),
+				style.Padding(func() style.Edges { return style.Pad(r.theme().Geo.ResolvedMenu().Padding) }),
 				style.Dynamic(func() style.Attr { return theme.ShadowAttr(r.theme().Shadows.Popover) }),
 			).Role(mygo.RoleMenu)
 			theme.SurfaceFunc(menu,
 				func() style.Color { return theme.Color(r.theme().Colors.Popover) },
 				func() float32 { return r.theme().Geo.ControlRadius },
 			)
-			ui.Button("复制原始网页链接", ui.ButtonProps{
-				Variant: ui.ButtonGhost, Size: ui.SizeSM, Icon: "globe",
-			}).Style(style.Width(style.Fill)).Role(mygo.RoleMenuItem).OnClick(func() {
-				mygo.Current().WriteClipboard(runs[0].Marks.Link)
-				s.more.Set(false)
+			ui.PopoverContent(func() {
+				ui.Button(locale.CopyOriginalURL(), ui.ButtonProps{
+					Variant: ui.ButtonGhost, Size: ui.SizeSM, Icon: "globe",
+				}).Style(style.Width(style.Fill)).Role(mygo.RoleMenuItem).OnClick(func() {
+					mygo.Current().WriteClipboard(runs[0].Marks.Link)
+					s.more.Set(false)
+				})
 			})
 		}, mygo.Placement{Side: mygo.SideBottom, Offset: 2, EdgeMargin: 8})
 	}, mygo.Placement{Side: mygo.SideTop, Offset: 7, EdgeMargin: 8})
@@ -426,11 +436,12 @@ func (s *linkCard) mountForm(r renderer, anchor mygo.Element, runs RichText, rev
 	mygo.PopoverBase(anchor, s.editing, func(form mygo.Element) {
 		form.Style(
 			style.Direction(style.Vertical),
-			style.Width(func() float32 { return min(360, max(0, winSize.Get().Width-16)) }),
-			style.Padding(12),
-			style.Gap(8),
+			style.Width(func() float32 {
+				return min(cmp.Or(r.theme().Geo.Popover.FormWidth, 360), max(0, winSize.Get().Width-16))
+			}),
+			style.Padding(func() style.Edges { return style.Pad(cmp.Or(r.theme().Geo.Popover.Padding, 12)) }),
 			style.Dynamic(func() style.Attr { return theme.ShadowAttr(r.theme().Shadows.Popover) }),
-		).Role(mygo.RoleDialog).Label("编辑链接")
+		).Role(mygo.RoleDialog).Label(locale.EditLink())
 		theme.SurfaceFunc(form,
 			func() style.Color { return theme.Color(r.theme().Colors.Popover) },
 			func() float32 { return r.theme().Geo.ControlRadius },
@@ -439,6 +450,10 @@ func (s *linkCard) mountForm(r renderer, anchor mygo.Element, runs RichText, rev
 			url := strings.TrimSpace(s.urlSig.Peek())
 			if url == "" {
 				return
+			}
+			if r.editTable != nil {
+				r.editTable.checkpoint()
+				defer r.editTable.notifyChange()
 			}
 			text := s.textSig.Peek()
 			if text == "" {
@@ -457,15 +472,17 @@ func (s *linkCard) mountForm(r renderer, anchor mygo.Element, runs RichText, rev
 			s.editing.Set(false)
 			anchor.Focus(mygo.FocusOptions{PreventScroll: true})
 		}
-		label := ui.Field(s.textSig, ui.FieldProps{Size: ui.FieldSM, Placeholder: "文本", AriaLabel: "链接文本"})
-		label.OnSubmit(commit)
-		field := ui.Field(s.urlSig, ui.FieldProps{Size: ui.FieldSM, Placeholder: "链接", AriaLabel: "链接地址"}).Keyboard(mygo.KeyboardURL)
-		field.OnSubmit(commit)
-		field.AutoFocus()
-		ui.Button("确认", ui.ButtonProps{
-			Size:         ui.SizeSM,
-			DisabledWhen: func() bool { return strings.TrimSpace(s.urlSig.Get()) == "" },
-		}).OnClick(commit)
+		ui.PopoverContent(func() {
+			label := ui.Field(s.textSig, ui.FieldProps{Size: ui.FieldSM, Placeholder: locale.TextBlock(), AriaLabel: locale.LinkText()})
+			label.OnSubmit(commit)
+			field := ui.Field(s.urlSig, ui.FieldProps{Size: ui.FieldSM, Placeholder: locale.LinkType(), AriaLabel: locale.LinkAddress()}).Keyboard(mygo.KeyboardURL)
+			field.OnSubmit(commit)
+			field.AutoFocus()
+			ui.Button(locale.ConfirmAction(), ui.ButtonProps{
+				Size:         ui.SizeSM,
+				DisabledWhen: func() bool { return strings.TrimSpace(s.urlSig.Get()) == "" },
+			}).OnClick(commit)
+		}).Style(style.Gap(func() float32 { return cmp.Or(r.theme().Geo.Popover.Gap, 8) }))
 		form.OnShortcut(0, mygo.KeyEnter, commit)
 	}, mygo.Placement{EdgeMargin: 8})
 }
