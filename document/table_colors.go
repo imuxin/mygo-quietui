@@ -108,16 +108,13 @@ func colorGrid(body func()) {
 func paletteTitle(name string) {
 	mygo.Text(name).Style(s.FontSize(12), s.FixedLineHeight(20))
 }
-func swatch(label string, active func() bool, click func()) mygo.Element {
-	cur := theme.Bound()
-	b := mygo.ButtonBase().Label(label).Style(s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Cursor(s.CursorPointer),
-		s.Dynamic(func() s.Attr {
-			ring := s.Of(s.BorderWidth(1.5), s.BorderColor(theme.TableAccent(cur())))
-			if active != nil && active() {
-				return ring
-			}
-			return s.Hover(ring)
-		})).OnClick(click)
+func swatch(label string, active func() bool, click func(), fill ...s.Color) mygo.Element {
+	bg := s.Transparent
+	if len(fill) > 0 {
+		bg = fill[0]
+	}
+	b := mygo.ButtonBase().Label(label).OnClick(click)
+	ui.SwatchStyle(b, active, bg, ui.SwatchProps{Size: 22})
 	ui.Tooltip(b, label, ui.TooltipProps{Side: ui.TooltipAbove})
 	return b
 }
@@ -131,14 +128,16 @@ func colorSample(p ColorPair) {
 	}), s.Background(paletteColor(p.Background)))
 }
 func colorTile(label, hex string, bg bool, active func() bool, pick func()) {
-	b := swatch(label, active, pick)
+	fill := s.Transparent
+	if bg && hex != "" {
+		fill = paletteColor(hex)
+	}
+	b := swatch(label, active, pick, fill)
 	switch {
 	case !bg:
 		b.Children(func() { colorSample(ColorPair{Text: hex}) })
 	case hex == "":
 		b.Children(func() { icon.Glyph("swatch-none", 18, s.Color{}) })
-	default:
-		b.Style(s.Background(paletteColor(hex)))
 	}
 }
 func resetColors(reset func()) {
@@ -320,10 +319,17 @@ func customColors(pick func(string)) {
 			pick(hex)
 		}
 	}
+	cur := theme.Bound()
 	mygo.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.MarginY(4)).Children(func() {
-		mygo.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Align(s.Center), s.Gap(5), s.PaddingX(8), s.Height(29), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
+		frame := mygo.Row().Style(
+			s.Grow(1), s.Basis(0), s.MinWidth(0), s.Align(s.Center), s.Gap(5), s.PaddingX(8),
+			s.Height(func() s.Length { return s.Px(cur().Geo.SmallHeight) }),
+			s.BorderWidth(1), s.BorderColor(func() s.Color { return theme.Color(cur().Colors.Input) }),
+		)
+		theme.SurfaceFunc(frame, func() s.Color { return theme.Color(cur().Colors.Control) }, func() float32 { return cur().Geo.ControlRadius })
+		frame.Children(func() {
 			mygo.Box().Style(s.Width(13), s.Height(13), s.Radius(3), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(func() s.Color { return paletteColor(valid()) }))
-			mygo.TextInputBase(value).Placeholder("#3370FF").OnSubmit(submit).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.Padding(0), s.BorderWidth(0), s.Background(s.Transparent)).Label(locale.HexColor()).AutoFocus()
+			ui.Field(value, ui.FieldProps{AriaLabel: locale.HexColor(), Placeholder: "#3370FF", Size: ui.FieldSM, Borderless: true}).OnSubmit(submit).Style(s.MinWidth(0), s.Grow(1), s.Basis(0)).AutoFocus()
 		})
 		ui.Button(locale.Confirm(), ui.ButtonProps{Size: ui.SizeSM, Variant: ui.ButtonOutline, DisabledWhen: func() bool { return valid() == "" }}).OnClick(submit)
 	})

@@ -69,6 +69,10 @@ func panelRow(draw func()) {
 }
 
 func (g *gridView) toolPanel(anchor mygo.Element, name string, open *mygo.Signal[bool]) {
+	if name == "rowHeight" {
+		g.heightMenu(anchor, open)
+		return
+	}
 	win := g.c.Size()
 	if name == "color" {
 		mygo.Watch(open.Get, func(on, was bool) {
@@ -104,26 +108,17 @@ func (g *gridView) toolPanel(anchor mygo.Element, name string, open *mygo.Signal
 				if len(v.groups()) > 0 {
 					return 400
 				}
-			case "rowHeight":
-				return g.theme().Geo.ResolvedMenu().Width
 			}
 			return cmp.Or(g.theme().Geo.Popover.Width, 280)
 		}
-		g.popoverFace(p)
-		anchor.Controls(p)
-		p.Label(locale.Text(name)).Style(s.Direction(s.Vertical), s.Width(func() float32 { return min(width(), max(0, win.Get().Width-16)) }), s.MaxHeight(func() float32 { return max(112, win.Get().Height-18) }), s.Padding(func() s.Edges {
-			geo := g.theme().Geo
-			if name == "rowHeight" {
-				return s.Pad(geo.ResolvedMenu().Padding)
-			}
-			return s.Pad(cmp.Or(geo.Popover.Padding, 12))
+		ui.PopoverSurface(p, locale.Text(name), width).Style(s.MaxHeight(func() float32 { return max(112, win.Get().Height-18) }), s.Padding(func() s.Edges {
+			return s.Pad(cmp.Or(g.theme().Geo.Popover.Padding, 12))
 		}))
-		body := ui.PopoverContent(func() {
+		anchor.Controls(p)
+		ui.PopoverContent(func() {
 			switch name {
 			case "fields":
 				g.fieldPanel()
-			case "rowHeight":
-				g.heightPanel(open)
 			case "filter", "color":
 				g.conditionPanel(name == "color")
 			case "sort", "group":
@@ -134,51 +129,55 @@ func (g *gridView) toolPanel(anchor mygo.Element, name string, open *mygo.Signal
 					g.toolButton(locale.ClearSearch(), "x", locale.ClearSearch(), false).OnClick(func() { g.s.search.Set("") })
 				})
 			}
-		})
-		if name != "rowHeight" {
-			body.Style(panelGap())
-		}
+		}).Style(panelGap())
 	}, mygo.Placement{Side: mygo.SideBottom, Align: s.End, Offset: 4, EdgeMargin: 8})
 }
 
-func (g *gridView) heightPanel(open *mygo.Signal[bool]) {
-	mygo.Box().Style(s.Width(s.Fill), s.Justify(s.Center), s.Dynamic(func() s.Attr {
-		m := g.theme().Geo.ResolvedMenu()
-		return s.Of(s.Height(m.LabelHeight), s.PaddingX(m.PaddingX))
-	})).Children(func() { panelLabel(locale.SetRowHeight()) })
-	for _, o := range []struct {
-		label string
-		h     float32
-	}{{locale.Short(), 36}, {locale.MediumHeight(), 44}, {locale.Tall(), 88}, {locale.ExtraTall(), 128}, {locale.FitToContent(), 0}} {
-		selected := func() bool {
-			g.t.viewVersion()
-			v := g.viewTracked()
-			if v.FitRows {
-				return o.h == 0
-			}
-			return o.h > 0 && (v.RowHeight == o.h || v.RowHeight == 0 && o.h == 36)
+func (g *gridView) heightMenu(anchor mygo.Element, open *mygo.Signal[bool]) {
+	mygo.Watch(open.Get, func(on, _ bool) {
+		if on {
+			g.s.closeToolsExcept("rowHeight")
 		}
-		btn := mygo.ButtonBase().Label(o.label).Checked(selected).Style(menuLine())
-		btn.Children(func() {
-			mygo.Text(o.label).Style(s.Grow(1))
-			mygo.Show(selected, func() { icon.Glyph("check", 14, s.Palette.Text) })
-		})
-		btn.OnClick(func() { v := g.view(); v.RowHeight = o.h; v.FitRows = o.h == 0; open.Set(false); g.t.viewChanged() })
-	}
+	})
+	ui.MenuOn(anchor, open, locale.Text("rowHeight"), func() []ui.MenuItem {
+		items := []ui.MenuItem{{Kind: ui.MenuLabel, Label: locale.SetRowHeight()}}
+		for _, o := range []struct {
+			label string
+			h     float32
+		}{{locale.Short(), 36}, {locale.MediumHeight(), 44}, {locale.Tall(), 88}, {locale.ExtraTall(), 128}, {locale.FitToContent(), 0}} {
+			items = append(items, ui.MenuItem{
+				Label: o.label,
+				Kind:  ui.MenuRadio,
+				CheckedWhen: func() bool {
+					g.t.viewVersion()
+					v := g.viewTracked()
+					if v.FitRows {
+						return o.h == 0
+					}
+					return o.h == cmp.Or(v.RowHeight, float32(36))
+				},
+				OnSelect: func() { v := g.view(); v.RowHeight = o.h; v.FitRows = o.h == 0; g.t.viewChanged() },
+			})
+		}
+		return items
+	}, ui.MenuProps{AlignEnd: true})
 }
 
-func (g *gridView) fieldPicker(label, cur string, skip []mygo.SortOrder, choose func(string)) mygo.Element {
+func (g *gridView) fieldPicker(label string, field *mygo.Signal[string], skip []mygo.SortOrder, choose func(string)) mygo.Element {
 	trigger := mygo.ButtonBase().Style(pickerStyle()).Label(label)
 	trigger.Children(func() {
-		if f := g.t.field(cur); f != nil {
-			panelIcon(fieldGlyph(f.Kind), s.Palette.TextMuted)
-			mygo.Text(f.label()).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-		} else {
-			mygo.Text(locale.ChooseCondition()).Style(s.Grow(1), s.TextColor(s.Palette.TextMuted))
-		}
+		mygo.DynamicOn(field.Get, func(id string) {
+			if f := g.t.field(id); f != nil {
+				panelIcon(fieldGlyph(f.Kind), s.Palette.TextMuted)
+				mygo.Text(f.label()).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+			} else {
+				mygo.Text(locale.ChooseCondition()).Style(s.Grow(1), s.TextColor(s.Palette.TextMuted))
+			}
+		})
 		panelIcon("chevron-down", s.Palette.TextMuted)
 	})
 	ui.MenuOn(trigger, mygo.NewSignal(false), label, func() []ui.MenuItem {
+		cur := field.Peek()
 		var items []ui.MenuItem
 		for _, f := range g.view().ordered(g.t, false) {
 			key := f.key()
@@ -245,7 +244,7 @@ func (g *gridView) orderPanel(group bool) {
 			current := get()
 			for i, rule := range current {
 				panelRow(func() {
-					g.fieldPicker(locale.ConditionField(title), rule.Column, current, func(key string) {
+					g.fieldPicker(locale.ConditionField(title), mygo.NewSignal(rule.Column), current, func(key string) {
 						next := slices.Clone(get())
 						next[i].Column = key
 						g.setOrder(group, next)
@@ -266,7 +265,7 @@ func (g *gridView) orderPanel(group bool) {
 				})
 			}
 			if len(current) < len(g.t.Fields) && (!group || len(current) < 3) {
-				g.fieldPicker(locale.NewItemByName(title), "", current, func(key string) {
+				g.fieldPicker(locale.NewItemByName(title), mygo.NewSignal(""), current, func(key string) {
 					g.setOrder(group, append(slices.Clone(get()), mygo.SortOrder{Column: key}))
 				}).Style(s.Width(138), s.AlignSelf(s.Start))
 			}

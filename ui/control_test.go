@@ -203,6 +203,16 @@ func TestControlPointerKeyboardAndSelection(t *testing.T) {
 	if view.Peek() != 2 || !v.Focused("List") || !controlAccess(t, v, mygo.RoleRadio, "List").Segment {
 		t.Fatal("segment arrows did not skip the disabled segment")
 	}
+	green := controlAccess(t, v, mygo.RoleRadio, "Green")
+	borderPx := func() color.RGBA {
+		return v.Image().RGBAAt(int(green.Bounds.X+green.Bounds.W/2), int(green.Bounds.Y))
+	}
+	idleBorder := borderPx()
+	v.MoveTo(mygo.Point{X: green.Bounds.X + green.Bounds.W/2, Y: green.Bounds.Y + green.Bounds.H/2})
+	v.Frame()
+	if hoverBorder := borderPx(); hoverBorder == idleBorder {
+		t.Fatalf("unselected swatch hover did not change border pixel: %v", hoverBorder)
+	}
 	clickControl(t, v, "Green")
 	if swatch.Peek() != 1 || !controlAccess(t, v, mygo.RoleRadio, "Green").Checked {
 		t.Fatal("swatch did not select")
@@ -221,6 +231,29 @@ func TestControlPointerKeyboardAndSelection(t *testing.T) {
 	v.Key(0, mygo.KeyEnter)
 	if err := v.ChooseMenuItem("Heading"); err != nil || !choseType {
 		t.Fatalf("block menu selection %v, error %v", choseType, err)
+	}
+}
+
+func TestChoiceRowKeyboardFocusWithExternalHighlight(t *testing.T) {
+	active := mygo.NewSignal(true)
+	v := mygo.NewTester(func() {
+		theme.Apply(preset.Light())
+		mygo.Column().Role(mygo.RoleListBox).Style(s.Width(180), s.Padding(8)).Children(func() {
+			ui.ChoiceRow(ui.ChoiceRowProps{Label: "Option", ActiveWhen: active.Get})
+		})
+	}, 200, 64)
+	guardTester(t, v)
+	r := controlAccess(t, v, mygo.RoleListItem, "Option").Bounds
+	fill := func() color.RGBA { return v.Image().RGBAAt(int(r.X+r.W-12), int(r.Y+r.H/2)) }
+	highlight := fill()
+	active.Set(false)
+	v.Frame()
+	if fill() == highlight {
+		t.Fatal("external highlight did not clear")
+	}
+	v.Key(0, mygo.KeyTab)
+	if !v.Focused("Option") || fill() != highlight {
+		t.Fatal("keyboard focus must highlight the row even when ActiveWhen is false")
 	}
 }
 

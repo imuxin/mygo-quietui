@@ -372,10 +372,7 @@ func (s *linkCard) mountCard(r renderer, anchor mygo.Element, runs RichText, rev
 			rev.Set(rev.Peek() + 1)
 			s.open.Set(false)
 		})
-		mygo.Box().Style(
-			style.Width(1), style.Height(18),
-			style.Background(func() style.Color { return theme.Color(r.theme().Colors.Border) }),
-		).AccessHidden(true)
+		ui.Separator(ui.SeparatorProps{Vertical: true}).Style(style.Height(18), style.AlignSelf(style.Center)).AccessHidden(true)
 		more := ui.IconButton("grid", locale.MoreLinkActions(), ui.ButtonProps{
 			Variant:  ui.ButtonGhost,
 			Size:     ui.SizeXS,
@@ -432,20 +429,10 @@ func (s *linkCard) edit(runs RichText) {
 }
 
 func (s *linkCard) mountForm(r renderer, anchor mygo.Element, runs RichText, rev *mygo.Signal[uint64]) {
-	winSize := mygo.Current().Size()
 	mygo.PopoverBase(anchor, s.editing, func(form mygo.Element) {
-		form.Style(
-			style.Direction(style.Vertical),
-			style.Width(func() float32 {
-				return min(cmp.Or(r.theme().Geo.Popover.FormWidth, 360), max(0, winSize.Get().Width-16))
-			}),
-			style.Padding(func() style.Edges { return style.Pad(cmp.Or(r.theme().Geo.Popover.Padding, 12)) }),
-			style.Dynamic(func() style.Attr { return theme.ShadowAttr(r.theme().Shadows.Popover) }),
-		).Role(mygo.RoleDialog).Label(locale.EditLink())
-		theme.SurfaceFunc(form,
-			func() style.Color { return theme.Color(r.theme().Colors.Popover) },
-			func() float32 { return r.theme().Geo.ControlRadius },
-		)
+		ui.PopoverSurface(form, locale.EditLink(), func() float32 {
+			return cmp.Or(r.theme().Geo.Popover.FormWidth, 360)
+		}).Style(style.Padding(func() style.Edges { return style.Pad(cmp.Or(r.theme().Geo.Popover.Padding, 12)) }))
 		commit := func() {
 			url := strings.TrimSpace(s.urlSig.Peek())
 			if url == "" {

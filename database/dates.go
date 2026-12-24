@@ -114,18 +114,21 @@ func (c Filter) matchesDate(value string) bool {
 	}
 }
 
-func (g *gridView) dateCondition(title string, cur func() *Filter, focus bool) {
-	label := mygo.NewSignal(dateRefs[max(0, slices.Index(dateRefs, cur().Date))])
+func (g *gridView) dateCondition(title string, cur func() *Filter, mutate func(func(*Filter)), focus func(*mygo.TextInputElement)) {
+	r := cur()
+	if r == nil {
+		return
+	}
+	label := mygo.NewSignal(dateRefs[max(0, slices.Index(dateRefs, r.Date))])
 	choice := ui.Select(label, dateRefs, ui.FieldProps{OptionLabel: func(id string) string { return locale.Text(dateLabels[slices.Index(dateRefs, id)]) }, AriaLabel: locale.ConditionDate(title), Size: ui.FieldSM})
 	choice.Style(s.Width(112), s.MinWidth(72)).OnChange(func() {
-		if c := cur(); c != nil {
+		mutate(func(c *Filter) {
 			c.Date = label.Peek()
 			c.Value = ""
 			if c.Date == "past7" || c.Date == "next7" {
 				c.Value = "7"
 			}
-			g.t.viewChanged()
-		}
+		})
 	})
 	mygo.DynamicOn(label.Get, func(name string) {
 		r := cur()
@@ -143,13 +146,8 @@ func (g *gridView) dateCondition(title string, cur func() *Filter, focus bool) {
 		text := mygo.NewSignal(r.Value)
 		in := ui.Field(text, ui.FieldProps{AriaLabel: locale.ConditionValue(title), Size: ui.FieldSM, Placeholder: hint})
 		in.Style(s.Grow(1), s.MinWidth(52), s.Basis(0)).OnChange(func() {
-			if c := cur(); c != nil {
-				c.Value = text.Peek()
-				g.t.viewChanged()
-			}
+			mutate(func(c *Filter) { c.Value = text.Peek() })
 		})
-		if focus {
-			in.AutoFocus()
-		}
+		focus(in)
 	})
 }

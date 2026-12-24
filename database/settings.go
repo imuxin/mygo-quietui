@@ -96,8 +96,9 @@ func (g *gridView) fieldDialog() {
 		}
 		size := g.c.Size()
 		mygo.PopoverBase(form.anchor, form.open, func(panel mygo.Element) {
-			g.popoverFace(panel)
-			panel.Label(title).Role(mygo.RoleDialog).Style(mygostyle.Padding(0), mygostyle.Direction(mygostyle.Vertical), mygostyle.Width(func() float32 { return min(cmp.Or(g.theme().Geo.Popover.FormWidth, 340), max(0, size.Get().Width-16)) }), mygostyle.MaxHeight(func() float32 { return max(120, size.Get().Height-20) }))
+			ui.PopoverSurface(panel, title, func() float32 {
+				return cmp.Or(g.theme().Geo.Popover.FormWidth, 340)
+			}).Style(mygostyle.Padding(0), mygostyle.MaxHeight(func() float32 { return max(120, size.Get().Height-20) }))
 			inset := func() float32 { return cmp.Or(g.theme().Geo.Popover.Padding, 16) }
 			ui.PopoverContent(func() {
 				ui.ScrollArea(nil, nil, ui.ScrollAreaProps{AriaLabel: locale.FieldSettings(), PaddingWhen: inset, RadiusWhen: func() float32 { return g.theme().Geo.ResolvedMenu().Radius }}).Style(
@@ -157,9 +158,11 @@ func (g *gridView) typeChooser(form *fieldForm) {
 		})
 	})
 	mygo.Show(expanded, func() {
-		ui.ScrollArea(nil, nil, ui.ScrollAreaProps{AriaLabel: locale.FieldTypeOptions(), ContainScroll: true, Padding: 4, Radius: 8}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(300), mygostyle.NoShrink(true), mygostyle.BorderWidth(1), mygostyle.BorderColor(mygostyle.Palette.Border)).Children(func() {
+		ui.ScrollArea(nil, nil, ui.ScrollAreaProps{AriaLabel: locale.FieldTypeOptions(), ContainScroll: true, Padding: 4, Radius: 8}).
+			Role(mygo.RoleListBox).
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(300), mygostyle.NoShrink(true), mygostyle.BorderWidth(1), mygostyle.BorderColor(mygostyle.Palette.Border)).Children(func() {
 			for _, group := range typeGroups {
-				panelLabel(locale.Text(group.name))
+				ui.MenuGroupLabel(locale.Text(group.name))
 				for _, k := range group.types {
 					if (k == Link || k == Lookup) && (original == nil || original.Kind != k) {
 						continue
@@ -175,14 +178,11 @@ func (g *gridView) typeChooser(form *fieldForm) {
 					if k == Note && !g.props.Standalone {
 						disabled = true
 					}
-					b := mygo.ButtonBase().Label(k.label()).Disabled(disabled).Style(menuLine())
-					if disabled {
-						b.Style(mygostyle.Opacity(.4))
-					}
-					b.Children(func() {
-						panelIcon(fieldGlyph(k), mygostyle.Palette.TextMuted)
-						mygo.Text(k.label()).Style(mygostyle.Grow(1))
-						mygo.Show(func() bool { return form.kind.Get() == k }, func() { icon.Glyph("check", 14, mygostyle.Palette.Text) })
+					b := ui.ChoiceRow(ui.ChoiceRowProps{
+						Label:       k.label(),
+						Icon:        fieldGlyph(k),
+						CheckedWhen: func() bool { return form.kind.Get() == k },
+						Disabled:    disabled,
 					})
 					if k == Note && disabled {
 						b.Tooltip(locale.OnlyADatabaseOfItsOwnCanHave())

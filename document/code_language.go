@@ -260,26 +260,11 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 			})
 			mygo.For(matches.Get, func(name string) string { return name }, func(name string) {
 				isActive := func() bool { return activeSel.Is(name) }
-				inkFn := func() style.Color {
-					if isActive() {
-						return theme.Color(getTheme().Colors.AccentForeground)
-					}
-					return theme.Color(getTheme().Colors.Foreground)
-				}
-				row := mygo.Row().Key(name).Style(
-					style.Height(func() float32 { return mg().RowHeight }),
-					style.NoShrink(true),
-					style.Padding(func() style.Edges { px := mg().PaddingX; return style.Edges{Right: px, Left: px} }),
-					style.Gap(func() float32 { return mg().Gap }),
-					style.Cursor(style.CursorPointer),
-					style.TextColor(inkFn),
-				).Role(mygo.RoleOption).Label(name).Checked(name == current)
-				theme.SurfaceFunc(row, func() style.Color {
-					if isActive() {
-						return theme.Color(getTheme().Colors.Accent)
-					}
-					return style.Transparent
-				}, func() float32 { return mg().RowRadius })
+				row := ui.ChoiceRowStyle(mygo.Row().Key(name), ui.ChoiceRowProps{
+					Label:      name,
+					Checked:    name == current,
+					ActiveWhen: isActive,
+				})
 				row.OnHover(func(in bool) {
 					if in {
 						hoveredName.Set(name)
@@ -299,19 +284,6 @@ func codeLanguagePicker(block, trigger mygo.Element, open *mygo.Signal[bool], va
 				if pos := slices.Index(ms, name); pos >= 0 {
 					row.PositionInSet(pos+1, len(ms))
 				}
-				row.Children(func() {
-					mygo.Text(name).Style(
-						style.SingleLine(true), style.MinWidth(0), style.Grow(1),
-						style.FixedLineHeight(func() float32 { return mg().LineHeight }),
-					)
-					if name == current {
-						iconSize := func() float32 { return mg().IconSize }
-						icon.Glyph("check", 14, style.Color{}).Style(
-							style.Width(iconSize), style.Height(iconSize),
-							style.Shrink(0),
-						).AccessHidden(true)
-					}
-				})
 			})
 		}, ui.ScrollAreaProps{
 			AriaLabel:   locale.LanguageList(),

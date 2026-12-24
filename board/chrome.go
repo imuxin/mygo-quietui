@@ -254,10 +254,7 @@ func (v *viewState) mountChrome(chromeWidth *mygo.Memo[float32]) {
 }
 
 func (v *viewState) divider() {
-	mygo.Box().Style(
-		s.Width(1), s.Height(18), s.MarginX(3),
-		s.Background(func() s.Color { return theme.Color(v.theme().Colors.Border) }),
-	).AccessHidden(true)
+	ui.Separator(ui.SeparatorProps{Vertical: true}).Style(s.Height(18), s.MarginX(3), s.AlignSelf(s.Center)).AccessHidden(true)
 }
 
 func (v *viewState) mountFooter(margin float32) {
@@ -363,15 +360,21 @@ func quickPicks(fill, sticky bool) [5]swatch {
 
 func (v *viewState) mountProperties(k propsPanelKey) {
 	v.plate(mygo.Column().Key("properties").Role(mygo.RoleGroup).Label(locale.ShapeProperties())).Style(
-		s.Position(s.Absolute), s.Top(61), s.Left(12), s.MaxHeight(s.Percent(60)), s.Overflow(s.Scroll), s.Gap(10), s.Padding(10),
+		s.Position(s.Absolute), s.Top(61), s.Left(12), s.MaxHeight(s.Percent(60)),
 	).Children(func() {
-		v.paletteRow(locale.Stroke(), false, k.sticky)
-		if k.hasFill {
-			v.paletteRow(locale.Background(), true, k.sticky)
-		}
-		if k.pen {
-			v.penControls(k)
-		}
+		ui.ScrollArea(nil, func() {
+			v.paletteRow(locale.Stroke(), false, k.sticky)
+			if k.hasFill {
+				v.paletteRow(locale.Background(), true, k.sticky)
+			}
+			if k.pen {
+				v.penControls(k)
+			}
+		}, ui.ScrollAreaProps{
+			AriaLabel:  locale.ShapeProperties(),
+			Padding:    10,
+			RadiusWhen: func() float32 { return v.theme().Geo.ControlRadius },
+		}).Style(s.Gap(10), s.MinHeight(0))
 	})
 }
 
@@ -392,39 +395,31 @@ func (v *viewState) paletteRow(label string, fill, sticky bool) {
 				name := fmt.Sprintf("%s · %s", label, pick.name)
 				var button mygo.Element
 				button = mygo.ButtonBase().Key(name).Label(name).Tooltip(name).
-					Role(mygo.RoleRadio).Checked(on).FocusRing(false).
+					Role(mygo.RoleRadio).Checked(on).
 					OnClick(func() {
 						v.notify(v.applyColor(fill, pick.color))
 						v.focusCanvas()
 					})
-				button.Style(
-					s.Width(21), s.Height(21), s.Radius(5),
-					s.BorderWidth(1), s.Cursor(s.CursorPointer),
-					s.Dynamic(func() s.Attr {
-						t := v.theme()
-						color := sceneColor(pick.color, t.BoardFilter)
-						bg := color
+				props := ui.SwatchProps{
+					Size: 21,
+					FillWhen: func() s.Color {
+						color := sceneColor(pick.color, v.theme().BoardFilter)
 						if color.A == 0 {
-							bg = theme.Color(t.Colors.Background)
+							return theme.Color(v.theme().Colors.Background)
 						}
-						ring := theme.FocusRingAttr(t, false)
-						attrs := []s.Attr{
-							s.BorderColor(theme.Color(t.Colors.Border)),
-							s.Background(bg),
-							s.Shadow(s.BoxShadow{}),
-							s.FocusVisible(ring),
-							s.Checked(ring),
+						return color
+					},
+				}
+				if pick.color.A != 0 {
+					props.CheckColorWhen = func() s.Color {
+						color := sceneColor(pick.color, v.theme().BoardFilter)
+						if int(color.R)*3+int(color.G)*6+int(color.B) < 1340 {
+							return s.RGB(255, 255, 255)
 						}
-						if pick.color.A != 0 {
-							checkColor := s.RGB(30, 30, 30)
-							if int(color.R)*3+int(color.G)*6+int(color.B) < 1340 {
-								checkColor = s.RGB(255, 255, 255)
-							}
-							attrs = append(attrs, s.TextColor(checkColor))
-						}
-						return s.Of(attrs...)
-					}),
-				)
+						return s.RGB(30, 30, 30)
+					}
+				}
+				ui.SwatchStyle(button, on, s.Transparent, props)
 				if pick.color.A == 0 {
 					var diagColor s.Color
 					mygo.Effect(func() {
@@ -433,12 +428,6 @@ func (v *viewState) paletteRow(label string, fill, sticky bool) {
 					})
 					button.Draw(func(p *mygo.Painter, r mygo.Rect) {
 						p.StrokePolyline([][2]float32{{r.X + 3, r.Y + r.H - 3}, {r.X + r.W - 3, r.Y + 3}}, 1.2, diagColor)
-					})
-				} else {
-					button.Children(func() {
-						mygo.Show(on, func() {
-							icon.Glyph("check", 12, s.Color{}).AccessHidden(true)
-						})
 					})
 				}
 			}

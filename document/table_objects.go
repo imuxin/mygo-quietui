@@ -40,9 +40,8 @@ func (f tableFormat) linkEditor() {
 		}
 		mygo.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			mygo.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Center)).Children(func() {
-				field := mygo.TextInputBase(value).Placeholder(locale.PasteOrEnterALink()).OnSubmit(submit)
-				field.Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Auto), s.AlignSelf(s.Stretch),
-					s.PaddingX(8), s.FontSize(13), s.Radius(7), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Label(locale.LinkAddress())
+				field := ui.Field(value, ui.FieldProps{AriaLabel: locale.LinkAddress(), Placeholder: locale.PasteOrEnterALink(), Size: ui.FieldSM}).OnSubmit(submit)
+				field.Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
 				field.SetTextSelection(0, utf8.RuneCountInString(value.Peek())).AutoFocus()
 				ui.Button(locale.ConfirmAction(), ui.ButtonProps{Size: ui.SizeSM, DisabledWhen: func() bool { return strings.TrimSpace(value.Get()) == "" }}).
 					Style(s.MinWidth(72), s.AlignSelf(s.Center)).OnClick(submit)

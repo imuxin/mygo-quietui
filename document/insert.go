@@ -279,17 +279,7 @@ func (m *insertList) render(items []InsertCommand, tiles, basic bool) {
 }
 
 func (m *insertList) groupLabel(label string) {
-	cur := theme.Bound()
-	mygo.Box().Style(s.NoShrink(true), s.Justify(s.Center), s.Dynamic(func() s.Attr {
-		g := cur().Geo.ResolvedMenu()
-		return s.Of(s.Height(g.LabelHeight), s.PaddingX(g.PaddingX))
-	})).Children(func() {
-		mygo.Text(label).Style(s.Dynamic(func() s.Attr {
-			t := cur()
-			g := t.Geo.ResolvedMenu()
-			return s.Of(s.FontSize(g.ShortcutSize), s.FixedLineHeight(g.LineHeight), s.TextColor(theme.Color(t.Colors.MutedForeground)))
-		}), s.FontWeight(500))
-	})
+	ui.MenuGroupLabel(label)
 }
 func (m *insertList) grid(items []InsertCommand) {
 	ui.MenuIconGrid(func() {

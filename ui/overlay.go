@@ -45,23 +45,11 @@ func Popover(open *mygo.Signal[bool], anchor mygo.Element, body func(), props ..
 	} else if p.AlignEnd {
 		place.Align = s.End
 	}
-	c := mygo.Current()
 	curTheme := theme.Bound()
-	winSize := c.Size()
 	mygo.PopoverBase(anchor, open, func(panel mygo.Element) {
-		panel.Style(
-			s.Direction(s.Vertical),
-			s.Width(func() s.Length {
-				return s.Px(min(cmp.Or(p.Width, curTheme().Geo.Popover.FormWidth, 288), max(0, winSize.Get().Width-16)))
-			}),
-			s.TextColor(func() s.Color { return theme.Color(curTheme().Colors.Foreground) }),
-			s.FontSize(func() float32 { return curTheme().Geo.Body }),
-			s.Dynamic(func() s.Attr { return theme.ShadowAttr(curTheme().Shadows.Popover) }),
-		).Role(mygo.RoleDialog).Label(p.AriaLabel)
-		theme.SurfaceFunc(panel,
-			func() s.Color { return theme.Color(curTheme().Colors.Popover) },
-			func() float32 { return curTheme().Geo.ControlRadius },
-		)
+		PopoverSurface(panel, p.AriaLabel, func() float32 {
+			return cmp.Or(p.Width, curTheme().Geo.Popover.FormWidth, 288)
+		})
 		anchor.Controls(panel)
 		PopoverContent(func() {
 			ScrollArea(nil, body, ScrollAreaProps{

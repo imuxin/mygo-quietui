@@ -121,6 +121,74 @@ func TestGridEditSelectionAndDetails(t *testing.T) {
 	}
 	click(t, tt, "关闭记录详情")
 }
+func TestConditionPanelKeepsRows(t *testing.T) {
+	table := week()
+	tt := openTable(t, table, Props{Standalone: true})
+	click(t, tt, "填色")
+	v := &table.Views[0]
+	for range 7 {
+		click(t, tt, "添加填色条件")
+	}
+	tt.Type("last")
+	tt.Frame()
+	if len(v.Colors) != 8 || v.Colors[7].Value != "last" {
+		t.Fatalf("new rule did not receive input: %+v", v.Colors)
+	}
+	click(t, tt, "选择填色 5")
+	for _, field := range []string{"分钟", "日期", "状态"} {
+		click(t, tt, "填色字段")
+		item, ok := tt.AccessByRole(mygo.RoleMenuItemRadio, field)
+		if !ok {
+			t.Fatalf("missing field option %q", field)
+		}
+		tt.ClickAt(item.Bounds.Center())
+		tt.Frame()
+		if v.Colors[0].Field != field || !tt.Focused("填色字段") {
+			t.Errorf("field change to %q lost picker focus or updated the wrong rule: %+v", field, v.Colors)
+		}
+	}
+	for range 3 {
+		click(t, tt, "移除填色条件 1")
+	}
+	for _, r := range tt.Remakes() {
+		if r.Remade() && strings.Contains(r.At, "conditions.go:") && r.Made >= 100 {
+			t.Errorf("condition panel rebuilt %d nodes at %s", r.Made, r.At)
+		}
+	}
+	click(t, tt, "蓝色")
+	if len(v.Colors) != 5 || v.Colors[1].Color != 0 || v.Colors[4].Value != "last" {
+		t.Fatalf("palette no longer targets its original rule: %+v", v.Colors)
+	}
+	press(tt, mygo.KeyEscape)
+
+	// Shared-table panels stay in sync when another window mutates or clears rules.
+	peer := openTable(t, table, Props{Standalone: true})
+	click(t, tt, "筛选")
+	click(t, tt, "添加筛选条件")
+	tt.Type("first")
+	tt.Frame()
+	click(t, tt, "添加筛选条件")
+	tt.Type("second")
+	tt.Frame()
+	click(t, peer, "筛选")
+	click(t, tt, "移除筛选条件 1")
+	peer.Frame()
+	if val, ok := peer.AccessNamed("筛选值"); !ok || val.Value != "second" {
+		t.Fatalf("peer did not sync surviving filter: %+v", val)
+	}
+	click(t, tt, "清除筛选")
+	peer.Frame()
+	if _, ok := peer.AccessNamed("筛选值"); ok {
+		t.Fatal("peer kept stale filter row after external clear")
+	}
+	click(t, peer, "添加筛选条件")
+	peer.Type("ok")
+	peer.Frame()
+	if len(v.Filters) != 1 || v.Filters[0].Value != "ok" {
+		t.Fatalf("peer add after external clear failed: %+v", v.Filters)
+	}
+}
+
 func TestViewSettingsFilterSortFreezeAndAdd(t *testing.T) {
 	table := week()
 	table.Views = []View{{Name: "全部"}, {Name: "专注阅读", Group: "状态", Filters: []Filter{{Field: "状态", Op: Equals, Value: "专注"}}}}
@@ -150,6 +218,9 @@ func TestViewSettingsFilterSortFreezeAndAdd(t *testing.T) {
 		t.Fatalf("sorted order %+v", order)
 	}
 	click(t, tt, "字段配置")
+	if _, ok := tt.AccessByRole(mygo.RoleDialog, "字段配置"); !ok {
+		t.Fatal("fields popover missing RoleDialog")
+	}
 	click(t, tt, "显示日期")
 	if !slices.Contains(table.Views[0].Hidden, "日期") {
 		t.Fatal("field still visible")
@@ -160,11 +231,75 @@ func TestViewSettingsFilterSortFreezeAndAdd(t *testing.T) {
 		t.Fatalf("frozen %d", table.Views[0].Frozen)
 	}
 	press(tt, mygo.KeyEscape)
+	rhBtn, ok := tt.AccessByRole(mygo.RoleMenuButton, "行高")
+	if !ok || rhBtn.HasPopup != mygo.PopupMenu {
+		t.Fatalf("rowHeight button %+v", rhBtn)
+	}
+	click(t, tt, "行高")
+	if _, ok := tt.AccessByRole(mygo.RoleMenu, "行高"); !ok {
+		t.Fatal("rowHeight menu missing")
+	}
+	if !tt.HasText("设置行高") {
+		t.Fatalf("rowHeight label missing: %v", tt.Texts())
+	}
+	if low, ok := tt.AccessByRole(mygo.RoleMenuItemRadio, "低"); !ok || !low.Checked {
+		t.Fatalf("default rowHeight radio %+v", low)
+	}
+	click(t, tt, "行高")
+	if _, ok := tt.AccessByRole(mygo.RoleMenu, "行高"); ok {
+		t.Fatal("rowHeight menu stayed open after second click")
+	}
+	click(t, tt, "行高")
+	press(tt, mygo.KeyDown)
+	press(tt, mygo.KeyDown)
+	press(tt, mygo.KeyEnter)
+	if table.Views[0].RowHeight != 44 || table.Views[0].FitRows {
+		t.Fatalf("rowHeight after KeyDown+Enter: height=%v fit=%v", table.Views[0].RowHeight, table.Views[0].FitRows)
+	}
+	if _, ok := tt.AccessByRole(mygo.RoleMenu, "行高"); ok {
+		t.Fatal("rowHeight menu stayed open after Enter")
+	}
+	click(t, tt, "行高")
+	if med, ok := tt.AccessByRole(mygo.RoleMenuItemRadio, "中等"); !ok || !med.Checked {
+		t.Fatalf("updated rowHeight radio %+v", med)
+	}
+	table.Views[0].RowHeight = 88
+	table.viewChanged()
+	tt.Frame()
+	if med, ok := tt.AccessByRole(mygo.RoleMenuItemRadio, "中等"); !ok || med.Checked {
+		t.Fatalf("stale rowHeight radio after external update %+v", med)
+	}
+	if tall, ok := tt.AccessByRole(mygo.RoleMenuItemRadio, "高"); !ok || !tall.Checked {
+		t.Fatalf("external rowHeight update did not check 高: %+v", tall)
+	}
+	click(t, tt, "适应内容")
+	if table.Views[0].RowHeight != 0 || !table.Views[0].FitRows {
+		t.Fatalf("rowHeight after FitToContent: height=%v fit=%v", table.Views[0].RowHeight, table.Views[0].FitRows)
+	}
 	click(t, tt, "切换视图")
 	click(t, tt, "专注阅读")
 	if !tt.HasText("1 / 3 条记录") {
 		t.Fatalf("switch: %q", tt.Texts())
 	}
+	clickCell(t, tt, "专注")
+	press(tt, mygo.KeyF2)
+	if list, ok := tt.AccessByRole(mygo.RoleList, "状态"); !ok || !list.Selectable || list.Multiselectable {
+		t.Fatalf("single-select listbox semantics %+v", list)
+	}
+	if opt, ok := tt.AccessByRole(mygo.RoleListItem, "专注"); !ok || !opt.Selectable || !opt.Selected {
+		t.Fatalf("optionEditor selected option semantics %+v", opt)
+	}
+	press(tt, mygo.KeyEscape)
+	table.Fields[3].Kind = MultiSelect
+	table.Records[0].Values["状态"] = []string{"专注", "平静"}
+	clickCell(t, tt, "专注")
+	press(tt, mygo.KeyF2)
+	if list, ok := tt.AccessByRole(mygo.RoleList, "状态"); !ok || !list.Selectable || !list.Multiselectable {
+		t.Fatalf("multi-select listbox semantics %+v", list)
+	}
+	press(tt, mygo.KeyEscape)
+	table.Fields[3].Kind = SingleSelect
+	table.Records[0].Values["状态"] = "专注"
 	click(t, tt, "添加记录")
 	if len(table.Records) != 4 || table.Records[3].Values["状态"] != "专注" {
 		t.Fatalf("add: %+v", table.Records)
@@ -204,6 +339,15 @@ func TestEmbeddedEmptyAndFullscreen(t *testing.T) {
 	}
 	click(t, tt, "全屏")
 	click(t, tt, "新增字段")
+	click(t, tt, "字段名称")
+	click(t, tt, "字段类型")
+	if list, ok := tt.AccessByRole(mygo.RoleList, "字段类型选项"); !ok || !list.Selectable || list.Multiselectable {
+		t.Fatalf("field type listbox semantics %+v", list)
+	}
+	if textOpt, ok := tt.AccessByRole(mygo.RoleListItem, Text.label()); !ok || !textOpt.Selectable || !textOpt.Selected {
+		t.Fatalf("field type option semantics %+v", textOpt)
+	}
+	click(t, tt, "字段类型")
 	click(t, tt, "字段名称")
 	tt.Type("书名")
 	click(t, tt, "确定")

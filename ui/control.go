@@ -359,20 +359,36 @@ func Swatch[T comparable](selected *mygo.Signal[T], value T, fill s.Color, label
 	if !el.Valid() {
 		return el
 	}
+	el.Label(label)
+	return SwatchStyle(el, func() bool { return value == selected.Get() }, fill, p)
+}
+
+// SwatchStyle applies Quiet's swatch sizing, corner radius, selection ring,
+// focus ring, reactive fill and optional check mark to an existing button or
+// radio whose state lives outside a writable Signal.
+func SwatchStyle(el mygo.Element, selected func() bool, fill s.Color, props ...SwatchProps) mygo.Element {
+	if !el.Valid() {
+		return el
+	}
+	p := controlOption(props)
 	curTheme := theme.Bound()
 	if p.Size <= 0 {
 		p.Size = 22
 	}
-	el.Label(label).Style(
+	isSelected := func() bool { return selected != nil && selected() }
+	el.Style(
 		s.Width(p.Size), s.Height(p.Size), s.AlignSelf(s.Start),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Dynamic(func() s.Attr {
 			t := curTheme()
 			var attrs []s.Attr
-			if value == selected.Get() {
+			if isSelected() {
 				attrs = append(attrs, s.BorderWidth(2), s.BorderColor(theme.Color(t.Colors.Ring)))
 			} else {
 				attrs = append(attrs, s.BorderWidth(1), s.BorderColor(theme.Color(t.Colors.Border)))
+				if !p.Disabled {
+					attrs = append(attrs, s.Hover(s.BorderWidth(1.5), s.BorderColor(theme.Color(t.Colors.Ring))))
+				}
 			}
 			if !p.Disabled {
 				attrs = append(attrs, s.FocusVisible(theme.FocusRingAttr(t, false)))
@@ -390,13 +406,13 @@ func Swatch[T comparable](selected *mygo.Signal[T], value T, fill s.Color, label
 	setControlAvailability(el, p.Disabled)
 	if p.CheckColorWhen != nil {
 		el.Children(func() {
-			mygo.Show(func() bool { return value == selected.Get() && p.CheckColorWhen().A != 0 }, func() {
+			mygo.Show(func() bool { return isSelected() && p.CheckColorWhen().A != 0 }, func() {
 				icon.Glyph("check", 12, s.Transparent).Style(s.TextColor(p.CheckColorWhen)).AccessHidden(true)
 			})
 		})
 	} else if p.CheckColor.A != 0 {
 		el.Children(func() {
-			mygo.Show(func() bool { return value == selected.Get() }, func() {
+			mygo.Show(isSelected, func() {
 				icon.Glyph("check", 12, p.CheckColor).AccessHidden(true)
 			})
 		})

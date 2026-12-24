@@ -9,7 +9,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	mygo "github.com/egoist/mygo/ui"
-	"github.com/imuxin/mygo-quietui/theme"
 	"github.com/imuxin/mygo-quietui/ui"
 	"github.com/imuxin/mygo-quietui/ui/locale"
 )
@@ -39,13 +38,12 @@ func PresetCover(name string) *mygo.Bitmap {
 }
 
 func artPopover(anchor mygo.Element, open *mygo.Signal[bool], title string, w, h float32, align s.Alignment, draw func()) {
-	cur := theme.Bound()
 	win := mygo.Current().Size()
 	mygo.PopoverBase(anchor, open, func(panel mygo.Element) {
-		panel.Role(mygo.RoleDialog).Label(title).Style(s.Direction(s.Vertical), s.Padding(0), s.Overflow(s.Clip),
-			s.Width(func() float32 { return min(w, max(1, win.Get().Width-16)) }), s.Height(func() float32 { return min(h, max(1, win.Get().Height-16)) }),
-			s.Dynamic(func() s.Attr { return theme.ShadowAttr(cur().Shadows.Popover) }))
-		theme.SurfaceFunc(panel, func() s.Color { return theme.Color(cur().Colors.Popover) }, func() float32 { return cur().Geo.ControlRadius })
+		ui.PopoverSurface(panel, title, func() float32 { return w }).Style(
+			s.Padding(0), s.Overflow(s.Clip),
+			s.Height(func() float32 { return min(h, max(1, win.Get().Height-16)) }),
+		)
 		ui.PopoverContent(draw).Style(s.Height(s.Fill))
 	}, mygo.Placement{Side: mygo.SideBottom, Align: align, Offset: 5, EdgeMargin: 8})
 }

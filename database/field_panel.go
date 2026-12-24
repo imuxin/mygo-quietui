@@ -51,8 +51,8 @@ func (g *gridView) fieldPanel() {
 	query := mygo.NewSignal("")
 	panelRow(func() {
 		panelIcon("search", s.Palette.TextMuted)
-		field := mygo.TextInputBase(query).Placeholder(locale.Search())
-		field.Label(locale.SearchFields()).Style(s.Height(func() float32 { return g.theme().Geo.ResolvedMenu().RowHeight }), s.Grow(1), s.MinWidth(0), s.FontSize(func() float32 { return g.theme().Geo.ResolvedMenu().FontSize }), s.Padding(0), s.BorderWidth(0), s.Background(s.Transparent)).FocusRing(false).AutoFocus()
+		field := ui.Field(query, ui.FieldProps{AriaLabel: locale.SearchFields(), Placeholder: locale.Search(), Borderless: true})
+		field.Style(s.Height(func() float32 { return g.theme().Geo.ResolvedMenu().RowHeight }), s.Grow(1), s.MinWidth(0), s.FontSize(func() float32 { return g.theme().Geo.ResolvedMenu().FontSize })).AutoFocus()
 	})
 	ui.Separator()
 	height := g.c.Size()

@@ -190,6 +190,30 @@ type quietMenu struct {
 	curTheme func() *token.Theme
 }
 
+// MenuGroupLabel renders a non-interactive section heading matching MenuLabel.
+func MenuGroupLabel(label string) mygo.Element {
+	return menuGroupLabel(theme.Bound(), label)
+}
+
+func menuGroupLabel(curTheme func() *token.Theme, label string) mygo.Element {
+	return mygo.Row().Style(
+		s.NoShrink(true), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			g := curTheme().Geo.ResolvedMenu()
+			return s.Of(s.Height(g.LabelHeight), s.PaddingX(g.PaddingX))
+		}),
+	).Children(func() {
+		mygo.Text(label).Style(
+			s.SingleLine(true),
+			s.Dynamic(func() s.Attr {
+				t := curTheme()
+				g := t.Geo.ResolvedMenu()
+				return s.Of(s.FontSize(g.ShortcutSize), s.FixedLineHeight(g.LineHeight), s.TextColor(theme.Color(t.Colors.MutedForeground)))
+			}),
+		)
+	})
+}
+
 // MenuIconGrid lays out the six-column icon section used by block and insert menus.
 func MenuIconGrid(draw func()) {
 	mygo.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(6, s.Fr(1))), s.Gap(2), s.PaddingY(3), s.NoShrink(true)).Children(draw)
@@ -252,15 +276,7 @@ func (m quietMenu) panel(panel mygo.Element, rows []MenuItem) {
 				s.Background(func() s.Color { return theme.Color(m.curTheme().Colors.Border) }),
 			)
 		case MenuLabel:
-			mygo.Row().Style(
-				s.Height(mg.LabelHeight), s.NoShrink(true),
-				s.Align(s.Center), s.PaddingX(mg.PaddingX),
-			).Children(func() {
-				mygo.Text(item.Label).Style(
-					s.SingleLine(true), s.FontSize(mg.ShortcutSize),
-					s.TextColor(func() s.Color { return theme.Color(m.curTheme().Colors.MutedForeground) }),
-				)
-			})
+			menuGroupLabel(m.curTheme, item.Label)
 		default:
 			m.item(item, mg)
 		}
@@ -352,46 +368,22 @@ func (m quietMenu) item(it MenuItem, mg token.MenuGeometry) {
 		row.KeepOpen()
 	}
 
-	inkPair := func(t *token.Theme) (ink, caption, fill s.Color, hi bool) {
-		ink, caption = theme.Color(t.Colors.Foreground), theme.Color(t.Colors.MutedForeground)
-		fill = theme.Color(t.Colors.Accent)
-		if it.Destructive {
-			ink, fill = theme.Color(t.Colors.Destructive), theme.Color(t.Colors.DestructiveSoft)
-		}
-		hi = !it.Disabled && (row.Focused() || expanded != nil && expanded.Get())
-		if hi && !it.Destructive {
-			ink = theme.Color(t.Colors.AccentForeground)
-			caption = ink
-		}
-		return ink, caption, fill, hi
+	activeFn := func() bool {
+		return !it.Disabled && (row.Focused() || expanded != nil && expanded.Get())
 	}
-
-	rowAttrs := []s.Attr{
-		s.Direction(s.Horizontal), s.NoShrink(true),
-		s.PaddingX(mg.PaddingX), s.Gap(mg.Gap), s.Align(s.Center),
-		s.Radius(mg.RowRadius),
+	look := menuRowLook{
+		curTheme:    m.curTheme,
+		active:      activeFn,
+		destructive: it.Destructive,
+		multiline:   it.Description != "",
 	}
-	if it.Description == "" {
-		rowAttrs = append(rowAttrs, s.Height(mg.RowHeight))
-	} else {
-		rowAttrs = append(rowAttrs, s.MinHeight(mg.RowHeight), s.PaddingY(6))
-	}
-	rowAttrs = append(rowAttrs, s.TextColor(func() s.Color {
-		ink, _, _, _ := inkPair(m.curTheme())
-		return ink
-	}))
-	row.Style(rowAttrs...)
-	row.MaterialFunc(func() mygo.Material {
-		_, _, fill, hi := inkPair(m.curTheme())
-		if !hi {
-			return nil
-		}
-		return theme.ContinuousFill(fill)
-	})
-
+	applyMenuRow(row, look)
 	captionFn := func() s.Color {
-		_, caption, _, _ := inkPair(m.curTheme())
-		return caption
+		t := m.curTheme()
+		if !it.Destructive && activeFn() {
+			return look.inkColor(t, true)
+		}
+		return theme.Color(t.Colors.MutedForeground)
 	}
 
 	row.Children(func() {
@@ -426,11 +418,7 @@ func (m quietMenu) item(it MenuItem, mg token.MenuGeometry) {
 		case it.Kind == MenuSwitch:
 			menuSwitch(checkedSig, m.curTheme)
 		case it.Kind == MenuCheck || it.Kind == MenuRadio:
-			mygo.Box().Style(s.Width(mg.IconSize), s.Height(mg.IconSize), s.NoShrink(true)).Children(func() {
-				mygo.Show(checkedSig, func() {
-					icon.Glyph("check", mg.IconSize, s.Color{}).AccessHidden(true)
-				})
-			})
+			menuCheckGlyph(m.curTheme, checkedSig.Get, true)
 		}
 	})
 

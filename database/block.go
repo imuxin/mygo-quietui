@@ -60,7 +60,6 @@ type blockState struct {
 	detail        *mygo.Signal[string]
 	edit          *mygo.Signal[*cellEdit]
 	fieldForm     *mygo.Signal[*fieldForm]
-	filterStruct  *mygo.Signal[int]
 	table         *mygo.TableElement[sheetRow, string]
 	prevSingle    bool
 	prevRowKey    string
@@ -82,12 +81,11 @@ func newBlockState(t *Table, initialView string) *blockState {
 		picked:      mygo.NewSet[string](),
 		rename:      mygo.NewSignal(""),
 		fieldAnchor: map[string]mygo.Element{}, toolAnchor: map[string]mygo.Element{},
-		search:       mygo.NewSignal(""),
-		toolOpens:    map[string]*mygo.Signal[bool]{},
-		detail:       mygo.NewSignal(""),
-		edit:         mygo.NewSignal[*cellEdit](nil).OwnedWrite(),
-		fieldForm:    mygo.NewSignal[*fieldForm](nil).OwnedWrite(),
-		filterStruct: mygo.NewSignal(0).OwnedWrite(),
+		search:    mygo.NewSignal(""),
+		toolOpens: map[string]*mygo.Signal[bool]{},
+		detail:    mygo.NewSignal(""),
+		edit:      mygo.NewSignal[*cellEdit](nil).OwnedWrite(),
+		fieldForm: mygo.NewSignal[*fieldForm](nil).OwnedWrite(),
 	}
 	return s
 }
@@ -324,7 +322,10 @@ func (g *gridView) toolButton(name string, glyph icon.Name, label string, select
 }
 
 func (g *gridView) toolToggleButton(name string, glyph icon.Name, countFn func() int, compactFn func() bool, openSig *mygo.Signal[bool]) mygo.Element {
-	b := mygo.ButtonBase().Label(locale.Text(name)).Tooltip(locale.Text(name)).HasPopup(mygo.PopupDialog).Expanded(openSig).FocusRing(false)
+	b := mygo.ButtonBase().Label(locale.Text(name)).Tooltip(locale.Text(name)).Expanded(openSig).FocusRing(false)
+	if name != "rowHeight" {
+		b.HasPopup(mygo.PopupDialog)
+	}
 
 	labelText := func() string {
 		label := ""
@@ -503,9 +504,12 @@ func (g *gridView) toolbarItems(inline bool, compactFn func() bool) mygo.Element
 			if tool.name != "searchRecords" {
 				g.props.ReadOnly.Lock(b)
 			}
-			b.OnClick(func() {
-				s.toggleTool(tool.name)
-			})
+			// MenuOn wires trigger activation and dismissal for rowHeight.
+			if tool.name != "rowHeight" {
+				b.OnClick(func() {
+					s.toggleTool(tool.name)
+				})
+			}
 			s.toolAnchor[tool.name] = b
 			g.toolPanel(b, tool.name, openSig)
 		}
@@ -523,17 +527,6 @@ func boolCount(v bool) int {
 		return 1
 	}
 	return 0
-}
-
-func (g *gridView) popoverFace(p mygo.Element) {
-	p.Style(
-		mygostyle.Padding(func() mygostyle.Edges {
-			pad := g.theme().Geo.MenuPadding
-			return mygostyle.Edges{Top: pad, Right: pad, Bottom: pad, Left: pad}
-		}),
-		mygostyle.Dynamic(func() mygostyle.Attr { return theme.ShadowAttr(g.theme().Shadows.Popover) }),
-	)
-	theme.SurfaceFunc(p, func() mygostyle.Color { return theme.Color(g.theme().Colors.Popover) }, func() float32 { return g.theme().Geo.ControlRadius })
 }
 
 func (g *gridView) footer() {

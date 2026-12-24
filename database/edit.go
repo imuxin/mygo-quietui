@@ -225,15 +225,12 @@ func (g *gridView) editCell(anchor mygo.Element, recordID string, f *Field, ed *
 	winSize := g.c.Size()
 	anchor.HasPopup(mygo.PopupDialog).Expanded(ed.open)
 	mygo.PopoverBase(anchor, ed.open, func(p mygo.Element) {
-		p.Style(
-			mygostyle.Direction(mygostyle.Vertical),
-			mygostyle.Width(func() mygostyle.Length {
-				return mygostyle.Px(min(cmp.Or(g.theme().Geo.Popover.FormWidth, 292), max(0, winSize.Get().Width-16)))
-			}),
+		ui.PopoverSurface(p, locale.EditCellNamed(f.label()), func() float32 {
+			return cmp.Or(g.theme().Geo.Popover.FormWidth, 292)
+		}).Style(
 			mygostyle.MaxHeight(func() mygostyle.Length { return mygostyle.Px(max(80, winSize.Get().Height-24)) }),
-		).Role(mygo.RoleDialog).Label(locale.EditCellNamed(f.label()))
-		g.popoverFace(p)
-		p.Style(mygostyle.Padding(func() mygostyle.Edges { return mygostyle.Pad(cmp.Or(g.theme().Geo.Popover.Padding, 10)) }))
+			mygostyle.Padding(func() mygostyle.Edges { return mygostyle.Pad(cmp.Or(g.theme().Geo.Popover.Padding, 10)) }),
+		)
 		anchor.Controls(p)
 		ui.PopoverContent(func() {
 			switch f.Kind {
@@ -306,7 +303,10 @@ func (g *gridView) optionEditor(recordID string, f *Field, ed *cellEdit) {
 	}
 	search.OnSubmit(createAndPick)
 
-	list := mygo.ScrollView().Style(mygostyle.MaxHeight(200), mygostyle.MinHeight(0))
+	list := ui.ScrollArea(nil, nil, ui.ScrollAreaProps{AriaLabel: f.label()}).
+		Role(mygo.RoleListBox).
+		Multiselectable(f.Kind != SingleSelect).
+		Style(mygostyle.MaxHeight(200), mygostyle.MinHeight(0))
 	list.Children(func() {
 		mygo.Dynamic(func() {
 			g.t.dataVersion()
@@ -321,32 +321,16 @@ func (g *gridView) optionEditor(recordID string, f *Field, ed *cellEdit) {
 				}
 				selected := names(r.Values[f.key()])
 				on := slices.Contains(selected, id)
-				b := mygo.ButtonBase().Label(label).Style(
-					mygostyle.Direction(mygostyle.Horizontal),
-					mygostyle.Align(mygostyle.Center),
-					mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.Start),
-					mygostyle.Gap(6), mygostyle.Padding(0, 6, 0, 6),
-					mygostyle.Dynamic(func() mygostyle.Attr {
-						th := g.theme()
-						accent := mygostyle.Background(theme.Color(th.Colors.Accent))
-						return mygostyle.Of(
-							mygostyle.Height(th.Geo.MenuRow),
-							mygostyle.Radius(th.Geo.RowRadius),
-							mygostyle.Hover(accent),
-							mygostyle.FocusVisible(accent),
-						)
-					}),
-				)
-				b.Children(func() {
-					if f.Kind == Link {
-						ui.Badge(label).Style(mygostyle.AlignSelf(mygostyle.Center))
-					} else {
-						g.chip(f, label)
-					}
-					mygo.Box().Style(mygostyle.Grow(1))
-					if on {
-						mygo.Text("✓").AccessHidden(true)
-					}
+				b := ui.ChoiceRow(ui.ChoiceRowProps{
+					Label:   label,
+					Checked: on,
+					Content: func() {
+						if f.Kind == Link {
+							ui.Badge(label).Style(mygostyle.AlignSelf(mygostyle.Center))
+						} else {
+							g.chip(f, label)
+						}
+					},
 				})
 				b.OnClick(func() {
 					g.pick(recordID, f, ed, id)
@@ -570,7 +554,7 @@ func (g *gridView) drawer(recordID string, bodySize mygo.Reader[mygo.Size]) {
 			)
 			g.toolButton(locale.CloseRecordDetails(), "x", "", false).OnClick(closeDrawer)
 		})
-		mygo.ScrollView().Style(mygostyle.Grow(1), mygostyle.MinHeight(0), mygostyle.Padding(4, 16, 16, 16)).Children(func() {
+		ui.ScrollArea(nil, nil, ui.ScrollAreaProps{AriaLabel: locale.RecordDetails(), Padding: 16}).Style(mygostyle.Grow(1), mygostyle.MinHeight(0), mygostyle.PaddingTop(4)).Children(func() {
 			mygo.Text(func() string {
 				g.t.dataVersion()
 				return g.t.title(g.t.record(recordID))

@@ -52,9 +52,9 @@ func CommentCard(active func() bool) mygo.Element {
 
 func ReactionButton(change func(string)) {
 	open := mygo.NewSignal(false)
-	button := mygo.ButtonBase().Label(locale.AddReaction()).Tooltip(locale.Reactions()).Style(s.Width(24), s.Height(24), s.AlignSelf(s.Center), s.Align(s.Center), s.Justify(s.Center), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Cursor(s.CursorPointer))
-	button.Children(func() { pageGlyph("thumbs-up", 16) })
-	button.OnClick(func() { open.Set(!open.Peek()) })
+	button := ui.Button("", ui.ButtonProps{Variant: ui.ButtonGhost, Size: ui.SizeXS, AriaLabel: locale.AddReaction()}).
+		Tooltip(locale.Reactions()).Style(s.Width(24), s.Height(24), s.AlignSelf(s.Center)).
+		Children(func() { pageGlyph("thumbs-up", 16) })
 	ui.Popover(open, button, func() {
 		mygo.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(5, s.Fr(1))), s.Gap(4)).Children(func() {
 			for _, ch := range []string{"👍", "👌", "😊", "🎉", "❤️", "👏", "🙏", "😂", "🤔", "✅"} {

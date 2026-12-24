@@ -45,8 +45,7 @@ func (c Citation) View() {
 			mygo.Text(c.Summary).Style(s.MarginStart(39), s.MarginEnd(18), s.MarginBottom(10), s.MaxLines(2), s.FontSize(13), s.FixedLineHeight(19), s.TextColor(s.Palette.TextMuted))
 		})
 		mygo.Show(func() bool { return mode.Get() == "preview" }, func() {
-			pane := mygo.ScrollView().Style(s.Height(height), s.Width(s.Fill), s.Padding(8, 16), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
-			pane.Children(c.Preview)
+			ui.ScrollArea(nil, c.Preview, ui.ScrollAreaProps{Padding: 16}).Style(s.Height(height), s.Width(s.Fill), s.PaddingY(8), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
 			var start, base float32
 			active := mygo.NewSignal(false)
 			handle := mygo.Box().Label(locale.ResizePreview()).Style(s.Height(10), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorResizeNS)).Focusable().FocusRing(false)

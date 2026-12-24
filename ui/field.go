@@ -39,6 +39,9 @@ type FieldProps struct {
 	InvalidWhen func() bool
 	// ReadOnly keeps editable text selectable and copyable.
 	ReadOnly bool
+	// Borderless omits the outer frame, fill and horizontal padding so an input
+	// can sit cleanly inside a custom row or prefixed frame.
+	Borderless bool
 }
 
 // Field edits a single line. The returned element accepts LabelledBy, DescribedBy,
@@ -60,8 +63,6 @@ func Field(value *mygo.Signal[string], props ...FieldProps) *mygo.TextInputEleme
 		return p.Invalid
 	}
 	el.Style(
-		s.Width(s.Fill),
-		s.PaddingX(10),
 		s.Height(func() s.Length { return s.Px(fieldHeight(curTheme().Geo, p.Size)) }),
 		s.Dynamic(func() s.Attr {
 			t := curTheme()
@@ -72,6 +73,21 @@ func Field(value *mygo.Signal[string], props ...FieldProps) *mygo.TextInputEleme
 			)
 		}),
 	).Label(controlName(p.AriaLabel, p.Placeholder)).ReadOnly(p.ReadOnly)
+	if p.Borderless {
+		el.Invalid(isInvalid).FocusRing(false)
+		if p.Disabled {
+			setControlAvailability(el, true)
+		}
+		el.Style(
+			s.Padding(0), s.BorderWidth(0), s.Background(s.Transparent),
+			s.Dynamic(func() s.Attr {
+				t := curTheme()
+				return s.Of(s.FontSize(t.Geo.Body), s.TextColor(theme.Color(t.Colors.Foreground)))
+			}),
+		)
+		return in
+	}
+	el.Style(s.Width(s.Fill), s.PaddingX(10))
 	fieldFace(el, curTheme, p, isInvalid, func() s.Color { return theme.Color(curTheme().Colors.Control) }, nil, nil)
 	return in
 }
@@ -215,7 +231,6 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 		place.Align, place.MatchWidth = s.End, false
 	}
 	sel.Popup(func(panel mygo.Element) {
-		mg := mygo.Untrack(curTheme).Geo.ResolvedMenu()
 		panel.Style(s.Direction(s.Vertical),
 			s.Dynamic(func() s.Attr { return MenuText(curTheme().Geo.ResolvedMenu()) }),
 			s.Dynamic(func() s.Attr { return theme.ShadowAttr(curTheme().Shadows.Popover) }))
@@ -224,37 +239,17 @@ func Select(value *mygo.Signal[string], options []string, props ...FieldProps) m
 			func() float32 { return curTheme().Geo.ResolvedMenu().Radius },
 		)
 		optionRow := func(option string, highlighted func() bool, preview func()) mygo.Element {
-			item := sel.Item(option)
-			active := func() bool { return item.Focused() || highlighted != nil && highlighted() }
-			inkFn := func() s.Color {
-				cur := curTheme()
-				if active() {
-					return theme.Color(cur.Colors.AccentForeground)
-				}
-				return theme.Color(cur.Colors.Foreground)
-			}
-			item.Label(func() string { return label(option) }).Style(
-				s.Direction(s.Horizontal), s.Align(s.Center),
-				s.Height(mg.RowHeight), s.NoShrink(true),
-				s.PaddingX(mg.PaddingX), s.Gap(mg.Gap),
-				s.Cursor(s.CursorPointer),
-				s.TextColor(inkFn),
-			)
-			item.Style(s.Radius(mg.RowRadius))
-			item.MaterialFunc(func() mygo.Material {
-				if !active() {
-					return nil
-				}
-				return theme.ContinuousFill(theme.Color(curTheme().Colors.Accent))
+			item := sel.Item(option).Label(func() string { return label(option) }).Style(s.Cursor(s.CursorPointer))
+			applyMenuRow(item, menuRowLook{
+				curTheme: curTheme,
+				active:   func() bool { return item.Focused() || highlighted != nil && highlighted() },
 			})
 			item.Children(func() {
 				mygo.Text(func() string { return label(option) }).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 				if preview != nil {
 					preview()
 				}
-				mygo.Show(func() bool { return value.Get() == option }, func() {
-					icon.Glyph("check", min(14, mg.IconSize), s.Color{}).AccessHidden(true)
-				})
+				menuCheckGlyph(curTheme, func() bool { return value.Get() == option }, false)
 			})
 			return item
 		}
