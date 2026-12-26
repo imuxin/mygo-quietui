@@ -39,7 +39,7 @@ var commands = []InsertCommand{
 	{"table", "table", "table", "#2dbeab", 1, "table biaoge bg"},
 	{"columns", "columns", "columns-2", "#5b65f5", 1, "column fenlan fl grid buju"},
 	{"callout", "callout", "callout", "#ff811a", 1, "callout gaoliangkuai glk highlight"},
-	{"formula", "formula", "sigma", "#2b2f36", 1, "gongshi gs latex formula equation math"},
+	{"formula", "formula", "formula", "#2b2f36", 1, "gongshi gs latex formula equation math"},
 	{"database", "database", "doc-table", "#2dbeab", 1, "数据库 数据表 多维表格 shujuku sjk shujubiao sjb duoweibiaoge database bitable datatable base"},
 	{"board", "board", "board", "#35bd4b", 1, "画板 huaban hb board whiteboard excalidraw draw"},
 	{"button", "button", "button", "#336df4", 1, "按钮 anniu an button"},

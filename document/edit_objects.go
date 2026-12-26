@@ -177,7 +177,7 @@ func FormatToolbar(mark func(string), turn, align []ui.MenuItem) {
 		glyph icon.Name
 		mark  string
 	}{
-		{locale.BoldStyle(), "bold", "**"}, {locale.Strikethrough(), "strikethrough", "~~"}, {locale.Italic(), "italic", "*"}, {locale.Underline(), "underline", "_"}, {locale.InsertLink(), "link", "link"}, {locale.InlineCode(), "code", "\x60"}, {locale.Formula(), "sigma", "$"}, {locale.HighlightText(), "baseline", "=="},
+		{locale.BoldStyle(), "bold", "**"}, {locale.Strikethrough(), "strikethrough", "~~"}, {locale.Italic(), "italic", "*"}, {locale.Underline(), "underline", "_"}, {locale.InsertLink(), "link", "link"}, {locale.InlineCode(), "code", "\x60"}, {locale.Formula(), "formula", "$"}, {locale.HighlightText(), "baseline", "=="},
 	} {
 		if action.mark == "link" && len(turn) == 0 {
 			continue

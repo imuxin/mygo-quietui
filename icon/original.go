@@ -38,7 +38,7 @@ func originalGlyphs() map[Name]string {
 		"ft-clock":     outline("M15.5 9a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0 M9 5v4l3 2"),
 		"ft-id":        outline("M2 6h7 M2 12h7 M5 3l-2 12 M9 3 7 15 M12 6l2-1v8 M12 13h4"),
 		"paint-roller": outline("M3 2.5h11.5v3.75H3z M14.5 4.5H16v4H9V11 M7.75 11h2.5v4.5h-2.5z"),
-		"formula":      outline("M2 14q3 1 4-5l.5-3Q7 2 10 3M4 7h5M10 10q1-1 2.25 1l1 2q1 2 2 1m-6 0 6-5"),
+		"formula":      outline("M2.4 7.2H10M1.8 13.5C3 16.5 5.4 16.5 6.05 12.4L7.45 5.3C8.2 1.25 10.8 1.05 11.85 4.1M9.1 15.7C12.4 15.7 12.7 9.95 15.9 9.95M10 9.95C13.25 9.95 13.15 15.7 16 15.7"),
 		"comment":      outline("M3.3 12.5a6.7 6.7 0 1 1 2.6 2.45L2.5 16l.8-3.5ZM6 7.5h6M6 10.5h4"),
 		"clipboard":    outline("M6 3.75H3.5V16h11V3.75H12M6 2h6v3.5H6zM6 9h6M6 12h4"),
 		"web":          outline("M2 9a7 7 0 1 0 14 0a7 7 0 1 0-14 0M2 9h14M9 2c-4 3-4 11 0 14c4-3 4-11 0-14"),

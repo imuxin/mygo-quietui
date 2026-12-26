@@ -8,8 +8,7 @@ import (
 )
 
 // InsertGlyph uses the editor's denser 18-unit outlines in the insert menu.
-// Keep these locally drawn variants out of the global icon aliases: e.g.
-// the editor uses an fx mark, while a math toolbar can still request sigma.
+// Keep these locally drawn variants out of the global icon aliases.
 func InsertGlyph(name Name, size float32, ink s.Color) mygo.Element {
 	if load := insertOutlines[name]; load != nil {
 		glyph := mygo.Icon(load()).Style(s.Width(size), s.Height(size))
@@ -41,7 +40,6 @@ var insertOutlines = map[Name]func() *mygo.SVG{
 	"paperclip":     insertPath("M14.1 6V12A5.1 5.1 0 0 1 3.9 12V4.95A3.35 3.35 0 0 1 10.6 4.95V12A1.6 1.6 0 0 1 7.4 12V5.65"),
 	"table":         insertPath("M4 2.8H14Q16.2 2.8 16.2 5V13Q16.2 15.2 14 15.2H4Q1.8 15.2 1.8 13V5Q1.8 2.8 4 2.8ZM2 6.9H16M2 11.1H16M6 3V15"),
 	"columns-2":     insertPath("M4 2.8H6.1Q7.25 2.8 7.25 4V14Q7.25 15.2 6.1 15.2H4Q2.8 15.2 2.8 14V4Q2.8 2.8 4 2.8ZM11.9 2.8H14Q15.2 2.8 15.2 4V14Q15.2 15.2 14 15.2H11.9Q10.75 15.2 10.75 14V4Q10.75 2.8 11.9 2.8Z"),
-	"sigma":         insertPath("M2.4 7.2H10M1.8 13.5C3 16.5 5.4 16.5 6.05 12.4L7.45 5.3C8.2 1.25 10.8 1.05 11.85 4.1M9.1 15.7C12.4 15.7 12.7 9.95 15.9 9.95M10 9.95C13.25 9.95 13.15 15.7 16 15.7"),
 	"button":        insertPath("M7.2 10H3.5Q2 10 2 8.5V5.3Q2 3.8 3.5 3.8H14.5Q16 3.8 16 5.3V7.45M9.1 8.8 16.1 11.1 12.85 12.4 11.5 15.65Z"),
 	"copy":          insertPath("M7 2.5H14Q16 2.5 16 4.5V10.5Q16 12.5 14 12.5H7Q5 12.5 5 10.5V4.5Q5 2.5 7 2.5ZM2 6.5V13Q2 15 4 15H11.5"),
 	"chevron-right": insertPath("M6 2.9 12 9 6 15.1"),
